@@ -76,10 +76,16 @@ export function decideRelease(facts, { preview = false, now = new Date(), allowR
   };
 }
 
+// Variables that make git read a repository, object store or index other than repoRoot's. A shell left
+// with one set (a worktree or hook script, say) would otherwise export some other repository's objects.
+const GIT_LOCATION_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES', 'GIT_REPLACE_REF_BASE', 'GIT_GRAFT_FILE'];
+const gitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION_VARIABLES.includes(name)));
+
 // Replace refs (refs/replace/*) would let git hand out other objects for the commit; never honour them.
 function runGit(repoRoot, args, { input } = {}) {
   return execFileSync('git', ['--no-replace-objects', '-C', repoRoot, ...args], {
-    input, maxBuffer: 1 << 30, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    input, env: gitEnv(), maxBuffer: 1 << 30, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
 }
 
@@ -189,6 +195,11 @@ function targetPath(dir, path) {
  */
 export function extractCommitTree(repoRoot, sha) {
   if (!SHA.test(sha || '')) throw new Error('A full commit sha is required.');
+  // lct_app itself must be a directory: a symlink there would become the export's root, pointing anywhere.
+  const top = lsTree(repoRoot, [sha, '--', 'lct_app']);
+  if (top.length !== 1 || top[0].path !== 'lct_app' || top[0].mode !== '040000' || top[0].type !== 'tree') {
+    throw new Error(`Refusing to export ${sha}: its lct_app is not a directory.`);
+  }
   const dir = mkdtempSync(join(tmpdir(), 'lct-site-release-'));
   try {
     const entries = lsTree(repoRoot, ['-r', sha, '--', 'lct_app']).filter((entry) => entry.mode !== '160000');

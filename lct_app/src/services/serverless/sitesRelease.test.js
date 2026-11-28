@@ -284,6 +284,31 @@ describe('release facts and commit export against real git', () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
+  // 2026-11-29 review: a root-level lct_app that is a symlink became tree.root itself, pointing anywhere.
+  it('refuses a commit whose lct_app is a symlink or missing', () => {
+    const { root, work } = repos();
+    const mktree = (lines) => execFileSync('git', ['mktree'], { cwd: work, input: lines.join('\n') + '\n', encoding: 'utf8' }).trim();
+    const blob = (text) => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: work, input: text, encoding: 'utf8' }).trim();
+    const outside = join(root, 'outside-root');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'planted.js'), 'export const planted = true;\n');
+    const linked = git(work, 'commit-tree', mktree([`120000 blob ${blob(outside)}\tlct_app`]), '-m', 'linked');
+    expect(() => extractCommitTree(work, linked)).toThrow(/lct_app is not a directory/);
+    const missing = git(work, 'commit-tree', mktree([`100644 blob ${blob('x\n')}\tREADME.md`]), '-m', 'missing');
+    expect(() => extractCommitTree(work, missing)).toThrow(/lct_app is not a directory/);
+  });
+
+  it('reads the repository it was given even when GIT_DIR points elsewhere', () => {
+    const { root, work, main } = repos();
+    const elsewhere = join(root, 'elsewhere');
+    git(root, 'init', elsewhere);
+    const before = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(elsewhere, '.git');
+    let tree;
+    try { tree = extractCommitTree(work, main); } finally { if (before === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = before; }
+    try { expect(readFileSync(join(tree.root, 'src/committed.js'), 'utf8')).toContain('committed'); } finally { tree.cleanup(); }
+  });
+
   it('leaves no temporary directory behind when extraction fails', () => {
     const { work } = repos();
     const leftovers = () => readdirSync(tmpdir()).filter((name) => name.startsWith('lct-site-release-')).sort();
