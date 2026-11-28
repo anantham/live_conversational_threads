@@ -1,7 +1,7 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { decideLiveChecks, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
+import { decideLiveChecks, shouldStopLiveChecksRun, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
 import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -114,7 +114,7 @@ export default function SitesNewConversation() {
   const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), lastCheckedTranscriptLen = useRef(-1);
   // The live-checks run in flight (its controller, transcript length and what it checks), the length whose
   // analysis last failed, and the latest map, which a run's results are merged onto.
-  const liveChecksRun = useRef(null), failedTranscriptLen = useRef(-1), latestMap = useRef(null);
+  const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
   const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
   const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
   const liveAnnotationFlags = useMemo(() => ({
@@ -219,14 +219,15 @@ export default function SitesNewConversation() {
     if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
     session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
-    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedTranscriptLen.current = -1;
+    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
     setRecording(nextRecording); archive.begin(nextRecording, archive.preference);
     navigate(archive.preference === 'local' ? `/new?local=${id}` : '/new', { replace: true });
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
-    const useM5Live = transcribe && (consentedProvider ?? liveVoiceProvider) === 'm5_tailnet';
+    // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
+    const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
       url: runtime?.preferences.m5TailnetUrl,
       token: runtime?.keys.m5_tailnet,
@@ -411,8 +412,7 @@ export default function SitesNewConversation() {
     latestMap.current = map;
     if (!wantEpistemicChecks && !liveFactCheck) {
       // Turning every live check off stops a run in flight: it must not keep spending or editing the map.
-      // It also clears a remembered failure, so turning a check back on retries.
-      failedTranscriptLen.current = -1;
+      failedLiveCheck.current = null;
       if (liveChecksRun.current) {
         liveChecksRun.current.controller.abort();
         liveChecksRun.current = null;
@@ -423,7 +423,7 @@ export default function SitesNewConversation() {
     // A run still doing a kind of check the user has just turned off stops; the decision below may start
     // one for what remains.
     const inFlight = liveChecksRun.current;
-    if (inFlight && ((inFlight.checkFacts && !liveFactCheck) || (inFlight.checkFallacies && !wantEpistemicChecks))) {
+    if (shouldStopLiveChecksRun(inFlight, { wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck })) {
       inFlight.controller.abort();
       liveChecksRun.current = null;
       setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
@@ -436,14 +436,14 @@ export default function SitesNewConversation() {
       wantFacts: liveFactCheck,
       bundle: map,
       lastCheckedLength: lastCheckedTranscriptLen.current,
-      failedLength: failedTranscriptLen.current,
+      failed: failedLiveCheck.current,
       inFlightLength: liveChecksRun.current?.length ?? null,
       checkedClaims: checkedClaims.current,
     });
     if (!decision.run) return;
     liveChecksRun.current?.controller.abort();
     const controller = new AbortController();
-    const run = { controller, length: decision.length, checkFacts: decision.checkFacts, checkFallacies: decision.checkFallacies };
+    const run = { controller, length: decision.length, checkFacts: decision.checkFacts, checkFallacies: decision.checkFallacies, analysisFor: decision.analysisFor };
     liveChecksRun.current = run;
     liveChecksController.current = controller;
     void runParallelLiveChecks({
@@ -466,15 +466,17 @@ export default function SitesNewConversation() {
       onEpistemicDone: () => {
         if (controller.signal.aborted) return;
         lastCheckedTranscriptLen.current = decision.length;
-        failedTranscriptLen.current = -1;
+        failedLiveCheck.current = null;
       },
       onStatus: status => {
         if (alive.current && !controller.signal.aborted) setLiveChecksStatus(status);
       },
     }).then(result => {
       if (liveChecksRun.current === run) liveChecksRun.current = null;
-      // A failed analysis is not retried at this length until the map changes or the checks are reset.
-      if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) failedTranscriptLen.current = decision.length;
+      // A failed analysis is not retried for this transcript until the transcript grows or the checks change.
+      if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) {
+        failedLiveCheck.current = { length: decision.length, wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck };
+      }
     });
   }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update]);
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);

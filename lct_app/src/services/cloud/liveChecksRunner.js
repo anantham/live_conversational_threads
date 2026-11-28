@@ -35,7 +35,7 @@ export function decideLiveChecks({
   wantFacts = false,
   bundle,
   lastCheckedLength = -1,
-  failedLength = null,
+  failed = null,
   inFlightLength = null,
   checkedClaims = new Set(),
   maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
@@ -43,9 +43,12 @@ export function decideLiveChecks({
   if ((!wantEpistemic && !wantFacts) || !bundle) return { run: false };
   const length = typeof bundle.full_transcript === 'string' ? bundle.full_transcript.length : 0;
   const claims = Array.isArray(bundle.epistemic?.factual_claims) ? bundle.epistemic.factual_claims : [];
-  // A length whose analysis failed waits for a different map (or a reset): the page re-runs this on
-  // every transcript update, and retrying a failing paid call each time would loop.
-  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength && length !== failedLength;
+  // An analysis that failed is not retried for the same transcript and the same checks: the page re-runs
+  // this on every map change, and retrying a failing paid call each time would loop. A longer transcript or
+  // a change of checks (how a user retries once recording has stopped) tries again.
+  const failedHere = Boolean(failed) && failed.length === length
+    && Boolean(failed.wantEpistemic) === wantEpistemic && Boolean(failed.wantFacts) === wantFacts;
+  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength && !failedHere;
   const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
     const key = liveClaimKey(claim);
     return key && !claim.external_verification && !checkedClaims.has(key);
@@ -53,7 +56,21 @@ export function decideLiveChecks({
   if (!freshEpistemic && !uncheckedFacts) return { run: false, length };
   // A run is already working on this transcript, and it verifies facts after its analysis.
   if (inFlightLength !== null && (inFlightLength === length || !freshEpistemic)) return { run: false, length };
-  return { run: true, length, checkFallacies: freshEpistemic, checkFacts: wantFacts };
+  // checkFallacies means "run the epistemic analysis", which fact checks also need while there are no
+  // claims yet; analysisFor says which of the two it is for, so a run is not stopped for the wrong one.
+  const analysisFor = freshEpistemic ? { fallacies: wantEpistemic, facts: wantFacts && !claims.length } : { fallacies: false, facts: false };
+  return { run: true, length, checkFallacies: freshEpistemic, checkFacts: wantFacts, analysisFor };
+}
+
+/**
+ * Whether a run in flight should stop because the user turned checks off: it is about to verify facts the
+ * user no longer wants (each a paid call), or its analysis serves no check the user still wants.
+ */
+export function shouldStopLiveChecksRun(run, { wantEpistemic = false, wantFacts = false } = {}) {
+  if (!run) return false;
+  if (run.checkFacts && !wantFacts) return true;
+  const analysisWanted = (run.analysisFor?.fallacies && wantEpistemic) || (run.analysisFor?.facts && wantFacts);
+  return Boolean(run.checkFallacies && !analysisWanted);
 }
 
 export function countEpistemicFindings(bundle) {
@@ -115,8 +132,8 @@ export async function runParallelLiveChecks({
           ...res.bundle,
           epistemic: { ...res.bundle.epistemic, factual_claims: mergedClaims },
         };
-        onBundle?.(current);
         onEpistemicDone?.();
+        onBundle?.(current);
       }
     } catch (error) {
       if (!signal?.aborted) epistemicError = error?.message || 'Live fallacy check did not finish.';

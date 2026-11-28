@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { LIVE_CHECKS_MAX_SESSION_FACTS, countEpistemicFindings, countVerifiedClaims, decideLiveChecks, runParallelLiveChecks } from './liveChecksRunner.js';
+import { LIVE_CHECKS_MAX_SESSION_FACTS, countEpistemicFindings, countVerifiedClaims, decideLiveChecks, runParallelLiveChecks, shouldStopLiveChecksRun } from './liveChecksRunner.js';
 
 describe('liveChecksRunner', () => {
   const routes = [{ backend: 'anthropic', model: 'claude-haiku-4-5', key: 'synthetic-key' }];
@@ -151,32 +151,37 @@ describe('live checks stay bounded', () => {
     expect(decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle, lastCheckedLength: len, checkedClaims: full }).run).toBe(false);
     expect(decideLiveChecks({ wantEpistemic: false, wantFacts: true, bundle, lastCheckedLength: len, checkedClaims: new Set() })).toMatchObject({ run: true, checkFallacies: false });
     expect(decideLiveChecks({ wantEpistemic: false, wantFacts: false, bundle }).run).toBe(false);
-    expect(decideLiveChecks({ wantEpistemic: true, wantFacts: false, bundle, lastCheckedLength: -1, failedLength: len }).run).toBe(false);
+    const failed = { length: len, wantEpistemic: true, wantFacts: false };
+    expect(decideLiveChecks({ wantEpistemic: true, wantFacts: false, bundle, lastCheckedLength: -1, failed }).run).toBe(false);
+    // Changing the checks is how a user retries a failed analysis once the transcript stops growing.
+    expect(decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle, lastCheckedLength: -1, failed })).toMatchObject({ run: true, checkFallacies: true });
   });
 
   // Mirrors the SitesNewConversation live-checks effect, which re-runs whenever the map (or the
   // recording transcript) changes. The start cap only keeps a broken decision from running away
   // inside the test; the assertions catch it.
-  function pageEffect({ runEpistemic, verifyClaim, initialMap }) {
-    const state = { map: initialMap, lastCheckedLength: -1, failedLength: -1, inFlight: null, starts: 0 };
+  function pageEffect({ runEpistemic, verifyClaim, initialMap, wantEpistemic = true, wantFacts = true }) {
+    const state = { map: initialMap, lastCheckedLength: -1, failed: null, inFlight: null, starts: 0, wantEpistemic, wantFacts };
     const checkedClaims = new Set();
     const runs = [];
     const effect = () => {
-      const decision = decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle: state.map, lastCheckedLength: state.lastCheckedLength,
-        failedLength: state.failedLength, inFlightLength: state.inFlight?.length ?? null, checkedClaims });
+      const wants = { wantEpistemic: state.wantEpistemic, wantFacts: state.wantFacts };
+      if (state.inFlight && shouldStopLiveChecksRun(state.inFlight, wants)) { state.inFlight.controller.abort(); state.inFlight = null; }
+      const decision = decideLiveChecks({ ...wants, bundle: state.map, lastCheckedLength: state.lastCheckedLength,
+        failed: state.failed, inFlightLength: state.inFlight?.length ?? null, checkedClaims });
       if (!decision.run || ++state.starts > 40) return;
       state.inFlight?.controller.abort();
       const controller = new AbortController();
-      const run = { controller, length: decision.length };
+      const run = { controller, length: decision.length, checkFacts: decision.checkFacts, checkFallacies: decision.checkFallacies, analysisFor: decision.analysisFor };
       state.inFlight = run;
       runs.push(runParallelLiveChecks({
         source, bundle: state.map, routes, checkFallacies: decision.checkFallacies, checkFacts: decision.checkFacts, checkedClaims,
         signal: controller.signal, runEpistemic, verifyClaim,
         onBundle: next => { if (!controller.signal.aborted) { state.map = next; effect(); } },
-        onEpistemicDone: () => { if (!controller.signal.aborted) { state.lastCheckedLength = decision.length; state.failedLength = -1; } },
+        onEpistemicDone: () => { if (!controller.signal.aborted) { state.lastCheckedLength = decision.length; state.failed = null; } },
       }).then(result => {
         if (state.inFlight === run) state.inFlight = null;
-        if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) state.failedLength = decision.length;
+        if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) state.failed = { length: decision.length, ...wants };
       }));
     };
     const settle = async () => { for (let i = 0; i < 20 && runs.length; i += 1) await Promise.all(runs.splice(0)); };
@@ -213,5 +218,35 @@ describe('live checks stay bounded', () => {
     await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: true, runEpistemic: async () => ({ bundle: claimsBundle(2) }), onEpistemicDone: done });
     await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: true, runEpistemic: async () => { throw new Error('refused'); }, onEpistemicDone: done });
     expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  // 2026-11-29 review: with only fact checks on and no claims yet, the run analyses the transcript to find
+  // claims, and the page took that for a fallacy check the user had turned off: every map update aborted the
+  // paid analysis and started it again, including the update carrying the analysis's own result.
+  it('keeps a fact-check-only analysis running through map updates, then verifies its claims', async () => {
+    let finish;
+    const runEpistemic = vi.fn().mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const verifyClaim = verified();
+    const page = pageEffect({ runEpistemic, verifyClaim, wantEpistemic: false, initialMap: { ...claimsBundle(0), epistemic: undefined } });
+    page.effect();
+    for (let i = 0; i < 5; i += 1) { page.state.map = { ...page.state.map }; page.effect(); } // re-renders, same transcript
+    expect(runEpistemic).toHaveBeenCalledTimes(1);
+    finish({ bundle: claimsBundle(3) });
+    await page.settle();
+    expect(runEpistemic).toHaveBeenCalledTimes(1);
+    expect(verifyClaim).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops a run only for checks it was doing that the user has turned off', () => {
+    const forFacts = { checkFacts: true, checkFallacies: true, analysisFor: { fallacies: false, facts: true } };
+    expect(shouldStopLiveChecksRun(forFacts, { wantEpistemic: false, wantFacts: true })).toBe(false);
+    expect(shouldStopLiveChecksRun(forFacts, { wantEpistemic: true, wantFacts: true })).toBe(false);
+    expect(shouldStopLiveChecksRun(forFacts, { wantEpistemic: true, wantFacts: false })).toBe(true); // no more paid fact checks
+    const forFallacies = { checkFacts: false, checkFallacies: true, analysisFor: { fallacies: true, facts: false } };
+    expect(shouldStopLiveChecksRun(forFallacies, { wantEpistemic: false, wantFacts: true })).toBe(true);
+    expect(shouldStopLiveChecksRun({ checkFacts: true, checkFallacies: false, analysisFor: { fallacies: false, facts: false } }, { wantEpistemic: true, wantFacts: true })).toBe(false);
+    // Verifying claims the user just turned off stops, even while fallacy checks stay on.
+    expect(shouldStopLiveChecksRun({ checkFacts: true, checkFallacies: false, analysisFor: { fallacies: false, facts: false } }, { wantEpistemic: true, wantFacts: false })).toBe(true);
+    expect(shouldStopLiveChecksRun({ checkFacts: true, checkFallacies: true, analysisFor: { fallacies: true, facts: false } }, { wantEpistemic: true, wantFacts: false })).toBe(true);
   });
 });
