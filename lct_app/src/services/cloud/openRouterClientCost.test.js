@@ -6,7 +6,9 @@
 // - an aborted streamed generation is a cancellation, never a failed call in the ledger;
 // - a streamed reply larger than the JSON reply bound is refused;
 // - only a finished provider transcription has a transcription duration and realtime factor, not a local cache hit
-//   or a failed attempt, including rows stored before that rule.
+//   or a failed attempt, including rows stored before that rule;
+// - a conversation's call time comes from each call's interval: overlapping calls count once, stages run in start
+//   order, and a failed stage keeps its provider and error code.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditRecordingMap, extractEpistemicMap, generateOrderedRecordingMap, verifyFactualClaim } from './openRouterClient.js';
 import { createRecordingThreads } from './recordingThreads.js';
@@ -127,9 +129,47 @@ describe('cache use, speed and conversation timing in the cost ledger', () => {
     recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', durationMs: 1000 });
     const summary = summarizeSitesCosts(readSitesCostEntries(), 'all', 1_790_000_010_000);
     expect(summary.waterfalls).toHaveLength(1);
-    expect(summary.waterfalls[0]).toMatchObject({ conversationId: 'fixture-c1', totalDurationMs: 14_000, totalCostUsd: 0.01, hasCost: true });
+    // The transcription ran over [-10 s, 0 s] and the map over [1 s, 5 s].
+    expect(summary.waterfalls[0]).toMatchObject({ conversationId: 'fixture-c1', spanMs: 15_000, busyMs: 14_000, totalCostUsd: 0.01, hasCost: true });
+    expect(summary.waterfalls[0]).not.toHaveProperty('totalDurationMs');
     expect(summary.waterfalls[0].stages.map(stage => [stage.kind, stage.speedFactor])).toEqual([['stt', 12], ['map', null]]);
     expect(summary).toMatchObject({ sttCalls: 1, avgSttSpeedFactor: 12 });
+  });
+
+  // Review finding F2 (2026-11-29): a conversation's calls overlap (a live map runs during transcription), so
+  // their durations cannot be summed. Every caller records a call when it ends: it ran over [at - durationMs, at].
+  it('measures a conversation\'s calls from their intervals, counting overlapping time once, in start order', () => {
+    const T0 = 1_790_000_000_000;
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(T0 + 32_000); // a live map over [20 s, 32 s], inside the transcription
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', conversationId: 'fixture-ov', durationMs: 12_000 });
+    now.mockReturnValue(T0 + 60_000); // the transcription over [0 s, 60 s]
+    recordSitesCostEntry({ provider: 'm5_tailnet', model: 'm5_tailnet', kind: 'stt', conversationId: 'fixture-ov', durationMs: 60_000, audioSeconds: 600 });
+    now.mockReturnValue(T0 + 80_000); // the final map over [66 s, 80 s]
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', conversationId: 'fixture-ov', durationMs: 14_000 });
+    const wf = summarizeSitesCosts(readSitesCostEntries(), 'all', T0 + 90_000).waterfalls[0];
+    // A sum of durations would say 86 s.
+    expect(wf).toMatchObject({ conversationId: 'fixture-ov', spanMs: 80_000, busyMs: 74_000 });
+    expect(wf.stages.map(stage => stage.kind)).toEqual(['stt', 'map', 'map']);
+  });
+
+  it('keeps a failed call\'s provider and error code on its stage, and a call with no duration adds no running time', () => {
+    const T0 = 1_790_000_000_000;
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(T0 + 5000);
+    recordSitesCostEntry({ provider: 'fixture-stt-a', model: 'fixture-stt-a', kind: 'stt', conversationId: 'fixture-err', durationMs: 5000,
+      outcome: 'error', errorCode: 'stt_failed' });
+    now.mockReturnValue(T0 + 65_000);
+    recordSitesCostEntry({ provider: 'fixture-stt-b', model: 'fixture-stt-b', kind: 'stt', conversationId: 'fixture-err', durationMs: 60_000 });
+    now.mockReturnValue(T0 + 70_000);
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', conversationId: 'fixture-err' });
+    const wf = summarizeSitesCosts(readSitesCostEntries(), 'all', T0 + 90_000).waterfalls[0];
+    expect(wf.stages).toMatchObject([
+      { kind: 'stt', provider: 'fixture-stt-a', outcome: 'error', errorCode: 'stt_failed' },
+      { kind: 'stt', provider: 'fixture-stt-b', outcome: 'ok', errorCode: null },
+      { kind: 'map', durationMs: null },
+    ]);
+    expect(wf).toMatchObject({ spanMs: 70_000, busyMs: 65_000 });
   });
 
   // Review finding F1 (2026-11-29): a cache hit's time is hashing the file and reading the browser cache, and a

@@ -135,6 +135,28 @@ function avg(values) {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 }
 
+/**
+ * A conversation's call time from each call's [startAt, at] interval: spanMs from the first call's start to the
+ * last call's end, and busyMs with at least one call running, so calls that overlapped count once. A call with no
+ * duration is a point at its end. Both cover only the stages in the selected range.
+ */
+function callTiming(stages) {
+  const intervals = stages.map(stage => [stage.startAt, stage.at]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let busyMs = 0;
+  let open = null;
+  for (const [start, end] of intervals) {
+    if (open && start <= open[1]) {
+      open[1] = Math.max(open[1], end);
+    } else {
+      if (open) busyMs += open[1] - open[0];
+      open = [start, end];
+    }
+  }
+  if (open) busyMs += open[1] - open[0];
+  const spanMs = intervals.length ? Math.max(...intervals.map(([, end]) => end)) - intervals[0][0] : 0;
+  return { spanMs, busyMs };
+}
+
 export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now()) {
   const windowMs = RANGE_MS[timeRange] ?? null;
   const filtered = windowMs == null ? entries : entries.filter(e => now - e.at <= windowMs);
@@ -187,13 +209,11 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
       const wf = byConversation.get(entry.conversationId) || {
         conversationId: entry.conversationId,
         lastAt: entry.at,
-        totalDurationMs: 0,
         totalCostUsd: 0,
         hasCost: false,
         stages: [],
       };
       wf.lastAt = Math.max(wf.lastAt, entry.at);
-      if (entry.durationMs != null) wf.totalDurationMs += entry.durationMs;
       if (entry.costUsd != null) { wf.totalCostUsd += entry.costUsd; wf.hasCost = true; }
       wf.stages.push({
         kind: entry.kind,
@@ -201,8 +221,11 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
         model: entry.model,
         durationMs: entry.durationMs,
         outcome: entry.outcome,
+        errorCode: entry.errorCode ?? null,
         cacheHit: Boolean(entry.cacheHit),
         speedFactor: isMeasuredTranscription(entry) ? entry.speedFactor ?? null : null,
+        // Every caller records a call when it ends, with durationMs = end - start, so it ran over [startAt, at].
+        startAt: entry.at - safeNumber(entry.durationMs),
         at: entry.at,
       });
       byConversation.set(entry.conversationId, wf);
@@ -255,7 +278,7 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     .sort((a, b) => b.calls - a.calls || b.totalTokens - a.totalTokens);
 
   const waterfalls = [...byConversation.values()]
-    .map(wf => ({ ...wf, stages: wf.stages.sort((a, b) => a.at - b.at) }))
+    .map(wf => ({ ...wf, ...callTiming(wf.stages), stages: wf.stages.sort((a, b) => a.startAt - b.startAt || a.at - b.at) }))
     .sort((a, b) => b.lastAt - a.lastAt)
     .slice(0, 10);
 
