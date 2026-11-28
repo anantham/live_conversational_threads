@@ -134,12 +134,21 @@ function logUnexpected(env, error, where) {
   } catch { /* Never changes the result. */ }
 }
 
+// Anthropic's input_tokens leaves cached prompt tokens out, so an attempt record carries the cache counts too
+// (under the names extractResponseUsage uses): the browser needs them to count a rejected attempt's whole prompt.
+function anthropicAttemptCache(completion) {
+  const count = value => Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  const read = count(completion?.usage?.cache_read_input_tokens), write = count(completion?.usage?.cache_creation_input_tokens);
+  return { ...(read != null ? { cache_read_tokens: read } : {}), ...(write != null ? { cache_write_tokens: write } : {}) };
+}
+
 function attemptUsage(completion, anthropic, response) {
   const usage = usageOf(completion, anthropic);
   const requestId = anthropic ? anthropicRequestId(response) : undefined;
   return { ...(usage.stopReason ? { stop_reason: usage.stopReason } : {}),
     ...(usage.inputTokens != null ? { input_tokens: usage.inputTokens } : {}),
-    ...(usage.outputTokens != null ? { output_tokens: usage.outputTokens } : {}), ...(requestId ? { request_id: requestId } : {}) };
+    ...(usage.outputTokens != null ? { output_tokens: usage.outputTokens } : {}),
+    ...(anthropic ? anthropicAttemptCache(completion) : {}), ...(requestId ? { request_id: requestId } : {}) };
 }
 
 // eslint-disable-next-line no-unused-vars -- `started` is dropped on purpose (an internal clock reading)
