@@ -54,7 +54,8 @@ export function decideLiveChecks({
     return key && !claim.external_verification && !checkedClaims.has(key);
   });
   if (!freshEpistemic && !uncheckedFacts) return { run: false, length };
-  // A run is already working on this transcript, and it verifies facts after its analysis.
+  // A run is already working on this transcript. It verifies facts only if it was started with them; otherwise
+  // the page decides again when it settles.
   if (inFlightLength !== null && (inFlightLength === length || !freshEpistemic)) return { run: false, length };
   // checkFallacies means "run the epistemic analysis", which fact checks also need while there are no
   // claims yet; analysisFor says which of the two it is for, so a run is not stopped for the wrong one.

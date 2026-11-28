@@ -180,8 +180,13 @@ describe('live checks stay bounded', () => {
         onBundle: next => { if (!controller.signal.aborted) { state.map = next; effect(); } },
         onEpistemicDone: () => { if (!controller.signal.aborted) { state.lastCheckedLength = decision.length; state.failed = null; } },
       }).then(result => {
-        if (state.inFlight === run) state.inFlight = null;
-        if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) state.failed = { length: decision.length, ...wants };
+        const current = state.inFlight === run;
+        if (current) state.inFlight = null;
+        // Recorded against the checks wanted when the run settles, as the page does.
+        if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) {
+          state.failed = { length: decision.length, wantEpistemic: state.wantEpistemic, wantFacts: state.wantFacts };
+        }
+        if (current) effect(); // the page decides again once a run settles
       }));
     };
     const settle = async () => { for (let i = 0; i < 20 && runs.length; i += 1) await Promise.all(runs.splice(0)); };
@@ -235,6 +240,26 @@ describe('live checks stay bounded', () => {
     await page.settle();
     expect(runEpistemic).toHaveBeenCalledTimes(1);
     expect(verifyClaim).toHaveBeenCalledTimes(3);
+  });
+
+  // 2026-11-29 review: fact checks turned on while a fallacy-only analysis ran were never started when that
+  // analysis failed: the run kept going (it serves a check still wanted), the decision waited for it, and
+  // nothing decided again once it settled. The failure was also recorded against the checks wanted at start.
+  it('verifies the claims on the map when fact checks are turned on during a fallacy-only analysis that fails, without retrying it', async () => {
+    let fail;
+    const runEpistemic = vi.fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockRejectedValue(new Error('provider refused again')); // an unwanted retry fails at once instead of hanging
+    const verifyClaim = verified();
+    const page = pageEffect({ runEpistemic, verifyClaim, wantFacts: false, initialMap: claimsBundle(2) });
+    page.effect();
+    page.state.wantFacts = true; page.effect(); // turned on while the analysis runs: it keeps running
+    expect(runEpistemic).toHaveBeenCalledTimes(1);
+    expect(verifyClaim).not.toHaveBeenCalled();
+    fail(new Error('provider refused'));
+    await page.settle();
+    expect(runEpistemic).toHaveBeenCalledTimes(1);
+    expect(verifyClaim.mock.calls.map(([text]) => text)).toEqual(['Synthetic claim 0.', 'Synthetic claim 1.']);
   });
 
   it('stops a run only for checks it was doing that the user has turned off', () => {
