@@ -100,8 +100,12 @@ export function parseGeminiTranscriptPayload(payload) {
   if (!Array.isArray(parsed?.segments)) {
     throw geminiFailure('bad_reply', `Gemini's transcript had no list of passages. ${NEXT_PROVIDER}`);
   }
-  return parsed.segments
-    .filter(row => row && typeof row.text === 'string' && row.text.trim())
+  const spoken = parsed.segments.filter(row => row && typeof row.text === 'string' && row.text.trim());
+  // Passages were returned but none in the requested shape: a misread reply, not a silent recording.
+  if (parsed.segments.length && !spoken.length) {
+    throw geminiFailure('bad_reply', `Gemini's passages had no transcript text. ${NEXT_PROVIDER}`);
+  }
+  return spoken
     .map((row, index) => {
       const start = Number.isFinite(Number(row.start)) && Number(row.start) >= 0 ? Number(row.start) : 0;
       const end = Number.isFinite(Number(row.end)) && Number(row.end) >= start ? Number(row.end) : start;

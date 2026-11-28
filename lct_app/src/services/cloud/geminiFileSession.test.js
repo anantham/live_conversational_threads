@@ -186,6 +186,7 @@ describe('geminiFileSession', () => {
     ['not JSON, finishReason absent', { content: { parts: [{ text: '{"segments":[{"start":0,"end":1,' }] } }],
     ['empty, finishReason STOP', { finishReason: 'STOP', content: { parts: [] } }],
     ['JSON without a list of passages', { finishReason: 'STOP', content: { parts: [{ text: '{"transcript":"hello"}' }] } }],
+    ['passages none of which has text', { finishReason: 'STOP', content: { parts: [{ text: '{"segments":[{"start":0,"end":1,"speaker":"Speaker 1","transcript":"hello"}]}' }] } }],
   ])('hands an unreadable transcript (%s) to the next provider', async (_case, candidate) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ candidates: [candidate] })));
     const onTranscript = vi.fn();
