@@ -34,7 +34,7 @@ function fixture() {
     'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
     'sites/hostedAttendee.js', 'sites/hostedTrial.js',
     'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
-    'sites/youtubeImport.js',
+    'sites/youtubeImport.js', 'sites/buildInfo.js',
     'db/schema.ts', 'drizzle.config.ts',
     'src/main.jsx', 'src/index.css', 'src/services/serverless/prompts.json',
   ]) file(name);
@@ -74,6 +74,17 @@ describe('Site source export public API', () => {
     }
     expect(seen.size).toBeGreaterThan(20);
     expect(missing).toEqual([]);
+  });
+
+  it('stamps the build identity into the export without touching the source tree', async () => {
+    const { source, output } = fixture();
+    const buildInfo = { sha: 'c'.repeat(40), branch: 'main', channel: 'production', dirty: false, exportedAt: '2026-11-28T18:00:00.000Z' };
+    expect(exportSiteSource(source, output, { buildInfo }).buildInfo).toEqual(buildInfo);
+    const stamped = execFileSync(process.execPath, ['--input-type=module', '-e',
+      'const m = await import(process.argv[1]); console.log(JSON.stringify(m.BUILD_INFO));',
+      pathToFileURL(join(output, 'sites/buildInfo.js')).href], { encoding: 'utf8' });
+    expect(JSON.parse(stamped)).toEqual(buildInfo);
+    expect(readFileSync(join(source, 'sites/buildInfo.js'), 'utf8')).toBe('fixture-source');
   });
 
   it('exports required app source and only the approved public asset', () => {
