@@ -166,7 +166,8 @@ export async function runParallelLiveChecks({
           const item = pending[cursor];
           cursor += 1;
           try {
-            const res = await verifyClaim(item.text, signal, routes);
+            // The conversation id only labels the local cost-ledger entry; the request still carries the claim alone.
+            const res = await verifyClaim(item.text, signal, routes, { conversationId: source?.recordingId });
             if (signal?.aborted) return;
             settled.add(item.key);
             const verification = {

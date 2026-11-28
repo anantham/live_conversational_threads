@@ -111,8 +111,19 @@ describe('liveChecksRunner', () => {
       verifyClaim,
     });
     expect(verifyClaim).toHaveBeenCalledTimes(1);
-    expect(verifyClaim).toHaveBeenCalledWith('The Eiffel Tower is in Paris.', undefined, routes);
+    // The conversation id is for the local cost ledger, so each fact-check joins its conversation's waterfall.
+    expect(verifyClaim).toHaveBeenCalledWith('The Eiffel Tower is in Paris.', undefined, routes, { conversationId: source.recordingId });
     expect(countVerifiedClaims(res.bundle)).toBe(1);
+  });
+
+  // 2026-11-29 review (N3): fact-checks carried no conversation id, so their cost-ledger entries joined no
+  // conversation's waterfall. Each takes the recording source's id, the key the epistemic stage records under.
+  it('labels every fact-check with the recording source id, not the map bundle id', async () => {
+    const recording = { ...source, recordingId: 'synthetic-recording-7' };
+    const bundle = { ...baseBundle, epistemic: { factual_claims: ['A', 'B', 'C'].map(letter => ({ claim: `Synthetic claim ${letter}.` })) } };
+    const verifyClaim = vi.fn().mockResolvedValue({ factCheck: { status: 'supported' } });
+    await runParallelLiveChecks({ source: recording, bundle, routes, checkFacts: true, checkedClaims: new Set(), verifyClaim });
+    expect(verifyClaim.mock.calls.map(call => call[3])).toEqual(Array(3).fill({ conversationId: 'synthetic-recording-7' }));
   });
 });
 
