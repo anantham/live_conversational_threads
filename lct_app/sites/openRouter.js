@@ -198,10 +198,12 @@ export function invalidCompletionDetails(error, { anthropic, completion, respons
     ...(requestId ? { upstream_request_id: requestId } : {}) };
 }
 
+// Cache only the shared system prompt for anthropic/* models. The user message is this request's
+// transcript; caching it is billed as a cache write that is never read back.
 export function withOpenRouterPromptCache(messages, model) {
   if (!String(model || '').toLowerCase().startsWith('anthropic/') || !Array.isArray(messages)) return messages;
   return messages.map(msg => (
-    msg && typeof msg.content === 'string'
+    msg && msg.role === 'system' && typeof msg.content === 'string'
       ? { role: msg.role, content: [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }] }
       : msg
   ));
