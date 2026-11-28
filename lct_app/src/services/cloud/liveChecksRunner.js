@@ -35,6 +35,7 @@ export function decideLiveChecks({
   wantFacts = false,
   bundle,
   lastCheckedLength = -1,
+  failedLength = null,
   inFlightLength = null,
   checkedClaims = new Set(),
   maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
@@ -42,7 +43,9 @@ export function decideLiveChecks({
   if ((!wantEpistemic && !wantFacts) || !bundle) return { run: false };
   const length = typeof bundle.full_transcript === 'string' ? bundle.full_transcript.length : 0;
   const claims = Array.isArray(bundle.epistemic?.factual_claims) ? bundle.epistemic.factual_claims : [];
-  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength;
+  // A length whose analysis failed waits for a different map (or a reset): the page re-runs this on
+  // every transcript update, and retrying a failing paid call each time would loop.
+  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength && length !== failedLength;
   const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
     const key = liveClaimKey(claim);
     return key && !claim.external_verification && !checkedClaims.has(key);
@@ -83,6 +86,7 @@ export async function runParallelLiveChecks({
   maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
   onBundle,
   onStatus,
+  onEpistemicDone,
 } = {}) {
   if (!bundle || !Array.isArray(routes) || !routes.length || (!checkFallacies && !checkFacts)) {
     return { bundle, epistemicError: '', factError: '' };
@@ -112,6 +116,7 @@ export async function runParallelLiveChecks({
           epistemic: { ...res.bundle.epistemic, factual_claims: mergedClaims },
         };
         onBundle?.(current);
+        onEpistemicDone?.();
       }
     } catch (error) {
       if (!signal?.aborted) epistemicError = error?.message || 'Live fallacy check did not finish.';

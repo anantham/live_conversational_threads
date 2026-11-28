@@ -284,6 +284,9 @@ describe('Sites recording page', () => {
     expect(document.activeElement).toBe(button('Stop recording'));
     expect(button('Cancel session')).toBeUndefined();
     expect(container.textContent).toContain('Finalizing recording.');
+    // Finalizing (after Stop) stays visible: on the M5 it can take a while.
+    const visible = [...container.querySelectorAll('[role=status]')].filter(node => !node.classList.contains('sr-only')).map(node => node.textContent);
+    expect(visible).toContain('Finalizing recording.');
   });
 
   // #267 (quieter recording screen), merged with the consent dialog kept (owner, 2026-11-29).
@@ -1015,5 +1018,24 @@ it('does not fall back to Soniox when the consent dialog did not name it, even i
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(fixture.sessions).toHaveLength(0);
   expect(container.textContent).not.toContain('Using Soniox instead.');
+  expect(container.querySelector('[role=alert]').textContent).toMatch(/reach/i);
+});
+
+it('sends audio only to the provider the consent dialog named, even if another becomes first before confirming', async () => {
+  transcribe = false; // Soniox is not available when the dialog opens, so the M5 is the live provider
+  const base = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
+  const runtime = { credentialsReady: true, keys: {}, preferences: { speech: ['soniox', 'm5_tailnet'], map: ['openrouter'], models: {},
+    mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl: '' } };
+  await act(async () => root.render(<MemoryRouter initialEntries={['/new']}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></MemoryRouter>));
+  await click('Start session');
+  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  await consent(); // ticked while the dialog names the M5
+  transcribe = true; await click('Check connections'); // Soniox becomes available, and it is first in the order
+  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  expect(container.querySelector('dialog').textContent).not.toContain('Soniox');
+  await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(fixture.sessions).toHaveLength(0); // no Soniox session: the dialog never named it
   expect(container.querySelector('[role=alert]').textContent).toMatch(/reach/i);
 });

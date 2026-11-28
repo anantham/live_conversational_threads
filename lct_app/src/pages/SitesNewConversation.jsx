@@ -2,6 +2,7 @@ import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { decideLiveChecks, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
+import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
@@ -111,8 +112,9 @@ export default function SitesNewConversation() {
   const [liveChecksStatus, setLiveChecksStatus] = useState({ epistemicRunning: false, factCheckRunning: false, error: '' });
   const [thoughtPins, setThoughtPins] = useState([]);
   const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), lastCheckedTranscriptLen = useRef(-1);
-  // The live-checks run in flight, with the transcript length it is working on.
-  const liveChecksRun = useRef(null);
+  // The live-checks run in flight (its controller, transcript length and what it checks), the length whose
+  // analysis last failed, and the latest map, which a run's results are merged onto.
+  const liveChecksRun = useRef(null), failedTranscriptLen = useRef(-1), latestMap = useRef(null);
   const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
   const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
   const liveAnnotationFlags = useMemo(() => ({
@@ -205,24 +207,26 @@ export default function SitesNewConversation() {
     if ((audio || transcript.finalTokens.length) && archive.status.state !== 'saved' && !window.confirm('Start another recording? Download or save the current audio and transcript first. Starting again replaces them in this tab.')) return;
     setTranscriptionChoice(transcribe);
     // What the dialog names is what may happen: the Soniox fallback is offered only if it was named.
-    setPendingRecording({ transcribe, sonioxFallback: transcribe && liveVoiceProvider === 'm5_tailnet' && sonioxLive });
+    // The provider is frozen too, so a provider that becomes available while the dialog is open cannot
+    // receive audio the dialog never named.
+    setPendingRecording({ transcribe, voiceProvider: transcribe ? liveVoiceProvider : null, sonioxFallback: transcribe && liveVoiceProvider === 'm5_tailnet' && sonioxLive });
   }
 
-  async function start(transcribe, sonioxFallback = false) {
+  async function start(transcribe, sonioxFallback = false, consentedProvider = null) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     setPendingRecording(null);
     const id = globalThis.crypto?.randomUUID?.();
     if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
     session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
-    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1;
+    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedTranscriptLen.current = -1;
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
     setRecording(nextRecording); archive.begin(nextRecording, archive.preference);
     navigate(archive.preference === 'local' ? `/new?local=${id}` : '/new', { replace: true });
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
-    const useM5Live = transcribe && liveVoiceProvider === 'm5_tailnet';
+    const useM5Live = transcribe && (consentedProvider ?? liveVoiceProvider) === 'm5_tailnet';
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
       url: runtime?.preferences.m5TailnetUrl,
       token: runtime?.keys.m5_tailnet,
@@ -292,7 +296,7 @@ export default function SitesNewConversation() {
 
   const active = ACTIVE.has(activity?.stage);
   // While recording the screen stays clean; the status is still announced to assistive technology.
-  const recordingNow = active || activity?.stage === 'paused';
+  const recordingNow = (active && activity?.stage !== 'finalizing') || activity?.stage === 'paused';
   // At the shared limit, transcription is closed for now: say so, and start audio-only (a personal key has its own limit).
   const voiceLimited = !runtime?.keys.soniox && voiceState === 'limited';
   const speechOrder = runtime?.preferences.speech || ['soniox'];
@@ -404,14 +408,25 @@ export default function SitesNewConversation() {
   }, [showTranscript, pinCurrentThought]);
   const wantEpistemicChecks = liveContradictions || liveAssumptions;
   useEffect(() => {
+    latestMap.current = map;
     if (!wantEpistemicChecks && !liveFactCheck) {
       // Turning every live check off stops a run in flight: it must not keep spending or editing the map.
+      // It also clears a remembered failure, so turning a check back on retries.
+      failedTranscriptLen.current = -1;
       if (liveChecksRun.current) {
         liveChecksRun.current.controller.abort();
         liveChecksRun.current = null;
         setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
       }
       return;
+    }
+    // A run still doing a kind of check the user has just turned off stops; the decision below may start
+    // one for what remains.
+    const inFlight = liveChecksRun.current;
+    if (inFlight && ((inFlight.checkFacts && !liveFactCheck) || (inFlight.checkFallacies && !wantEpistemicChecks))) {
+      inFlight.controller.abort();
+      liveChecksRun.current = null;
+      setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     }
     if (!map || !recordingArtifact?.source || !personalMapRoutes.length) return;
     // This effect re-runs on every map change, including the run's own results, so the decision must
@@ -421,13 +436,14 @@ export default function SitesNewConversation() {
       wantFacts: liveFactCheck,
       bundle: map,
       lastCheckedLength: lastCheckedTranscriptLen.current,
+      failedLength: failedTranscriptLen.current,
       inFlightLength: liveChecksRun.current?.length ?? null,
       checkedClaims: checkedClaims.current,
     });
     if (!decision.run) return;
     liveChecksRun.current?.controller.abort();
     const controller = new AbortController();
-    const run = { controller, length: decision.length };
+    const run = { controller, length: decision.length, checkFacts: decision.checkFacts, checkFallacies: decision.checkFallacies };
     liveChecksRun.current = run;
     liveChecksController.current = controller;
     void runParallelLiveChecks({
@@ -440,17 +456,25 @@ export default function SitesNewConversation() {
       signal: controller.signal,
       onBundle: enriched => {
         if (!alive.current || controller.signal.aborted) return;
-        const named = withSpeakerNames(enriched, speakerNamesNow.current);
+        // The run owns only the epistemic field: merge it onto the latest map, so a newer map of the same
+        // transcript (completion, regeneration) is not replaced by the snapshot this run started from.
+        const named = withSpeakerNames(withEpistemic(latestMap.current || enriched, enriched.epistemic), speakerNamesNow.current);
+        latestMap.current = named;
         setMap(named);
         archive.update({ map: named });
+      },
+      onEpistemicDone: () => {
+        if (controller.signal.aborted) return;
+        lastCheckedTranscriptLen.current = decision.length;
+        failedTranscriptLen.current = -1;
       },
       onStatus: status => {
         if (alive.current && !controller.signal.aborted) setLiveChecksStatus(status);
       },
     }).then(result => {
       if (liveChecksRun.current === run) liveChecksRun.current = null;
-      // Only a finished analysis marks this length done, so a failed or interrupted one is retried.
-      if (!controller.signal.aborted && decision.checkFallacies && !result.epistemicError) lastCheckedTranscriptLen.current = decision.length;
+      // A failed analysis is not retried at this length until the map changes or the checks are reset.
+      if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) failedTranscriptLen.current = decision.length;
     });
   }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update]);
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);
@@ -479,7 +503,7 @@ export default function SitesNewConversation() {
         {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={archive.preference} onRetry={archive.retry} />}
         {restoring && <p role="status">Opening saved conversation…</p>}
         {!supported && <p className="text-rose-800">This browser needs HTTPS, microphone access and audio-recording support.</p>}
-        {(slowSetup || activity || saving) && <><p role="status" className={recordingNow && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving) && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
+        {(slowSetup || activity || saving) && <><p role="status" className={recordingNow && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
         {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voiceLimited ? 'Live transcription is closed for now. It has reached its shared limit. You can still record audio.' : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : 'Live transcription is not available yet. Local recording uses no transcription credits.'}</p>}
         {active && micSilent && <p role="status" className="text-amber-800">No sound is reaching the microphone. Check which input your browser is using.</p>}
       </div>
@@ -563,6 +587,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={liveVoiceProvider} sonioxFallback={pendingRecording.sonioxFallback} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => void start(pendingRecording.transcribe, pendingRecording.sonioxFallback)} />}
+    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => void start(pendingRecording.transcribe, pendingRecording.sonioxFallback, pendingRecording.voiceProvider)} />}
   </main>;
 }
