@@ -1,3 +1,17 @@
+## 2026-11-28 — Found by the 2026-11-28 feature and observability audit (open unless marked)
+
+Read-only audit of every feature across `main`, the live Site, `codex/anthropic-sites` and the uncommitted tree (inventory published to the owner). Items not fixed by the consolidation:
+- **No owner-side record of AI calls or transcription.** Provider, model, tokens, cost and outcome live only in the visitor's browser (localStorage cost ledger); the Worker's attempt ledger keeps id, time and token cap. No audio minutes or STT cost anywhere. Dollars only for OpenRouter. Next: a content-free, server-side call record (provider, model, task, outcome, tokens, cost) readable by the owner.
+- **Status endpoints disagree** (checked live 2026-11-28): `/api/cloud/soniox/status` says live transcription is available while `/api/cloud/health/soniox` says the shared attempt limit is exhausted. No screen shows usage against any limit.
+- **All Site-funded map providers are disabled** (checked live), so every AI feature needs a personal key; the home and import pages do not say so up front.
+- **Logs and errors:** server detail needs an `LCT_*_DEBUG` flag and a republish; the Sites build strips `console.log`, so the documented debug switches do nothing live; no error boundary, error reporting or alerting.
+- **Silent quality loss:** dropped-citation and unknown-node counts are discarded; a failed background epistemic pass shows as "skipped"; no evaluation of crux, claim or assumption quality.
+- **Fact-check wording:** the Sites check uses the model's memory, but the UI says "Claim checked externally" and the live markers say "Verified". The retrieval-based Perplexity check exists only in the Python backend.
+- **Naming:** `liveChecksRunner.js` calls its pass a "fallacy check" but extracts cruxes, disputed claims and normative assumptions; the 27-type fallacy taxonomy exists only in the Python backend.
+- **Likely defect, not checked in a browser:** ThreadsViewer passes renamed speaker names as a Map that the Landscape and Timeline read as a plain object, so renamed speakers may show raw ids and reactions may all be credited to "Me".
+- **79573178 MUST-FIX status:** the cost item (cache breakpoint on the per-request transcript) is fixed by `7a0f1902`. Still to confirm: `cache_read_input_tokens > 0` on two real consecutive calls before relying on the system breakpoint, and that cached tokens reach the cost ledger.
+- **#267** (start recording without a consent dialog) is not merged: it deletes `RecordingConsentDialog.jsx`, which the uncommitted work changed. Owner decision.
+
 ## 2026-11-26 — Graph level tabs change their names when "moments" is chosen
 
 Found while restyling the Graph view (critique issue 5, branch `fix/graph-calm`). In the Graph, the level tabs read "moments / ideas / topics / themes / arcs". Choosing "moments" switches the graph to its older grouped display, and the tabs become "nodes / sentences / topics / themes" (`MinimalGraphHud.jsx` holds two label sets; `MinimalGraph.jsx` `clusterViews` labels "sentences"). The same control changes its own vocabulary under the reader. Impact: confusing, not data-affecting. Not a blocker. Next step: decide whether the older grouped display should stay reachable from the Graph at all, then give both modes one set of level names; fix red-first with a Playwright check on the tab labels.

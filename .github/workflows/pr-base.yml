@@ -1,0 +1,24 @@
+name: PR base
+
+# main is the only integration branch (docs/adr/2026-11-28-main-is-the-only-integration-branch.md).
+# A PR aimed at any other branch fails here, so work cannot collect on a side line again
+# (PRs #264 and #267 were merged into an already-merged branch and never shipped).
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  base-is-main:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require base branch main
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "$BASE" != "main" ]; then
+            echo "::error::This PR targets '$BASE'. Retarget it to main: main is the only integration branch (docs/adr/2026-11-28-main-is-the-only-integration-branch.md)."
+            exit 1
+          fi
+          echo "Base is main."

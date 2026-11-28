@@ -3,3 +3,9 @@
 # bash started from PowerShell) fails at "set -euo pipefail" (ISSUES.md,
 # 2026-10-04).
 *.sh text eol=lf
+
+# Append-only ledgers: keep both sides' new entries instead of conflicting
+# (36 of 37 conflicting branch merges on 2026-11-28 were these files).
+# docs/adr/2026-11-28-main-is-the-only-integration-branch.md
+docs/WORKLOG.md merge=union
+ISSUES.md merge=union
