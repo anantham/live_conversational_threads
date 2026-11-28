@@ -190,8 +190,10 @@ actor DiarizerService {
     }
 
     /// Run diarization on pre-decoded 16 kHz mono Float samples.
+    /// Reset speaker clusters before each file so IDs never leak across requests.
     func diarize(samples: [Float]) throws -> DiarizationResult {
-        try manager.performCompleteDiarization(samples, sampleRate: 16000)
+        manager.speakerManager.reset()
+        return try manager.performCompleteDiarization(samples, sampleRate: 16000)
     }
 }
 
@@ -411,13 +413,22 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 
         let segmentDicts = buildSegmentDicts(segments, diarResult: diarResult)
 
-        // Build the speaker list (unique speaker IDs from diarization).
+        // Build the speaker list and raw overlap-preserving diarization intervals.
         let speakersValue: Any
+        let diarizationValue: Any
         if let diar = diarResult, !diar.segments.isEmpty {
             let uniqueIds = Array(Set(diar.segments.map { $0.speakerId })).sorted()
             speakersValue = uniqueIds as Any
+            diarizationValue = diar.segments.map { d -> [String: Any] in
+                [
+                    "speaker": d.speakerId,
+                    "start": Double(d.startTimeSeconds),
+                    "end": Double(d.endTimeSeconds),
+                ]
+            } as Any
         } else {
             speakersValue = NSNull()
+            diarizationValue = NSNull()
         }
 
         let body: [String: Any] = [
@@ -426,7 +437,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "language": NSNull(),
             "speakers": speakersValue,
             "speaker_embeddings": NSNull(),
-            "diarization": NSNull(),
+            "diarization": diarizationValue,
             "embeddings": NSNull(),
             "_engine": engineName,
             "_model": modelName,

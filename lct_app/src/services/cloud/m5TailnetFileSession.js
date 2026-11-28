@@ -244,11 +244,21 @@ export class M5TailnetFileSession {
       }
       const finalTokens = parseM5Segments(payload);
       if (!finalTokens.length) throw new Error('M5 Tailnet STT returned no usable speech passages. Your original audio is preserved.');
+      const diarization = Array.isArray(payload?.diarization)
+        ? payload.diarization
+            .filter(d => d && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
+            .map(d => ({
+              speaker: String(d.speaker || '1'),
+              start: Number(d.start),
+              end: Number(d.end),
+            }))
+        : [];
       const transcript = {
         finalTokens,
         finalText: finalTokens.map(token => token.text).join(''),
         partialText: '',
         partialTokens: [],
+        ...(diarization.length ? { diarization } : {}),
       };
       this.onTranscript?.(transcript);
       this.onStage?.({ stage: 'stopped', message: 'Transcript ready (M5 Tailnet).', startedAt: Date.now() });

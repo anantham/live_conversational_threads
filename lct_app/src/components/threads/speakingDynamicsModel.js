@@ -112,7 +112,22 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
     };
   }
 
-  const floorPartition = computeFloorPartition(timed, speakerDisplayNames);
+  const rawDiar = Array.isArray(bundle?.diarization)
+    ? bundle.diarization
+        .filter((d) => Number.isFinite(Number(d?.start)) && Number.isFinite(Number(d?.end)) && Number(d.end) > Number(d.start))
+        .map((d, idx) => ({
+          id: `diar-${idx + 1}`,
+          speaker_id: String(d.speaker || "1"),
+          speaker_name: String(d.speaker || "1"),
+          timestamp_start: Number(d.start),
+          timestamp_end: Number(d.end),
+          text: "",
+        }))
+        .sort((a, b) => a.timestamp_start - b.timestamp_start)
+    : [];
+
+  const floorSource = rawDiar.length >= 2 ? rawDiar : timed;
+  const floorPartition = computeFloorPartition(floorSource, speakerDisplayNames);
 
   // 1. Per-speaker baseline WPM + relative pace shifts
   const samplesBySpeaker = new Map();
@@ -158,20 +173,37 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
   }
   pacePeaks.sort((a, b) => Math.abs(b.deltaPct) - Math.abs(a.deltaPct));
 
-  // 2. Floor-yielding / overlaps & 3. Post-silence transitions
+  // 2. Floor-yielding / overlaps (prefer raw overlap-preserving diarization intervals when present)
   const overlaps = [];
   const directionalMap = new Map();
-  const silences = [];
-  // Measure gaps and overlaps against the latest-ending turn so far, not timed[i - 1]: a short
-  // backchannel inside a long turn must not hide that the long turn still holds the floor.
-  let prev = timed[0];
-  for (let i = 1; i < timed.length; i++) {
-    if (timed[i - 1].timestamp_end >= prev.timestamp_end) prev = timed[i - 1];
-    const curr = timed[i];
-    const next = timed[i + 1] || null;
+  const findNearestUtterance = (sec, preferredSpeaker) => {
+    const search = (list) => {
+      let best = null;
+      let bestDist = Infinity;
+      for (const u of list) {
+        const dist = sec >= u.timestamp_start && sec <= u.timestamp_end
+          ? 0
+          : Math.min(Math.abs(u.timestamp_start - sec), Math.abs(u.timestamp_end - sec));
+        if (dist < bestDist) { bestDist = dist; best = u; }
+      }
+      return bestDist <= 5 ? best : null;
+    };
+    const sameSpeaker = preferredSpeaker
+      ? search(timed.filter((u) => speakerNameOf(u, speakerDisplayNames) === preferredSpeaker))
+      : null;
+    return sameSpeaker || search(timed);
+  };
+
+  // Measure overlaps (here) and gaps (below) against the latest-ending turn so far, not the previous
+  // one: a short backchannel inside a long turn must not hide that the long turn still holds the floor.
+  let latestFloor = floorSource[0];
+  for (let i = 1; i < floorSource.length; i++) {
+    if (floorSource[i - 1].timestamp_end >= latestFloor.timestamp_end) latestFloor = floorSource[i - 1];
+    const prev = latestFloor;
+    const curr = floorSource[i];
+    const next = floorSource[i + 1] || null;
     const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);
     const currSpeaker = speakerNameOf(curr, speakerDisplayNames);
-    const gap = curr.timestamp_start - prev.timestamp_end;
     const rawOverlap = Math.min(prev.timestamp_end, curr.timestamp_end) - curr.timestamp_start;
 
     if (rawOverlap >= MIN_OVERLAP_SECONDS && prevSpeaker !== currSpeaker) {
@@ -183,16 +215,18 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         : nextSpeaker === currSpeaker
           ? currSpeaker
           : prevSpeaker;
+      const matchedUtt = curr.text ? curr : findNearestUtterance(curr.timestamp_start, currSpeaker);
       overlaps.push({
         id: `ov-${curr.id}`,
-        utteranceId: String(curr.id),
+        utteranceId: String(matchedUtt?.id || curr.id),
         seconds: curr.timestamp_start,
         label: formatVisitClock(curr.timestamp_start) || "00:00",
         incomingSpeaker: currSpeaker,
         priorSpeaker: prevSpeaker,
         overlapSeconds: overlapSec,
         continuedBy,
-        excerpt: String(curr.text || "").trim(),
+        // Quote only the incoming speaker's own words; a nearby turn by someone else still serves to jump there.
+        excerpt: matchedUtt && speakerNameOf(matchedUtt, speakerDisplayNames) === currSpeaker ? String(matchedUtt.text || "").trim() : "",
       });
       const dirKey = `${currSpeaker}\0${prevSpeaker}`;
       const entry = directionalMap.get(dirKey) || {
@@ -206,7 +240,21 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
       if (continuedBy === prevSpeaker) entry.priorContinued += 1;
       else entry.incomingTookFloor += 1;
       directionalMap.set(dirKey, entry);
-    } else if (gap >= MIN_SILENCE_SECONDS) {
+    }
+  }
+
+  // 3. Post-silence transitions (on timed utterances so visitStarts / thread links align)
+  const silences = [];
+  let latestTurn = timed[0];
+  for (let i = 1; i < timed.length; i++) {
+    if (timed[i - 1].timestamp_end >= latestTurn.timestamp_end) latestTurn = timed[i - 1];
+    const prev = latestTurn;
+    const curr = timed[i];
+    const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);
+    const currSpeaker = speakerNameOf(curr, speakerDisplayNames);
+    const gap = curr.timestamp_start - prev.timestamp_end;
+
+    if (gap >= MIN_SILENCE_SECONDS) {
       const startedNewThread = visitStarts.has(String(curr.id));
       const outcome = startedNewThread
         ? "new_thread"

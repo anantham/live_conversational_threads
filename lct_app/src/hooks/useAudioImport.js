@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AudioImportSession } from '../services/cloud/AudioImportSession.js';
 import { importFileType, importWait } from '../services/cloud/audioImportFile.js';
 import { audioCacheKey, hashAudioFile, isAudioCacheAvailable } from '../services/cloud/audioTranscriptCache.js';
+import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
 import { GeminiFileSession } from '../services/cloud/geminiFileSession.js';
 import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
@@ -14,6 +15,13 @@ import { getRecordingMapStatus, generateRecordingMap, configuredMapRoutes, getOr
 import { readCachedAudioTranscript, readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { useConversationArchive } from './useConversationArchive.js';
 import { useCloudTask } from './useCloudTask.js';
+
+// Seconds of audio a transcript covers, from its last token; null when unknown.
+function transcriptAudioSeconds(transcript) {
+  const last = transcript?.finalTokens?.at(-1);
+  const ms = last?.endMs ?? last?.startMs;
+  return Number.isFinite(ms) && ms > 0 ? Math.round((ms / 1000) * 10) / 10 : null;
+}
 const empty = () => ({ finalText: '', partialText: '', finalTokens: [], partialTokens: [] });
 const BUSY_STAGES = ['preparing', 'authorizing', 'connecting', 'transcribing', 'finalizing', 'mapping'];
 
@@ -138,6 +146,7 @@ export function useAudioImport() {
       const providerName = id => SPEECH_PROVIDERS[id]?.name || id;
       const failureText = () => failures.map(({ name, message }) => `${name} could not transcribe this file (${message}).`).join(' ');
       const allowLocalCache = next.retention === 'local' && isAudioCacheAvailable();
+      const cacheStart = Date.now();
       const audioSha = allowLocalCache ? await hashAudioFile(file) : null;
       if (audioSha && !bypassCache) {
         for (const provider of speechProviders) {
@@ -150,6 +159,11 @@ export function useAudioImport() {
             callbacks.onTranscript(cached);
             archive.update({ audioCacheKey: audioCacheKey({ sha256: audioSha, provider }), audioCacheTime: Date.now() });
             setFallbackNotice(`Loaded cached ${SPEECH_PROVIDERS[provider]?.name || provider} transcript (skipped re-transcription).`);
+            recordSitesCostEntry({
+              provider, model: 'audio-cache', kind: 'stt', conversationId: id,
+              durationMs: Date.now() - cacheStart, outcome: 'ok',
+              audioSeconds: transcriptAudioSeconds(cached), cacheHit: true,
+            });
             words = cached;
             break;
           }
@@ -176,14 +190,26 @@ export function useAudioImport() {
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
         setNextSpeech(speechProviders[index + 1] || null);
+        const sttStart = Date.now();
         try {
           words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
+          recordSitesCostEntry({
+            provider, model: provider, kind: 'stt', conversationId: id,
+            durationMs: Date.now() - sttStart, outcome: 'ok',
+            audioSeconds: transcriptAudioSeconds(words),
+          });
           if (failures.length && valid()) setFallbackNotice(`${failureText()} It was transcribed by ${providerName(provider)} instead, the next provider in the order you agreed to.`);
           if (valid() && audioSha && words?.finalTokens?.length) {
             archive.update({ transcript: words, audioCacheKey: audioCacheKey({ sha256: audioSha, provider }), audioCacheTime: Date.now() });
           }
           break;
         } catch (error) {
+          if (error?.name !== 'AbortError') {
+            recordSitesCostEntry({
+              provider, model: provider, kind: 'stt', conversationId: id,
+              durationMs: Date.now() - sttStart, outcome: 'error', errorCode: error?.reason || 'stt_failed',
+            });
+          }
           if (!valid() || mapStop.current?.signal.aborted || !error.canTryNext || index === speechProviders.length - 1) {
             // The run ends here: replace "Trying X next" with what happened to X (its error shows below).
             if (failures.length && valid()) {
@@ -216,7 +242,12 @@ export function useAudioImport() {
           : generateRecordingMap(source, signal, backend);
       });
       if (!valid()) return;
-      if (response.data) mapReady(response.data.bundle);
+      if (response.data) {
+        const enrichedBundle = words?.diarization?.length
+          ? { ...response.data.bundle, diarization: words.diarization }
+          : response.data.bundle;
+        mapReady(enrichedBundle);
+      }
       else setError(['cancelled', 'timeout'].includes(response.outcome)
         ? 'Stopped waiting for threads. The request may still be running or counted. Your audio and transcript are preserved.'
         : response.error.message);

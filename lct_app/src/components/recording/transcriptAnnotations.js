@@ -63,7 +63,9 @@ function findLineIdForUtterances(ids, utterancesById, lines) {
 export function countLiveCheckCategories(bundle) {
   const ep = bundle?.epistemic;
   if (!ep || typeof ep !== 'object') return { contradictions: 0, assumptions: 0, factChecks: 0 };
-  const cruxes = Array.isArray(ep.cruxes) ? ep.cruxes.length : 0;
+  const tensionCruxes = Array.isArray(ep.cruxes)
+    ? ep.cruxes.filter(c => c?.stance !== 'agreement').length
+    : 0;
   const disputed = Array.isArray(ep.factual_claims)
     ? ep.factual_claims.filter(c => c?.provenance === 'disputed' || c?.status === 'disputed' || c?.external_verification?.status === 'contested').length
     : 0;
@@ -71,7 +73,7 @@ export function countLiveCheckCategories(bundle) {
   const factChecks = Array.isArray(ep.factual_claims)
     ? ep.factual_claims.filter(c => c?.external_verification?.status).length
     : 0;
-  return { contradictions: cruxes + disputed, assumptions, factChecks };
+  return { contradictions: tensionCruxes + disputed, assumptions, factChecks };
 }
 
 /**
@@ -156,7 +158,7 @@ export function buildTranscriptAnnotations(
         })
         .filter(Boolean);
       const badge = ext.status === 'supported'
-        ? 'Verified'
+        ? (sources.length > 0 ? 'Supported · cited' : 'Supported (model)')
         : ext.status === 'contested'
           ? 'Factual error / contested'
           : 'Uncertain claim';

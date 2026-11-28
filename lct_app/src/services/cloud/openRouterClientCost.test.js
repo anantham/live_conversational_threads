@@ -91,6 +91,46 @@ describe('Sites generation calls record billed tokens on success and failure', (
   });
 });
 
+// 2026-11-29 merge of codex/anthropic-sites: the browser read cache counts under names the Worker never
+// sends (it sends cache_read_tokens / cache_write_tokens), and rated hits as read / (input + read), which
+// is right only for Anthropic: its input_tokens leaves cached prompt tokens out, other backends' include them.
+describe('cache use, speed and conversation timing in the cost ledger', () => {
+  it('reads the cache counts the Worker sends and rates hits over each backend\'s whole prompt', () => {
+    const anthropicHit = recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture',
+      usage: { input_tokens: 200, output_tokens: 50, total_tokens: 250, cache_read_tokens: 600, cache_write_tokens: 200 } });
+    expect(anthropicHit).toMatchObject({ cacheReadTokens: 600, cacheWriteTokens: 200, promptTokens: 1000 });
+    recordSitesCostEntry({ provider: 'openrouter', model: 'fixture/a',
+      usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cache_read_tokens: 400 } });
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', usage: { input_tokens: 1000, output_tokens: 50 } });
+    const summary = summarizeSitesCosts(readSitesCostEntries(), 'all');
+    // 1000 of 3000 prompt tokens came from the cache: (200 + 600 + 200) + 1000 + 1000.
+    expect(summary).toMatchObject({ cacheReadTokens: 1000, cacheWriteTokens: 200, cacheHitRatePct: 33 });
+  });
+
+  it('records a map call\'s cache reads and its conversation from the Worker reply', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ request_id: '00000000-0000-4000-8000-000000000002', backend: 'anthropic',
+      model: 'claude-fixture', artifact: createRecordingThreads({ ...source, graph }).bundle,
+      usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140, cache_read_tokens: 900 } })));
+    await generateOrderedRecordingMap(source, new AbortController().signal, [route], undefined);
+    expect(readSitesCostEntries()).toMatchObject([{ kind: 'map', conversationId: 'fixture-cost', cacheReadTokens: 900, promptTokens: 1000 }]);
+  });
+
+  it('groups a conversation\'s stages in time order with transcription speed', () => {
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(1_790_000_000_000);
+    recordSitesCostEntry({ provider: 'm5_tailnet', model: 'm5_tailnet', kind: 'stt', conversationId: 'fixture-c1', durationMs: 10_000, audioSeconds: 120 });
+    now.mockReturnValue(1_790_000_005_000);
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', conversationId: 'fixture-c1', durationMs: 4000,
+      usage: { input_tokens: 10, output_tokens: 5, cost_usd: 0.01 } });
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', durationMs: 1000 });
+    const summary = summarizeSitesCosts(readSitesCostEntries(), 'all', 1_790_000_010_000);
+    expect(summary.waterfalls).toHaveLength(1);
+    expect(summary.waterfalls[0]).toMatchObject({ conversationId: 'fixture-c1', totalDurationMs: 14_000, totalCostUsd: 0.01, hasCost: true });
+    expect(summary.waterfalls[0].stages.map(stage => [stage.kind, stage.speedFactor])).toEqual([['stt', 12], ['map', null]]);
+    expect(summary).toMatchObject({ sttCalls: 1, avgSttSpeedFactor: 12 });
+  });
+});
+
 describe('streamed generation in the browser', () => {
   const sseResponse = (start) => new Response(new ReadableStream({ start }), { headers: { 'content-type': 'text/event-stream' } });
   const block = (event, data) => new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);

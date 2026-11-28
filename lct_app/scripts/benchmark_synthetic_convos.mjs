@@ -72,7 +72,19 @@ for (const gtFile of gtFiles) {
     const speakers = [...new Set(m5Utterances.map(u => u.speaker_name))];
     const m5Dyn = buildSpeakingDynamics({ utterances: m5Utterances });
     console.log(`  M5 STT: ${ms} ms · ${m5Utterances.length} segments · ${speakers.length} detected speakers (${speakers.join(', ')})`);
-    console.log(' ', summarizeDynamics('M5 MEASURED ', m5Dyn));
+    console.log(' ', summarizeDynamics('M5 SEGMENTS ', m5Dyn));
+    if (Array.isArray(data?.diarization) && data.diarization.length) {
+      const rawDiar = data.diarization.map((d, i) => ({
+        id: `d-${i + 1}`,
+        speaker_id: String(d.speaker || '1'),
+        speaker_name: String(d.speaker || '1'),
+        timestamp_start: Number(d.start ?? 0),
+        timestamp_end: Number(d.end ?? 0),
+        text: 'speech',
+      }));
+      const rawDyn = buildSpeakingDynamics({ utterances: rawDiar });
+      console.log(' ', summarizeDynamics('M5 RAW DIAR ', rawDyn));
+    }
 
     // Check key phrase recall for expected claims/cruxes
     const fullText = (data.text || m5Utterances.map(u => u.text).join(' ')).toLowerCase();

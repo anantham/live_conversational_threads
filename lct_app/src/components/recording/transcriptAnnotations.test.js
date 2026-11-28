@@ -81,7 +81,7 @@ describe('transcriptAnnotations', () => {
         ],
       },
     };
-    expect(countLiveCheckCategories(v1Bundle)).toEqual({ contradictions: 3, assumptions: 1, factChecks: 0 });
+    expect(countLiveCheckCategories(v1Bundle)).toEqual({ contradictions: 2, assumptions: 1, factChecks: 0 });
     const map = buildTranscriptAnnotations(v1Bundle, lines, { showContradictions: true, showAssumptions: true, showFactChecks: false });
     expect(map.get(0)).toEqual(expect.arrayContaining([
       expect.objectContaining({ stance: 'agreement', badge: 'Agreement crux', text: 'Aligned on 12 months.' }),

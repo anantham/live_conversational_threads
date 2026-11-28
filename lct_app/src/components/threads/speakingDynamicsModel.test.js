@@ -117,4 +117,51 @@ describe("speakingDynamicsModel", () => {
       { incoming: "Andre", prior: "Aditya", total: 18, priorContinued: 18, incomingTookFloor: 0 },
     ]);
   });
+
+  it("uses raw overlap-preserving bundle.diarization frames when ASR utterances are sequential", () => {
+    const res = buildSpeakingDynamics(
+      {
+        utterances: [
+          { id: "u1", speaker_id: "1", speaker_name: "1", timestamp_start: 0, timestamp_end: 8, text: "Walking through the lease terms." },
+          { id: "u2", speaker_id: "2", speaker_name: "2", timestamp_start: 8.1, timestamp_end: 12, text: "Hold on, let me finish." },
+        ],
+        diarization: [
+          { speaker: "1", start: 0, end: 8.5 },
+          { speaker: "2", start: 8.0, end: 12.0 },
+        ],
+      },
+      { speakerDisplayNames: { "1": "Maya", "2": "Devon" } },
+    );
+    expect(res.totalOverlaps).toBe(1);
+    expect(res.overlaps[0]).toMatchObject({
+      incomingSpeaker: "Devon",
+      priorSpeaker: "Maya",
+      overlapSeconds: 0.5,
+      utteranceId: "u2",
+      excerpt: "Hold on, let me finish.",
+    });
+    expect(res.floorPartition.simultaneousSeconds).toBe(0.5);
+  });
+
+  // 2026-11-29 merge: overlaps from raw diarization intervals keep the latest-ending-turn rule.
+  it("measures diarization overlaps against the speaker still holding the floor, not an earlier backchannel", () => {
+    const res = buildSpeakingDynamics(
+      {
+        utterances: [
+          { id: "u1", speaker_id: "1", speaker_name: "1", timestamp_start: 0, timestamp_end: 19, text: "A long synthetic turn." },
+          { id: "u2", speaker_id: "2", speaker_name: "2", timestamp_start: 19.1, timestamp_end: 25, text: "A reply." },
+        ],
+        diarization: [
+          { speaker: "1", start: 0, end: 20 },
+          { speaker: "2", start: 5, end: 6 },
+          { speaker: "2", start: 19, end: 25 },
+        ],
+      },
+      { speakerDisplayNames: { "1": "Maya", "2": "Devon" } },
+    );
+    expect(res.overlaps.map((o) => [o.seconds, o.overlapSeconds, o.utteranceId])).toEqual([[5, 1, "u1"], [19, 1, "u2"]]);
+    // Devon's backchannel has no words of its own in the transcript: jump to Maya's turn, but never quote it as Devon's.
+    expect(res.overlaps.map((o) => o.excerpt)).toEqual(["", "A reply."]);
+    expect(res.silences).toEqual([]);
+  });
 });

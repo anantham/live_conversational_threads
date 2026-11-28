@@ -43,6 +43,7 @@ export function recordSitesCostEntry({
   usage = null,
   attempts = null,
   kind = 'map',
+  conversationId = '',
   requestId = '',
   ttftMs = null,
   durationMs = null,
@@ -50,6 +51,8 @@ export function recordSitesCostEntry({
   errorCode = null,
   nodes = null,
   coveragePct = null,
+  audioSeconds = null,
+  cacheHit = false,
 } = {}) {
   try {
     const extra = attemptTokensBeyondUsage(attempts, usage != null);
@@ -59,21 +62,34 @@ export function recordSitesCostEntry({
     const outputTokens = replyOutput + extra.output;
     const totalTokens = (safeNumber(usage?.total_tokens) || (replyInput + replyOutput)) + extra.input + extra.output;
     const costUsd = optionalNumber(usage?.cost_usd);
+    // The Worker's names for the reply's prompt-cache counts (sites/openRouter.js extractResponseUsage).
+    const cacheReadTokens = safeNumber(usage?.cache_read_tokens);
+    const cacheWriteTokens = safeNumber(usage?.cache_write_tokens);
+    // The reply's whole prompt: Anthropic's input_tokens leaves cached tokens out, other backends' include them.
+    const promptTokens = String(provider) === 'anthropic' ? replyInput + cacheReadTokens + cacheWriteTokens : replyInput;
     const cleanDuration = optionalNumber(durationMs);
     const cleanTtft = optionalNumber(ttftMs);
+    const cleanAudio = optionalNumber(audioSeconds);
     const genSec = cleanDuration != null ? Math.max(0.05, (cleanDuration - (cleanTtft ?? 0)) / 1000) : null;
     const tokensPerSec = replyOutput > 0 && genSec ? Math.round((replyOutput / genSec) * 10) / 10 : null;
+    const speedFactor = cleanAudio != null && cleanDuration != null && cleanDuration > 50
+      ? Math.round((cleanAudio / (cleanDuration / 1000)) * 10) / 10
+      : null;
     const entry = {
       id: requestId || crypto.randomUUID(),
       at: Date.now(),
       provider: String(provider || 'unknown'),
       model: String(model || 'unknown'),
       kind: String(kind || 'map'),
+      ...(conversationId ? { conversationId: String(conversationId).slice(0, 120) } : {}),
       outcome: outcome === 'error' ? 'error' : 'ok',
       ...(errorCode ? { errorCode: String(errorCode).slice(0, 60) } : {}),
       inputTokens,
       outputTokens,
       totalTokens,
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+      ...(usage != null ? { promptTokens } : {}),
       costUsd,
       // The provider reports cost only for the accepted reply: it is the whole call's cost only if nothing else was billed.
       ...(costUsd != null && (extra.input || extra.output) ? { costPartial: true } : {}),
@@ -82,6 +98,9 @@ export function recordSitesCostEntry({
       tokensPerSec,
       nodes: optionalNumber(nodes),
       coveragePct: optionalNumber(coveragePct),
+      ...(cleanAudio != null ? { audioSeconds: Math.round(cleanAudio * 10) / 10 } : {}),
+      ...(speedFactor != null ? { speedFactor } : {}),
+      ...(cacheHit ? { cacheHit: true } : {}),
     };
     const next = [entry, ...readSitesCostEntries()].slice(0, MAX_ENTRIES);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -112,16 +131,24 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let promptTokens = 0;
   let reportedCostUsd = 0;
   let hasReportedCost = false;
   let costReportedCalls = 0;
   let okCount = 0;
   let errorCount = 0;
+  let sttCalls = 0;
+  let sttCacheHits = 0;
   const durations = [];
   const ttfts = [];
   const speeds = [];
   const coverages = [];
+  const sttDurations = [];
+  const sttSpeeds = [];
   const byModel = new Map();
+  const byConversation = new Map();
 
   for (const entry of filtered) {
     const isError = entry.outcome === 'error';
@@ -129,12 +156,45 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     inputTokens += safeNumber(entry.inputTokens);
     outputTokens += safeNumber(entry.outputTokens);
     totalTokens += safeNumber(entry.totalTokens);
+    cacheReadTokens += safeNumber(entry.cacheReadTokens);
+    cacheWriteTokens += safeNumber(entry.cacheWriteTokens);
+    promptTokens += safeNumber(entry.promptTokens);
     if (entry.costUsd != null) { reportedCostUsd += entry.costUsd; hasReportedCost = true; }
     if (entry.costUsd != null && !entry.costPartial) costReportedCalls += 1;
     if (entry.durationMs != null) durations.push(entry.durationMs);
     if (entry.ttftMs != null) ttfts.push(entry.ttftMs);
     if (entry.tokensPerSec != null) speeds.push(entry.tokensPerSec);
     if (entry.coveragePct != null) coverages.push(entry.coveragePct);
+    if (entry.kind === 'stt') {
+      sttCalls += 1;
+      if (entry.cacheHit) sttCacheHits += 1;
+      if (entry.durationMs != null) sttDurations.push(entry.durationMs);
+      if (entry.speedFactor != null) sttSpeeds.push(entry.speedFactor);
+    }
+    if (entry.conversationId) {
+      const wf = byConversation.get(entry.conversationId) || {
+        conversationId: entry.conversationId,
+        lastAt: entry.at,
+        totalDurationMs: 0,
+        totalCostUsd: 0,
+        hasCost: false,
+        stages: [],
+      };
+      wf.lastAt = Math.max(wf.lastAt, entry.at);
+      if (entry.durationMs != null) wf.totalDurationMs += entry.durationMs;
+      if (entry.costUsd != null) { wf.totalCostUsd += entry.costUsd; wf.hasCost = true; }
+      wf.stages.push({
+        kind: entry.kind,
+        provider: entry.provider,
+        model: entry.model,
+        durationMs: entry.durationMs,
+        outcome: entry.outcome,
+        cacheHit: Boolean(entry.cacheHit),
+        speedFactor: entry.speedFactor ?? null,
+        at: entry.at,
+      });
+      byConversation.set(entry.conversationId, wf);
+    }
 
     const key = `${entry.provider}::${entry.model}`;
     const bucket = byModel.get(key) || {
@@ -182,6 +242,11 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     }))
     .sort((a, b) => b.calls - a.calls || b.totalTokens - a.totalTokens);
 
+  const waterfalls = [...byConversation.values()]
+    .map(wf => ({ ...wf, stages: wf.stages.sort((a, b) => a.at - b.at) }))
+    .sort((a, b) => b.lastAt - a.lastAt)
+    .slice(0, 10);
+
   return {
     calls: filtered.length,
     okCount,
@@ -190,6 +255,14 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     inputTokens,
     outputTokens,
     totalTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    // Share of the prompt tokens of calls that reported usage that were read from the provider's cache.
+    cacheHitRatePct: promptTokens > 0 && cacheReadTokens > 0 ? Math.round((cacheReadTokens / promptTokens) * 100) : null,
+    sttCalls,
+    sttCacheHits,
+    avgSttDurationMs: avg(sttDurations),
+    avgSttSpeedFactor: avg(sttSpeeds),
     reportedCostUsd,
     hasReportedCost,
     // Calls whose whole cost the provider reported; reportedCostUsd is a lower bound when this is below calls.
@@ -199,6 +272,7 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     avgTokensPerSec: avg(speeds),
     avgCoveragePct: avg(coverages),
     models,
+    waterfalls,
     recent: filtered.slice(0, 50),
   };
 }
