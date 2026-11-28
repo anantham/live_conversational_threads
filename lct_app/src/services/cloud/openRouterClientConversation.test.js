@@ -101,4 +101,17 @@ describe('the ledger conversation id stays in the browser', () => {
       expect(body.source).toEqual(segment);
     }
   });
+
+  it('keeps the conversation id out of a streamed map request too', async () => {
+    const fetch = vi.fn(async () => json(replies.map()));
+    vi.stubGlobal('fetch', fetch);
+    await calls.map(new AbortController().signal, { conversationId: ledgerId, onEvent: () => {} });
+    expect(readSitesCostEntries()[0].conversationId).toBe(ledgerId);
+    const [, init] = fetch.mock.calls[0];
+    expect(init.headers).toMatchObject({ Accept: 'text/event-stream' });
+    expect(Object.keys(init.headers).sort()).toEqual(['Accept', 'Content-Type', 'X-LCT-Map-Consent']);
+    expect(JSON.stringify(init.headers)).not.toContain(ledgerId);
+    expect(init.body).not.toContain(ledgerId);
+    expect(Object.keys(JSON.parse(init.body))).toEqual(expectedBody.map);
+  });
 });

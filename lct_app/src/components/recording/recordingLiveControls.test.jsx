@@ -12,6 +12,7 @@ import LiveMapHeartbeat from './LiveMapHeartbeat.jsx';
 import MicLevelMeter from './MicLevelMeter.jsx';
 import ConversationTranscriptPanel from './ConversationTranscriptPanel.jsx';
 import { SILENCE_LEVEL } from '../../services/cloud/micLevelMeter.js';
+import { UNATTRIBUTED_SPEAKER } from '../../services/speakerDisplay.js';
 
 let root, container;
 beforeEach(() => {
@@ -162,6 +163,12 @@ describe('renaming a speaker in the live transcript', () => {
   ] };
   const panel = props => <ConversationTranscriptPanel transcript={transcript} status="Live" minimized={false} onMinimize={() => {}} fullscreen={false} onFullscreen={() => {}} {...props} />;
   const labels = () => [...container.querySelectorAll('[aria-label="Transcript history"] p > button, [aria-label="Transcript history"] p > span')].map(element => element.textContent);
+
+  it('shows a passage with no identified speaker as such, not as a numbered speaker', async () => {
+    const unidentified = { ...transcript, finalTokens: [...transcript.finalTokens.slice(0, 2), { text: ' Yes.', speaker: UNATTRIBUTED_SPEAKER, startMs: 1600, endMs: 1900 }] };
+    await render(panel({ transcript: unidentified }));
+    expect(labels()).toEqual(['Speaker 1', 'Speaker 2', 'Speaker not identified']);
+  });
 
   it('keeps plain labels when renaming is not offered', async () => {
     await render(panel());
