@@ -135,6 +135,10 @@ export async function runParallelLiveChecks({
         };
         onEpistemicDone?.();
         onBundle?.(current);
+      } else if (!signal?.aborted) {
+        // Neither a result nor an error: count it as a failure, or the page (which decides again whenever a run
+        // settles) would start the same paid analysis again.
+        epistemicError = 'Live fallacy check returned no result.';
       }
     } catch (error) {
       if (!signal?.aborted) epistemicError = error?.message || 'Live fallacy check did not finish.';

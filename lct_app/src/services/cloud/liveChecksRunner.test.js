@@ -285,4 +285,16 @@ describe('live checks stay bounded', () => {
     expect(shouldStopLiveChecksRun({ checkFacts: true, checkFallacies: false, analysisFor: { fallacies: false, facts: false } }, { wantEpistemic: true, wantFacts: false })).toBe(true);
     expect(shouldStopLiveChecksRun({ checkFacts: true, checkFallacies: true, analysisFor: { fallacies: true, facts: false } }, { wantEpistemic: true, wantFacts: false })).toBe(true);
   });
+
+  // 2026-11-29: the page decides again whenever a run settles, so an analysis that returned nothing and threw nothing
+  // would be started again on every settle. It counts as a failure, which the decision then waits on.
+  it('treats an analysis that returns no result as failed, so settling does not start it again', async () => {
+    const runEpistemic = vi.fn().mockResolvedValue({});
+    const res = await runParallelLiveChecks({ source, bundle: claimsBundle(0), routes, checkFallacies: true, runEpistemic });
+    expect(res.epistemicError).toMatch(/no result/);
+    const page = pageEffect({ runEpistemic, verifyClaim: verified(), initialMap: { ...claimsBundle(0), epistemic: undefined } });
+    page.effect();
+    await page.settle();
+    expect(runEpistemic).toHaveBeenCalledTimes(2); // once above, once by the page; never again on settle
+  });
 });
