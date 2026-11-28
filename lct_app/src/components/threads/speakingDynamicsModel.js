@@ -174,7 +174,8 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
     : [];
 
   const floorSource = rawDiar.length >= 2 ? rawDiar : timed;
-  const floorPartition = computeFloorPartition(floorSource, speakerDisplayNames);
+  // An unidentified passage is no one's solo time, and its overlap with a speaker is not known to be two people.
+  const floorPartition = computeFloorPartition(floorSource.filter((u) => !isUnattributed(u)), speakerDisplayNames);
 
   // 1. Per-speaker baseline WPM + relative pace shifts
   const samplesBySpeaker = new Map();

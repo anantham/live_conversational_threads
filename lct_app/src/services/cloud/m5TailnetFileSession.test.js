@@ -45,6 +45,13 @@ describe('m5TailnetFileSession', () => {
   describe('passages a diarized reply leaves without a speaker', () => {
     const speakers = tokens => tokens.map(token => token.speaker);
 
+    // 2026-11-29 (fifth review): an interval that names no speaker is dropped from the diarization, so it cannot
+    // make a reply count as diarized either.
+    it('keeps Speaker 1 when the only diarization intervals name no speaker', () => {
+      const tokens = parseM5Segments({ segments: [{ start: 0, end: 5, text: 'Hello.' }], diarization: [{ start: 0, end: 5 }, { speaker: '  ', start: 5, end: 6 }] });
+      expect(speakers(tokens)).toEqual(['Speaker 1']);
+    });
+
     it('marks them as not identified instead of inventing Speaker 1', () => {
       const tokens = parseM5Segments({
         segments: [

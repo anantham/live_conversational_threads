@@ -459,4 +459,21 @@ describe("speakingDynamicsModel", () => {
     expect(res.totalOverlaps).toBe(1);
     expect(res.overlaps[0]).toMatchObject({ id: "ov-d1", utteranceId: "d1", seconds: 5, excerpt: "First words in.", overlapSeconds: 6.8 });
   });
+
+  // 2026-11-29 (fifth review): without diarization the floor partition is built from transcript turns, where an
+  // unidentified passage is no one's solo time and its overlap with a real speaker is not known to be two people.
+  it("leaves unidentified passages out of the floor partition built from transcript turns", () => {
+    const res = buildSpeakingDynamics(
+      {
+        utterances: [
+          { id: "m1", speaker_id: "1", speaker_name: "1", timestamp_start: 0, timestamp_end: 10, text: "A long synthetic turn here." },
+          { id: "x1", speaker_id: UNATTRIBUTED_SPEAKER, speaker_name: UNATTRIBUTED_SPEAKER, timestamp_start: 4, timestamp_end: 6, text: "Yes." },
+          { id: "d1", speaker_id: "2", speaker_name: "2", timestamp_start: 10.1, timestamp_end: 15, text: "A reply in turn." },
+        ],
+      },
+      { speakerDisplayNames: { "1": "Maya", "2": "Devon" } },
+    );
+    expect(res.floorPartition.soloBySpeaker.map((s) => [s.speaker, s.seconds])).toEqual([["Maya", 10], ["Devon", 4.9]]);
+    expect(res.floorPartition.simultaneousSeconds).toBe(0);
+  });
 });

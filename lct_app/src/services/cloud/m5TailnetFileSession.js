@@ -147,8 +147,9 @@ export function parseM5Segments(payload) {
   // A diarized reply that leaves a passage without a speaker has not identified who said it. 'Speaker 1'
   // would credit FluidAudio's real speaker "1", or add a third speaker beside "1" and "2". Only a reply
   // with no speaker labels at all is one speaker throughout.
+  // An interval naming no speaker is dropped from the diarization, so it does not count here either.
   const diarized = rawSegments.some(row => segmentSpeaker(row))
-    || (Array.isArray(payload?.diarization) && payload.diarization.length > 0);
+    || (Array.isArray(payload?.diarization) && payload.diarization.some(d => normalizeSpeakerId(d?.speaker)));
   const unlabelled = diarized ? UNATTRIBUTED_SPEAKER : 'Speaker 1';
   const timed = rawSegments
     .filter(row => row && typeof row.text === 'string' && row.text.trim())
