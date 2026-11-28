@@ -243,7 +243,8 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
     let bestDist = Infinity;
     let bestShared = 0;
     for (const u of timed) {
-      if (speakerNameOf(u, speakerDisplayNames) !== speaker) continue;
+      // A passage nobody was identified for is no one's words, whatever name the marker has been given.
+      if (isUnattributed(u) || speakerNameOf(u, speakerDisplayNames) !== speaker) continue;
       const shared = Math.min(u.timestamp_end, interval.timestamp_end) - Math.max(u.timestamp_start, interval.timestamp_start);
       if (shared <= 0) continue;
       const dist = Math.abs(u.timestamp_start - interval.timestamp_start);

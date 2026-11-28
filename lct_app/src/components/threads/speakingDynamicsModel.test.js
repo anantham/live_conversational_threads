@@ -428,4 +428,35 @@ describe("speakingDynamicsModel", () => {
       ]);
     });
   });
+
+  // 2026-11-29 follow-up to the fourth review: matched on the raw id like everything else about the marker.
+  it("never quotes an unidentified passage as a named speaker's words, even if the marker is given that name", () => {
+    const res = buildSpeakingDynamics(
+      {
+        utterances: [
+          { id: "m1", speaker_id: "1", speaker_name: "1", timestamp_start: 0, timestamp_end: 20, text: "A long synthetic turn." },
+          { id: "x1", speaker_id: UNATTRIBUTED_SPEAKER, speaker_name: UNATTRIBUTED_SPEAKER, timestamp_start: 5, timestamp_end: 6, text: "Yes." },
+          { id: "d1", speaker_id: "2", speaker_name: "2", timestamp_start: 20.1, timestamp_end: 25, text: "A reply." },
+        ],
+        diarization: [{ speaker: "1", start: 0, end: 20 }, { speaker: "2", start: 5, end: 6.5 }, { speaker: "2", start: 20.1, end: 25 }],
+      },
+      { speakerDisplayNames: { "1": "Maya", "2": "Devon", [UNATTRIBUTED_SPEAKER]: "Devon" } },
+    );
+    expect(res.overlaps.map((o) => [o.seconds, o.incomingSpeaker, o.excerpt])).toEqual([[5, "Devon", ""]]);
+  });
+
+  it("anchors a merged turn at the fragment where its speaker came in", () => {
+    const res = buildSpeakingDynamics(
+      {
+        utterances: [
+          { id: "m1", speaker_id: "1", speaker_name: "1", timestamp_start: 0, timestamp_end: 20, text: "A long synthetic turn." },
+          { id: "d1", speaker_id: "2", speaker_name: "2", timestamp_start: 5, timestamp_end: 8, text: "First words in." },
+          { id: "d2", speaker_id: "2", speaker_name: "2", timestamp_start: 8.2, timestamp_end: 12, text: "Then more words." },
+        ],
+      },
+      { speakerDisplayNames: { "1": "Maya", "2": "Devon" } },
+    );
+    expect(res.totalOverlaps).toBe(1);
+    expect(res.overlaps[0]).toMatchObject({ id: "ov-d1", utteranceId: "d1", seconds: 5, excerpt: "First words in.", overlapSeconds: 6.8 });
+  });
 });
