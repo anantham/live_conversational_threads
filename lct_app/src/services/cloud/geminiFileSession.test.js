@@ -180,6 +180,48 @@ describe('geminiFileSession', () => {
     expect(caught?.message).toContain('next provider');
   });
 
+  // Review fix, 2026-11-29: a reply that cannot be read hands over, whether it is the outer body or the transcript inside it.
+  it.each([
+    ['not JSON, finishReason STOP', { finishReason: 'STOP', content: { parts: [{ text: 'Here is your transcript: Speaker 1 said hello.' }] } }],
+    ['not JSON, finishReason absent', { content: { parts: [{ text: '{"segments":[{"start":0,"end":1,' }] } }],
+    ['empty, finishReason STOP', { finishReason: 'STOP', content: { parts: [] } }],
+    ['JSON without a list of passages', { finishReason: 'STOP', content: { parts: [{ text: '{"transcript":"hello"}' }] } }],
+  ])('hands an unreadable transcript (%s) to the next provider', async (_case, candidate) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ candidates: [candidate] })));
+    const onTranscript = vi.fn();
+    const session = new GeminiFileSession({ key: 'synthetic-gemini-key', onTranscript });
+
+    const caught = await failureOf(session, clip());
+
+    expect(caught).toMatchObject({ canTryNext: true, reason: 'bad_reply' });
+    expect(caught.message).toContain('next provider');
+    expect(onTranscript).not.toHaveBeenCalled();
+  });
+
+  it('hands a reply with no candidates and no block reason to the next provider', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ candidates: [] })));
+    const session = new GeminiFileSession({ key: 'synthetic-gemini-key' });
+
+    const caught = await failureOf(session, clip());
+
+    expect(caught).toMatchObject({ canTryNext: true, reason: 'bad_reply' });
+    expect(caught.message).toContain('gave no reason'); // not mistaken for a blocked request or an empty transcript
+    expect(caught.message).toContain('next provider');
+  });
+
+  it('keeps a well-formed transcript with no passages as a result for this provider, not a hand-over', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({
+      candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"segments":[]}' }] } }],
+    })));
+    const session = new GeminiFileSession({ key: 'synthetic-gemini-key' });
+
+    const caught = await failureOf(session, clip());
+
+    expect(caught?.message).toContain('no usable speaker passages');
+    expect(caught?.canTryNext).toBeUndefined();
+    expect(caught?.reason).toBeUndefined();
+  });
+
   it('times out a reply body that never finishes arriving and marks it canTryNext=true', async () => {
     vi.useFakeTimers();
     const json = vi.fn(() => new Promise(() => {}));

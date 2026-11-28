@@ -7,6 +7,9 @@
 // - Also canTryNext: a file too large to send inline (refused before it is read or sent), HTTP 400/413,
 //   a reply Gemini stopped early (finishReason other than STOP, or a blocked request), and a reply
 //   body that is not JSON or does not arrive in time.
+// - Also canTryNext: a reply with no candidates and no block reason, and a transcript inside the reply that
+//   is empty, not JSON, or has no segments list. Only a well-formed segments list with no usable passages
+//   is a result for this provider ("no usable speaker passages", not canTryNext).
 
 import { importFileType, importWait } from './audioImportFile.js';
 
@@ -81,20 +84,23 @@ function readAudioBuffer(file) {
   });
 }
 
+/** Returns the reply's passages; throws a canTryNext 'bad_reply' failure when the transcript cannot be read. */
 export function parseGeminiTranscriptPayload(payload) {
   const text = payload?.candidates?.[0]?.content?.parts
     ?.map(part => (typeof part?.text === 'string' ? part.text : ''))
     .join('')
     .trim();
-  if (!text) return [];
+  if (!text) throw geminiFailure('bad_reply', `Gemini's reply contained no transcript text. ${NEXT_PROVIDER}`);
   let parsed;
   try {
     parsed = JSON.parse(text);
-  } catch {
-    return [];
+  } catch (parseErr) {
+    throw geminiFailure('bad_reply', `Gemini's transcript was not valid JSON. ${NEXT_PROVIDER}`, parseErr);
   }
-  const rawSegments = Array.isArray(parsed?.segments) ? parsed.segments : [];
-  return rawSegments
+  if (!Array.isArray(parsed?.segments)) {
+    throw geminiFailure('bad_reply', `Gemini's transcript had no list of passages. ${NEXT_PROVIDER}`);
+  }
+  return parsed.segments
     .filter(row => row && typeof row.text === 'string' && row.text.trim())
     .map((row, index) => {
       const start = Number.isFinite(Number(row.start)) && Number(row.start) >= 0 ? Number(row.start) : 0;
@@ -207,6 +213,9 @@ export class GeminiFileSession {
       const blockReason = candidate ? null : payload?.promptFeedback?.blockReason;
       if (blockReason) {
         throw geminiFailure('blocked', `Gemini blocked the transcription request (block reason ${blockReason}). ${NEXT_PROVIDER}`);
+      }
+      if (!candidate) {
+        throw geminiFailure('bad_reply', `Gemini's reply contained no transcript and gave no reason. ${NEXT_PROVIDER}`);
       }
       const finishReason = candidate?.finishReason;
       if (finishReason && finishReason !== 'STOP') {
