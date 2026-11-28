@@ -164,4 +164,92 @@ describe("speakingDynamicsModel", () => {
     expect(res.overlaps.map((o) => o.excerpt)).toEqual(["", "A reply."]);
     expect(res.silences).toEqual([]);
   });
+
+  // 2026-11-29 review: one speaker's speech split into fragments is one turn, and an overlap is only the
+  // time both speakers really have speech. FluidAudio cuts every segment at its 10 s chunk boundaries.
+  describe("same-speaker fragments", () => {
+    const CHUNK_END = 9.939375; // 589 frames x 0.016875 s, where a 10 s FluidAudio chunk's last segment closes
+    const names = { S1: "Maya", S2: "Devon" };
+    const utt = (id, speaker, start, end, text = "Synthetic words for this turn.") => ({
+      id, speaker_id: speaker, speaker_name: speaker, timestamp_start: start, timestamp_end: end, text,
+    });
+    const utterances = [utt("u1", "S1", 0, 20), utt("u2", "S2", 20.1, 24)];
+    const diar = (frames) => frames.map(([speaker, start, end]) => ({ speaker, start, end }));
+    const ONE_INTERRUPTION = [{ incoming: "Devon", prior: "Maya", total: 1, priorContinued: 1, incomingTookFloor: 0 }];
+
+    it.each([
+      ["interrupter split with a 0.15 s gap", [["S1", 0, 20], ["S2", 5, 8], ["S2", 8.15, 12]]],
+      ["chunk boundary, holder's piece first", [["S1", 0, CHUNK_END], ["S2", 8, CHUNK_END], ["S1", 10, 10 + CHUNK_END], ["S2", 10, 12]]],
+      ["chunk boundary, interrupter's piece first", [["S1", 0, CHUNK_END], ["S2", 8, CHUNK_END], ["S2", 10, 12], ["S1", 10, 10 + CHUNK_END]]],
+      ["chunk boundary, interrupter's piece under 1 s dropped", [["S1", 0, CHUNK_END], ["S2", 10, 12], ["S1", 10, 10 + CHUNK_END]]],
+      ["chunk boundary, interrupter one frame late", [["S1", 0, CHUNK_END], ["S2", 8, CHUNK_END], ["S1", 10, 10 + CHUNK_END], ["S2", 10.016875, 12]]],
+    ])("counts one interruption once (%s)", (_label, frames) => {
+      const res = buildSpeakingDynamics({ utterances, diarization: diar(frames) }, { speakerDisplayNames: names });
+      expect(res.totalOverlaps).toBe(1);
+      expect(res.directionalEntries).toEqual(ONE_INTERRUPTION);
+      // The event's duration is the simultaneous speech the floor partition measures.
+      expect(res.overlaps[0].overlapSeconds).toBe(res.floorPartition.simultaneousSeconds);
+    });
+
+    it("does not report a reverse entry when the holder's utterance is split mid-overlap", () => {
+      const res = buildSpeakingDynamics(
+        { utterances: [utt("a1", "S1", 0, 7), utt("b1", "S2", 5, 8), utt("a2", "S1", 7.1, 14)] },
+        { speakerDisplayNames: names },
+      );
+      expect(res.totalOverlaps).toBe(1);
+      expect(res.directionalEntries).toEqual(ONE_INTERRUPTION);
+      expect(res.overlaps[0]).toMatchObject({ utteranceId: "b1", overlapSeconds: 2.9, continuedBy: "Maya" });
+    });
+
+    it.each([
+      ["a backchannel inside a 0.45 s pause", [utt("a1", "S1", 0, 5), utt("b1", "S2", 5.1, 5.3, "Yeah."), utt("a2", "S1", 5.45, 10)]],
+      ["a quick A-B-A exchange", [utt("a1", "S1", 0, 3), utt("b1", "S2", 3.1, 3.4, "Right."), utt("a2", "S1", 3.45, 6), utt("b2", "S2", 6.1, 9)]],
+    ])("never finds an overlap in a sequential transcript (%s)", (_label, list) => {
+      const res = buildSpeakingDynamics({ utterances: list }, { speakerDisplayNames: names });
+      expect(res.floorPartition.simultaneousSeconds).toBe(0);
+      expect(res.totalOverlaps).toBe(0);
+      expect(res.directionalEntries).toEqual([]);
+    });
+
+    it("counts speech once when one speaker's own fragments overlap each other", () => {
+      const res = buildSpeakingDynamics(
+        { utterances, diarization: diar([["S1", 0, 10], ["S1", 8, 20], ["S2", 9, 11]]) },
+        { speakerDisplayNames: names },
+      );
+      expect(res.totalOverlaps).toBe(1);
+      expect(res.overlaps[0].overlapSeconds).toBe(2);
+      expect(res.floorPartition.simultaneousSeconds).toBe(2);
+    });
+
+    it("keeps two interruptions separated by real speech as two", () => {
+      const res = buildSpeakingDynamics(
+        { utterances, diarization: diar([["S1", 0, 20], ["S2", 5, 6], ["S2", 14, 15]]) },
+        { speakerDisplayNames: names },
+      );
+      expect(res.totalOverlaps).toBe(2);
+      expect(res.overlaps.map((o) => [o.seconds, o.overlapSeconds])).toEqual([[5, 1], [14, 1]]);
+    });
+
+    // A change of definition, pinned on purpose: Devon starts inside Maya's 0.45 s pause and keeps talking
+    // after she resumes. Maya's two pieces are one turn, so Devon entered during Maya (shared speech
+    // 5.45-6.2 s) and Maya kept the floor. Before, this read "Maya entered during Devon, Maya took floor".
+    it("treats a speaker who starts in the holder's short pause as entering during the holder's turn", () => {
+      const res = buildSpeakingDynamics(
+        {
+          utterances: [utt("u1", "S1", 0, 10), utt("u2", "S2", 10.1, 14)],
+          diarization: diar([["S1", 0, 5], ["S1", 5.45, 10], ["S2", 5.1, 6.2]]),
+        },
+        { speakerDisplayNames: names },
+      );
+      expect(res.totalOverlaps).toBe(1);
+      expect(res.overlaps[0]).toMatchObject({
+        seconds: 5.1,
+        incomingSpeaker: "Devon",
+        priorSpeaker: "Maya",
+        overlapSeconds: 0.8,
+        continuedBy: "Maya",
+      });
+      expect(res.directionalEntries).toEqual(ONE_INTERRUPTION);
+    });
+  });
 });

@@ -26,6 +26,44 @@ function speakerNameOf(u, speakerDisplayNames) {
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
+// One speaker's fragments less than this apart are one turn. The M5 diarizer (FluidAudio 0.15.4) closes
+// every segment at its 10 s chunk boundaries, drops pieces under 1 s and does no post-processing. Its
+// own config names 0.5 s (minSilenceGap) as the gap at which one speaker's speech is split, and never
+// applies it.
+const SAME_TURN_GAP_SECONDS = 0.5;
+
+/** Joins each speaker's fragments into turns. Each turn keeps its first fragment's id and text. */
+function mergeSpeakerTurns(intervals, speakerDisplayNames) {
+  const openBySpeaker = new Map();
+  const turns = [];
+  for (const iv of intervals) {
+    const speaker = speakerNameOf(iv, speakerDisplayNames);
+    const fragment = { start: iv.timestamp_start, end: iv.timestamp_end };
+    const open = openBySpeaker.get(speaker);
+    if (open && iv.timestamp_start - open.timestamp_end < SAME_TURN_GAP_SECONDS) {
+      const last = open.fragments[open.fragments.length - 1];
+      // Keep the fragments a union, so no stretch of speech is counted twice.
+      if (fragment.start <= last.end) last.end = Math.max(last.end, fragment.end);
+      else open.fragments.push(fragment);
+      open.timestamp_end = Math.max(open.timestamp_end, iv.timestamp_end);
+      continue;
+    }
+    const turn = { ...iv, fragments: [fragment] };
+    openBySpeaker.set(speaker, turn);
+    turns.push(turn);
+  }
+  return turns;
+}
+
+/** Seconds in which both turns really have speech; the pauses a merged turn spans are not speech. */
+function sharedSpeechSeconds(a, b) {
+  let total = 0;
+  for (const x of a.fragments) {
+    for (const y of b.fragments) total += Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start));
+  }
+  return total;
+}
+
 function computeFloorPartition(timed, speakerDisplayNames) {
   const intervals = timed.map((u) => ({
     start: u.timestamp_start,
@@ -196,15 +234,18 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
 
   // Measure overlaps (here) and gaps (below) against the latest-ending turn so far, not the previous
   // one: a short backchannel inside a long turn must not hide that the long turn still holds the floor.
-  let latestFloor = floorSource[0];
-  for (let i = 1; i < floorSource.length; i++) {
-    if (floorSource[i - 1].timestamp_end >= latestFloor.timestamp_end) latestFloor = floorSource[i - 1];
+  // Each speaker's fragments are joined into turns first, so one interruption split by the diarizer or
+  // the ASR is counted once.
+  const turns = mergeSpeakerTurns(floorSource, speakerDisplayNames);
+  let latestFloor = turns[0];
+  for (let i = 1; i < turns.length; i++) {
+    if (turns[i - 1].timestamp_end >= latestFloor.timestamp_end) latestFloor = turns[i - 1];
     const prev = latestFloor;
-    const curr = floorSource[i];
-    const next = floorSource[i + 1] || null;
+    const curr = turns[i];
+    const next = turns[i + 1] || null;
     const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);
     const currSpeaker = speakerNameOf(curr, speakerDisplayNames);
-    const rawOverlap = Math.min(prev.timestamp_end, curr.timestamp_end) - curr.timestamp_start;
+    const rawOverlap = sharedSpeechSeconds(prev, curr);
 
     if (rawOverlap >= MIN_OVERLAP_SECONDS && prevSpeaker !== currSpeaker) {
       const overlapSec = round1(rawOverlap);
