@@ -4,6 +4,7 @@ import { AudioImportSession } from '../services/cloud/AudioImportSession.js';
 import { importFileType, importWait } from '../services/cloud/audioImportFile.js';
 import { audioCacheKey, hashAudioFile, isAudioCacheAvailable } from '../services/cloud/audioTranscriptCache.js';
 import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
+import { GeminiFileSession } from '../services/cloud/geminiFileSession.js';
 import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
 import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
 import { readEdgeConfig } from '../components/audio/edgeConfig.js';
@@ -38,7 +39,7 @@ export function useAudioImport() {
   const edgeConfig = readEdgeConfig(location.search);
   const configuredSpeech = runtime ? runtime.preferences.speech.filter(id => id === 'soniox'
     ? runtime.keys.soniox ? capability?.personal_enabled : capability?.enabled
-    : id === 'm5_tailnet' ? true : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
+    : id === 'm5_tailnet' ? true : id === 'gemini' ? runtime.keys.gemini : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
   const speechProviders = runtime?.credentialsReady === false
     ? []
     : edgeConfig.enabled && !configuredSpeech.includes('m5_tailnet')
@@ -169,7 +170,9 @@ export function useAudioImport() {
             })
           : provider === 'openai'
             ? new OpenAIFileSession({ ...callbacks, key })
-            : new AudioImportSession({ ...callbacks,
+            : provider === 'gemini'
+              ? new GeminiFileSession({ ...callbacks, key })
+              : new AudioImportSession({ ...callbacks,
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
         setNextSpeech(speechProviders[index + 1] || null);

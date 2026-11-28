@@ -28,5 +28,59 @@ describe("speakingDynamicsModel", () => {
     expect(res.overlaps[0]).toMatchObject({ utteranceId: "u4", incomingSpeaker: "Aditya", priorSpeaker: "Andre", overlapSeconds: 0.8 });
     expect(res.silences).toHaveLength(1);
     expect(res.silences[0]).toMatchObject({ utteranceId: "u5", gapSeconds: 4.5, outcome: "new_thread" });
+    expect(res.totalOverlaps).toBe(1);
+    expect(res.directionalEntries).toEqual([
+      { incoming: "Aditya", prior: "Andre", total: 1, priorContinued: 0, incomingTookFloor: 1 },
+    ]);
+  });
+
+  it("measures exact overlap duration for a brief backchannel inside a long turn and credits the ongoing speaker", () => {
+    const res = buildSpeakingDynamics({
+      utterances: [
+        { id: "a1", speaker_id: "s1", speaker_name: "Aditya", timestamp_start: 10, timestamp_end: 20, text: "Explaining the whole architecture in detail here." },
+        { id: "b1", speaker_id: "s2", speaker_name: "Andre", timestamp_start: 12, timestamp_end: 12.4, text: "Yeah." },
+        { id: "b2", speaker_id: "s2", speaker_name: "Andre", timestamp_start: 22, timestamp_end: 25, text: "That makes sense." },
+      ],
+    });
+    expect(res.overlaps).toHaveLength(1);
+    expect(res.overlaps[0]).toMatchObject({
+      utteranceId: "b1",
+      incomingSpeaker: "Andre",
+      priorSpeaker: "Aditya",
+      overlapSeconds: 0.4,
+      continuedBy: "Aditya",
+    });
+    expect(res.directionalEntries).toEqual([
+      { incoming: "Andre", prior: "Aditya", total: 1, priorContinued: 1, incomingTookFloor: 0 },
+    ]);
+    // Total span 10..25 = 15s: Aditya solo 9.6s, simultaneous 0.4s, silence 2.0s, Andre solo 3.0s
+    expect(res.floorPartition.totalSeconds).toBe(15);
+    expect(res.floorPartition.simultaneousSeconds).toBe(0.4);
+    expect(res.floorPartition.silenceSeconds).toBe(2);
+    expect(res.floorPartition.soloBySpeaker).toEqual([
+      { speaker: "Aditya", seconds: 9.6, pct: 64 },
+      { speaker: "Andre", seconds: 3, pct: 20 },
+    ]);
+    const summed = res.floorPartition.soloBySpeaker.reduce((s, r) => s + r.seconds, 0)
+      + res.floorPartition.simultaneousSeconds
+      + res.floorPartition.silenceSeconds;
+    expect(summed).toBeCloseTo(res.floorPartition.totalSeconds, 1);
+  });
+
+  it("reports full totalOverlaps and directional denominators even when more than 15 overlaps occur", () => {
+    const utterances = [];
+    for (let i = 0; i < 18; i++) {
+      const base = i * 5;
+      utterances.push(
+        { id: `p${i}`, speaker_id: "s1", speaker_name: "Aditya", timestamp_start: base, timestamp_end: base + 3, text: "Holding the floor." },
+        { id: `c${i}`, speaker_id: "s2", speaker_name: "Andre", timestamp_start: base + 2, timestamp_end: base + 2.4, text: "Right." },
+      );
+    }
+    const res = buildSpeakingDynamics({ utterances });
+    expect(res.totalOverlaps).toBe(18);
+    expect(res.overlaps).toHaveLength(15);
+    expect(res.directionalEntries).toEqual([
+      { incoming: "Andre", prior: "Aditya", total: 18, priorContinued: 18, incomingTookFloor: 0 },
+    ]);
   });
 });

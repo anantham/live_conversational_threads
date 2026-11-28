@@ -4,7 +4,7 @@
 // - Computes per-speaker baseline WPM and relative pace peaks/slowdowns, overlap/floor-yielding
 //   events, and post-silence transitions (same speaker continued vs other answered vs new thread).
 
-import { formatVisitClock } from "./spatialLandscapeModel";
+import { formatVisitClock } from "./spatialLandscapeModel.js";
 
 const countWords = (text) => String(text || "").match(/\S+/g)?.length || 0;
 const MIN_PACE_SECONDS = 1.5;
@@ -24,16 +24,95 @@ function speakerNameOf(u, speakerDisplayNames) {
   return (id && speakerDisplayNames?.[id]) || u?.speaker_name || u?.speaker_display || id || "Speaker";
 }
 
+const round1 = (n) => Math.round(n * 10) / 10;
+
+function computeFloorPartition(timed, speakerDisplayNames) {
+  const intervals = timed.map((u) => ({
+    start: u.timestamp_start,
+    end: u.timestamp_end,
+    speaker: speakerNameOf(u, speakerDisplayNames),
+  }));
+  const pts = [...new Set(intervals.flatMap((iv) => [iv.start, iv.end]))].sort((a, b) => a - b);
+  if (pts.length < 2) return null;
+  const totalSeconds = Math.max(0, pts[pts.length - 1] - pts[0]);
+  if (totalSeconds <= 0) return null;
+
+  const soloMap = new Map();
+  let simultaneousSeconds = 0;
+  let silenceSeconds = 0;
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dt = b - a;
+    if (dt <= 0) continue;
+    const mid = (a + b) / 2;
+    const active = new Set();
+    for (const iv of intervals) {
+      if (iv.start <= mid && iv.end >= mid) active.add(iv.speaker);
+    }
+    if (active.size === 0) {
+      silenceSeconds += dt;
+    } else if (active.size === 1) {
+      const [only] = active;
+      soloMap.set(only, (soloMap.get(only) || 0) + dt);
+    } else {
+      simultaneousSeconds += dt;
+    }
+  }
+
+  const soloBySpeaker = [...soloMap.entries()]
+    .map(([speaker, seconds]) => ({
+      speaker,
+      seconds: round1(seconds),
+      pct: Math.round((seconds / totalSeconds) * 100),
+    }))
+    .sort((a, b) => b.seconds - a.seconds);
+
+  return {
+    totalSeconds: round1(totalSeconds),
+    soloBySpeaker,
+    simultaneousSeconds: round1(simultaneousSeconds),
+    simultaneousPct: Math.round((simultaneousSeconds / totalSeconds) * 100),
+    silenceSeconds: round1(silenceSeconds),
+    silencePct: Math.round((silenceSeconds / totalSeconds) * 100),
+  };
+}
+
 export function buildSpeakingDynamics(bundle, { approximateTiming = false, speakerDisplayNames = {}, visitStarts = new Set() } = {}) {
   const utterances = Array.isArray(bundle?.utterances) ? bundle.utterances : [];
   if (approximateTiming) {
-    return { available: false, reason: "approximate_pdf", baselines: [], pacePeaks: [], overlaps: [], silences: [] };
+    return {
+      available: false,
+      reason: "approximate_pdf",
+      baselines: [],
+      pacePeaks: [],
+      overlaps: [],
+      totalOverlaps: 0,
+      directionalEntries: [],
+      floorPartition: null,
+      silences: [],
+    };
   }
 
-  const timed = utterances.filter((u) => Number.isFinite(u?.timestamp_start) && Number.isFinite(u?.timestamp_end) && u.timestamp_end > u.timestamp_start);
+  const timed = utterances
+    .filter((u) => Number.isFinite(u?.timestamp_start) && Number.isFinite(u?.timestamp_end) && u.timestamp_end > u.timestamp_start)
+    .sort((a, b) => a.timestamp_start - b.timestamp_start);
   if (timed.length < 2) {
-    return { available: false, reason: "no_audio_timings", baselines: [], pacePeaks: [], overlaps: [], silences: [] };
+    return {
+      available: false,
+      reason: "no_audio_timings",
+      baselines: [],
+      pacePeaks: [],
+      overlaps: [],
+      totalOverlaps: 0,
+      directionalEntries: [],
+      floorPartition: null,
+      silences: [],
+    };
   }
+
+  const floorPartition = computeFloorPartition(timed, speakerDisplayNames);
 
   // 1. Per-speaker baseline WPM + relative pace shifts
   const samplesBySpeaker = new Map();
@@ -81,6 +160,7 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
 
   // 2. Floor-yielding / overlaps & 3. Post-silence transitions
   const overlaps = [];
+  const directionalMap = new Map();
   const silences = [];
   for (let i = 1; i < timed.length; i++) {
     const prev = timed[i - 1];
@@ -89,11 +169,17 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
     const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);
     const currSpeaker = speakerNameOf(curr, speakerDisplayNames);
     const gap = curr.timestamp_start - prev.timestamp_end;
+    const rawOverlap = Math.min(prev.timestamp_end, curr.timestamp_end) - curr.timestamp_start;
 
-    if (gap <= -MIN_OVERLAP_SECONDS && prevSpeaker !== currSpeaker) {
-      const overlapSec = Math.round(Math.abs(gap) * 10) / 10;
+    if (rawOverlap >= MIN_OVERLAP_SECONDS && prevSpeaker !== currSpeaker) {
+      const overlapSec = round1(rawOverlap);
       const nextSpeaker = next ? speakerNameOf(next, speakerDisplayNames) : currSpeaker;
-      const continuedBy = nextSpeaker === currSpeaker ? currSpeaker : prevSpeaker;
+      // If prev kept speaking past curr's end (e.g., a brief "yeah" backchannel), prev held the floor.
+      const continuedBy = prev.timestamp_end > curr.timestamp_end + MIN_OVERLAP_SECONDS
+        ? prevSpeaker
+        : nextSpeaker === currSpeaker
+          ? currSpeaker
+          : prevSpeaker;
       overlaps.push({
         id: `ov-${curr.id}`,
         utteranceId: String(curr.id),
@@ -105,6 +191,18 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         continuedBy,
         excerpt: String(curr.text || "").trim(),
       });
+      const dirKey = `${currSpeaker}\0${prevSpeaker}`;
+      const entry = directionalMap.get(dirKey) || {
+        incoming: currSpeaker,
+        prior: prevSpeaker,
+        total: 0,
+        priorContinued: 0,
+        incomingTookFloor: 0,
+      };
+      entry.total += 1;
+      if (continuedBy === prevSpeaker) entry.priorContinued += 1;
+      else entry.incomingTookFloor += 1;
+      directionalMap.set(dirKey, entry);
     } else if (gap >= MIN_SILENCE_SECONDS) {
       const startedNewThread = visitStarts.has(String(curr.id));
       const outcome = startedNewThread
@@ -117,7 +215,7 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         utteranceId: String(curr.id),
         seconds: curr.timestamp_start,
         label: formatVisitClock(curr.timestamp_start) || "00:00",
-        gapSeconds: Math.round(gap * 10) / 10,
+        gapSeconds: round1(gap),
         nextSpeaker: currSpeaker,
         outcome,
         excerpt: String(curr.text || "").trim(),
@@ -125,12 +223,17 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
     }
   }
 
+  const directionalEntries = [...directionalMap.values()].sort((a, b) => b.total - a.total);
+
   return {
     available: true,
     reason: null,
     baselines,
     pacePeaks: pacePeaks.slice(0, 15),
     overlaps: overlaps.slice(0, 15),
+    totalOverlaps: overlaps.length,
+    directionalEntries,
+    floorPartition,
     silences: silences.slice(0, 15),
   };
 }

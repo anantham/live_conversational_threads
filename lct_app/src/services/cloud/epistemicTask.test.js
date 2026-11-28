@@ -55,6 +55,7 @@ describe('epistemicTask', () => {
       node_id: '3:community-garden',
       label: 'Solo funding vs shared buy-in',
       provenance: 'stated',
+      stance: 'open',
       utterance_ids: ['utterance-0001', 'utterance-0002'],
     });
     expect(parsed.factual_claims).toHaveLength(1);
@@ -68,6 +69,33 @@ describe('epistemicTask', () => {
     expect(parsed.unknownNodes).toBe(1);
     expect(parsed.droppedRanges).toBe(1);
     expect(parsed.malformed).toBe(0);
+  });
+
+  it('preserves explicit agreement/disagreement/open crux stances and defaults disputed cruxes to disagreement', () => {
+    const content = JSON.stringify({
+      format: EPISTEMIC_FORMAT,
+      cruxes: [
+        {
+          node_id: '3:co-living',
+          label: 'Shared lease length',
+          note: 'Both agreed on a 12-month trial.',
+          provenance: 'stated',
+          stance: 'agreement',
+          range: { from: 'utterance-0001', to: 'utterance-0001' },
+        },
+        {
+          node_id: '3:co-living',
+          label: 'Guest policy',
+          note: 'Explicit pushback on quiet hours.',
+          provenance: 'disputed',
+          range: { from: 'utterance-0002', to: 'utterance-0003' },
+        },
+      ],
+      factual_claims: [],
+      normative_assumptions: [],
+    });
+    const parsed = epistemicFromGeneratedText(utteranceIds, content, ['3:co-living']);
+    expect(parsed.cruxes.map(c => c.stance)).toEqual(['agreement', 'disagreement']);
   });
 });
 

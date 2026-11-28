@@ -17,6 +17,12 @@ const REACTION_STYLES = {
   revisit: "bg-amber-100 text-amber-900",
 };
 
+const OVERLAP_LABELS = [
+  { id: "encouragement", label: "Encouragement" },
+  { id: "wanted_to_finish", label: "Wanted to finish" },
+  { id: "unclear", label: "Unclear" },
+];
+
 export default function ConversationTimelineView({
   bundle,
   nodes,
@@ -48,6 +54,7 @@ export default function ConversationTimelineView({
     });
   }, [bundle, timeline.approximateTiming, timeline.lanes, speakerDisplayNames]);
   const [dynamicsTab, setDynamicsTab] = useState("pace");
+  const [overlapLabels, setOverlapLabels] = useState({});
   const [selectedLaneId, setSelectedLaneId] = useState(null);
   const [selectedVisitIdx, setSelectedVisitIdx] = useState(0);
 
@@ -366,12 +373,12 @@ export default function ConversationTimelineView({
           </section>
         )}
 
-        {/* Speaking Dynamics (strictly gated to timed audio recordings) */}
-        {dynamics.available && (dynamics.pacePeaks.length > 0 || dynamics.overlaps.length > 0 || dynamics.silences.length > 0) && (
+        {/* Speaking Dynamics & Conversation Flow (strictly gated to timed audio recordings) */}
+        {dynamics.available && (dynamics.floorPartition || dynamics.pacePeaks.length > 0 || dynamics.overlaps.length > 0 || dynamics.silences.length > 0) && (
           <section aria-label="Speaking dynamics" className="rounded-2xl border border-stone-200/80 bg-white/85 p-5 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-medium text-slate-900">Speaking dynamics</h3>
+                <h3 className="text-sm font-medium text-slate-900">Conversation flow &amp; speaking dynamics</h3>
                 {dynamics.baselines.length > 0 && (
                   <p className="mt-0.5 text-[11px] text-slate-400">
                     Baselines: {dynamics.baselines.map((b) => `${b.speaker} ${b.baselineWpm} wpm`).join(" · ")}
@@ -381,7 +388,7 @@ export default function ConversationTimelineView({
               <div role="group" aria-label="Dynamics view" className="inline-flex rounded-full bg-stone-200/70 p-0.5 text-xs">
                 {[
                   ["pace", `Pace shifts (${dynamics.pacePeaks.length})`],
-                  ["overlaps", `Overlaps (${dynamics.overlaps.length})`],
+                  ["overlaps", `Overlaps (${dynamics.totalOverlaps ?? dynamics.overlaps.length})`],
                   ["silences", `Silences (${dynamics.silences.length})`],
                 ].map(([id, label]) => (
                   <button
@@ -397,6 +404,69 @@ export default function ConversationTimelineView({
               </div>
             </div>
 
+            {dynamics.floorPartition && (
+              <div aria-label="Conversation flow share" className="mt-3 rounded-xl border border-stone-100 bg-stone-50/70 p-3 text-xs">
+                <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-stone-200/80">
+                  {dynamics.floorPartition.soloBySpeaker.map((row, idx) => (
+                    <div
+                      key={row.speaker}
+                      title={`${row.speaker}: ${row.pct}% (${formatDurationCompact(row.seconds)})`}
+                      style={{
+                        width: `${row.pct}%`,
+                        backgroundColor: LANE_PALETTE[idx % LANE_PALETTE.length],
+                      }}
+                    />
+                  ))}
+                  {dynamics.floorPartition.simultaneousPct > 0 && (
+                    <div
+                      title={`Simultaneous speech: ${dynamics.floorPartition.simultaneousPct}% (${formatDurationCompact(dynamics.floorPartition.simultaneousSeconds)})`}
+                      style={{ width: `${dynamics.floorPartition.simultaneousPct}%` }}
+                      className="bg-amber-400"
+                    />
+                  )}
+                  {dynamics.floorPartition.silencePct > 0 && (
+                    <div
+                      title={`Silence: ${dynamics.floorPartition.silencePct}% (${formatDurationCompact(dynamics.floorPartition.silenceSeconds)})`}
+                      style={{ width: `${dynamics.floorPartition.silencePct}%` }}
+                      className="bg-stone-300"
+                    />
+                  )}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                  {dynamics.floorPartition.soloBySpeaker.map((row, idx) => (
+                    <span key={row.speaker} className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: LANE_PALETTE[idx % LANE_PALETTE.length] }} />
+                      <span className="font-medium text-slate-800">{row.speaker}</span>
+                      <span className="tabular-nums">{row.pct}% ({formatDurationCompact(row.seconds)})</span>
+                    </span>
+                  ))}
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-amber-400" />
+                    <span>Simultaneous</span>
+                    <span className="tabular-nums">{dynamics.floorPartition.simultaneousPct}% ({formatDurationCompact(dynamics.floorPartition.simultaneousSeconds)})</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-stone-300" />
+                    <span>Silence</span>
+                    <span className="tabular-nums">{dynamics.floorPartition.silencePct}% ({formatDurationCompact(dynamics.floorPartition.silenceSeconds)})</span>
+                  </span>
+                </div>
+                {dynamics.directionalEntries?.length > 0 && (
+                  <ul className="mt-2 space-y-0.5 border-t border-stone-200/70 pt-2 text-[11px] text-slate-600">
+                    {dynamics.directionalEntries.map((entry) => (
+                      <li key={`${entry.incoming}-${entry.prior}`}>
+                        Of <span className="font-medium tabular-nums text-slate-800">{entry.total}</span>{" "}
+                        {entry.total === 1 ? "time" : "times"} <span className="font-medium text-slate-800">{entry.incoming}</span> entered while{" "}
+                        <span className="font-medium text-slate-800">{entry.prior}</span> spoke:{" "}
+                        {entry.prior} continued <span className="font-medium tabular-nums text-slate-800">{entry.priorContinued}</span>,{" "}
+                        {entry.incoming} took floor <span className="font-medium tabular-nums text-slate-800">{entry.incomingTookFloor}</span>.
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             <ul className="mt-3 space-y-2 text-xs">
               {dynamicsTab === "pace" && dynamics.pacePeaks.map((item) => (
                 <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-xl bg-stone-50/70 px-3 py-2">
@@ -408,16 +478,39 @@ export default function ConversationTimelineView({
                   <button type="button" onClick={() => onOpenVisit?.({ utteranceId: item.utteranceId, seconds: item.seconds })} className="font-mono text-slate-600 underline underline-offset-2 hover:text-slate-950">{item.label}</button>
                 </li>
               ))}
-              {dynamicsTab === "overlaps" && dynamics.overlaps.map((item) => (
-                <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-xl bg-stone-50/70 px-3 py-2">
-                  <div>
-                    <span className="font-medium text-slate-800">{item.incomingSpeaker}</span>{" "}
-                    <span className="text-slate-500">entered during {item.priorSpeaker} ({item.overlapSeconds}s overlap · {item.continuedBy} continued)</span>
-                    <p className="mt-0.5 text-slate-600">“{item.excerpt.slice(0, 140)}{item.excerpt.length > 140 ? "…" : ""}”</p>
-                  </div>
-                  <button type="button" onClick={() => onOpenVisit?.({ utteranceId: item.utteranceId, seconds: item.seconds })} className="font-mono text-slate-600 underline underline-offset-2 hover:text-slate-950">{item.label}</button>
-                </li>
-              ))}
+              {dynamicsTab === "overlaps" && dynamics.overlaps.map((item) => {
+                const chosen = overlapLabels[item.id] || "";
+                return (
+                  <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-xl bg-stone-50/70 px-3 py-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-slate-800">{item.incomingSpeaker}</span>{" "}
+                      <span className="text-slate-500">entered during {item.priorSpeaker} ({item.overlapSeconds}s overlap · {item.continuedBy} continued)</span>
+                      <p className="mt-0.5 text-slate-600">“{item.excerpt.slice(0, 140)}{item.excerpt.length > 140 ? "…" : ""}”</p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" role="group" aria-label={`Label overlap at ${item.label}`}>
+                        {OVERLAP_LABELS.map((opt) => {
+                          const active = chosen === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setOverlapLabels((prev) => ({ ...prev, [item.id]: active ? "" : opt.id }))}
+                              className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
+                                active
+                                  ? "border-slate-700 bg-slate-800 font-medium text-white"
+                                  : "border-stone-200 bg-white text-slate-600 hover:bg-stone-100"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => onOpenVisit?.({ utteranceId: item.utteranceId, seconds: item.seconds })} className="font-mono text-slate-600 underline underline-offset-2 hover:text-slate-950">{item.label}</button>
+                  </li>
+                );
+              })}
               {dynamicsTab === "silences" && dynamics.silences.map((item) => (
                 <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-xl bg-stone-50/70 px-3 py-2">
                   <div>
