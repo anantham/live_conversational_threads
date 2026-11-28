@@ -214,22 +214,36 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
   // 2. Floor-yielding / overlaps (prefer raw overlap-preserving diarization intervals when present)
   const overlaps = [];
   const directionalMap = new Map();
-  const findNearestUtterance = (sec, preferredSpeaker) => {
-    const search = (list) => {
-      let best = null;
-      let bestDist = Infinity;
-      for (const u of list) {
-        const dist = sec >= u.timestamp_start && sec <= u.timestamp_end
-          ? 0
-          : Math.min(Math.abs(u.timestamp_start - sec), Math.abs(u.timestamp_end - sec));
-        if (dist < bestDist) { bestDist = dist; best = u; }
+  // Jump target only, never a source of quoted words: the turn at or nearest to a moment, whoever spoke it.
+  const findNearestUtterance = (sec) => {
+    let best = null;
+    let bestDist = Infinity;
+    for (const u of timed) {
+      const dist = sec >= u.timestamp_start && sec <= u.timestamp_end
+        ? 0
+        : Math.min(Math.abs(u.timestamp_start - sec), Math.abs(u.timestamp_end - sec));
+      if (dist < bestDist) { bestDist = dist; best = u; }
+    }
+    return bestDist <= 5 ? best : null;
+  };
+  // The words a speaker said during an interval: of their turns that share time with it, the one starting
+  // nearest its start (ties go to the larger shared time). Never a turn that ended before it or began after it.
+  const findSpokenUtterance = (interval, speaker) => {
+    let best = null;
+    let bestDist = Infinity;
+    let bestShared = 0;
+    for (const u of timed) {
+      if (speakerNameOf(u, speakerDisplayNames) !== speaker) continue;
+      const shared = Math.min(u.timestamp_end, interval.timestamp_end) - Math.max(u.timestamp_start, interval.timestamp_start);
+      if (shared <= 0) continue;
+      const dist = Math.abs(u.timestamp_start - interval.timestamp_start);
+      if (dist < bestDist || (dist === bestDist && shared > bestShared)) {
+        best = u;
+        bestDist = dist;
+        bestShared = shared;
       }
-      return bestDist <= 5 ? best : null;
-    };
-    const sameSpeaker = preferredSpeaker
-      ? search(timed.filter((u) => speakerNameOf(u, speakerDisplayNames) === preferredSpeaker))
-      : null;
-    return sameSpeaker || search(timed);
+    }
+    return best;
   };
 
   // Measure overlaps (here) and gaps (below) against the latest-ending turn so far, not the previous
@@ -256,7 +270,8 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         : nextSpeaker === currSpeaker
           ? currSpeaker
           : prevSpeaker;
-      const matchedUtt = curr.text ? curr : findNearestUtterance(curr.timestamp_start, currSpeaker);
+      const ownWords = curr.text ? curr : findSpokenUtterance(curr, currSpeaker);
+      const matchedUtt = ownWords || findNearestUtterance(curr.timestamp_start);
       overlaps.push({
         id: `ov-${curr.id}`,
         utteranceId: String(matchedUtt?.id || curr.id),
@@ -266,8 +281,9 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         priorSpeaker: prevSpeaker,
         overlapSeconds: overlapSec,
         continuedBy,
-        // Quote only the incoming speaker's own words; a nearby turn by someone else still serves to jump there.
-        excerpt: matchedUtt && speakerNameOf(matchedUtt, speakerDisplayNames) === currSpeaker ? String(matchedUtt.text || "").trim() : "",
+        // Quote only words the incoming speaker said during this interval; otherwise jump to whatever was
+        // being said then, and quote nothing.
+        excerpt: ownWords ? String(ownWords.text || "").trim() : "",
       });
       const dirKey = `${currSpeaker}\0${prevSpeaker}`;
       const entry = directionalMap.get(dirKey) || {

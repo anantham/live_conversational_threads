@@ -252,4 +252,80 @@ describe("speakingDynamicsModel", () => {
       expect(res.directionalEntries).toEqual(ONE_INTERRUPTION);
     });
   });
+
+  // 2026-11-29 review: a diarization overlap quotes only words the incoming speaker said during it.
+  describe("overlap quotes from raw diarization", () => {
+    const names = { "1": "Maya", "2": "Devon" };
+    const utt = (id, speaker, start, end, text = "Synthetic words for this turn.") => ({
+      id, speaker_id: speaker, speaker_name: speaker, timestamp_start: start, timestamp_end: end, text,
+    });
+    const diar = (frames) => frames.map(([speaker, start, end]) => ({ speaker, start, end }));
+
+    it("never quotes an untranscribed backchannel with the speaker's later turn", () => {
+      const res = buildSpeakingDynamics(
+        {
+          utterances: [utt("u1", "1", 0, 8.9), utt("u2", "2", 9, 14, "Let's check the budget."), utt("u3", "1", 14.1, 20)],
+          diarization: diar([["1", 0, 9.2], ["2", 5, 6], ["2", 9, 14], ["1", 14, 20]]),
+        },
+        { speakerDisplayNames: names },
+      );
+      // 00:05 has no words of Devon's: jump to what was being said then (Maya's turn) and quote nothing.
+      expect(res.overlaps.map((o) => [o.label, o.utteranceId, o.excerpt])).toEqual([
+        ["00:05", "u1", ""],
+        ["00:09", "u2", "Let's check the budget."],
+      ]);
+    });
+
+    it.each([
+      ["ended just before it", 4.9],
+      ["runs 0.1 s into it", 5.1],
+    ])("quotes the turn inside the interval, not an earlier one that %s", (_label, earlierEnd) => {
+      const res = buildSpeakingDynamics(
+        {
+          utterances: [
+            utt("d1", "2", 2, earlierEnd, "First point finished."),
+            utt("m1", "1", 4, 12),
+            utt("d2", "2", 5.2, 8, "Real words spoken at five."),
+          ],
+          diarization: diar([["2", 2, 4.4], ["1", 4, 12], ["2", 5.0, 8]]),
+        },
+        { speakerDisplayNames: names },
+      );
+      expect(res.overlaps.find((o) => o.seconds === 5)).toMatchObject({
+        incomingSpeaker: "Devon",
+        utteranceId: "d2",
+        excerpt: "Real words spoken at five.",
+      });
+    });
+
+    it("quotes the words the speaker came in with when one diarization turn spans several sentences", () => {
+      const res = buildSpeakingDynamics(
+        {
+          utterances: [
+            utt("u1", "1", 0, 8),
+            utt("u2", "2", 8.1, 12, "Hold on, let me finish."),
+            utt("u4", "2", 12.5, 30, "The deposit clause is where the synthetic lease gets complicated."),
+          ],
+          diarization: diar([["1", 0, 8.5], ["2", 8.0, 30]]),
+        },
+        { speakerDisplayNames: names },
+      );
+      expect(res.overlaps.find((o) => o.seconds === 8)).toMatchObject({ utteranceId: "u2", excerpt: "Hold on, let me finish." });
+    });
+
+    it("breaks a tie in start distance by the larger shared time", () => {
+      const res = buildSpeakingDynamics(
+        {
+          utterances: [
+            utt("m1", "1", 0, 12),
+            utt("x1", "2", 4, 5.5, "Short."),
+            utt("x2", "2", 6, 9, "Longer words that fill the interval."),
+          ],
+          diarization: diar([["1", 0, 12], ["2", 5, 9]]),
+        },
+        { speakerDisplayNames: names },
+      );
+      expect(res.overlaps.find((o) => o.seconds === 5)).toMatchObject({ utteranceId: "x2", excerpt: "Longer words that fill the interval." });
+    });
+  });
 });
