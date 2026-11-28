@@ -4,8 +4,8 @@
 # 2026-10-04).
 *.sh text eol=lf
 
-# Append-only ledgers: keep both sides' new entries instead of conflicting
-# (36 of 37 conflicting branch merges on 2026-11-28 were these files).
+# The append-only work log: keep both sides' new entries instead of conflicting
+# (most conflicting branch merges on 2026-11-28 included it). Not ISSUES.md: its
+# entries get status lines edited in place, and union would keep both versions.
 # docs/adr/2026-11-28-main-is-the-only-integration-branch.md
 docs/WORKLOG.md merge=union
-ISSUES.md merge=union

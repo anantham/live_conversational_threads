@@ -29,3 +29,5 @@ dist-ssr
 *.sw?
 .vercel
 .env*.local
+# Sites local runtime state (the source export ignores it too)
+.sites-runtime/

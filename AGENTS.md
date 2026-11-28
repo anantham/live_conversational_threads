@@ -585,9 +585,10 @@ Concrete paths for the shared-core protocols above (everything else lives in the
 Since 2026-10-19 `threads.adityaarpitha.com` is served by the Sites (Cloudflare Worker) build, not by Vercel.
 Merging to `main` does **not** update it; a publish does:
 
-1. Check out the tip of `main` with no changes under `lct_app/`.
-2. `node lct_app/sites/export-source.mjs /absolute/empty/dir` (it refuses any other commit, a dirty tree, or
-   an unreachable GitHub; `--preview` exports anything but stamps it `preview`).
+1. `git fetch` so the tip of `main` on GitHub is in your clone (any checkout works).
+2. `node lct_app/sites/export-source.mjs /absolute/empty/dir`. It reads `refs/heads/main` from GitHub (not
+   `origin`) and exports that commit itself, so local changes never ship; it refuses when GitHub cannot be
+   read or the commit is not fetched. `--preview` exports your working tree and stamps it `preview`.
 3. Publish that directory with the Sites tooling.
 4. Verify: `curl -s https://threads.adityaarpitha.com/api/cloud/version` must report the tip of `main` with
    `"channel":"production"`. The page also carries `<meta name="lct-build">`.
