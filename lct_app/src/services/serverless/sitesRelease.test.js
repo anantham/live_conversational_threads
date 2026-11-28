@@ -309,6 +309,26 @@ describe('release facts and commit export against real git', () => {
     try { expect(readFileSync(join(tree.root, 'src/committed.js'), 'utf8')).toContain('committed'); } finally { tree.cleanup(); }
   });
 
+  it('reads the same release facts when git location variables point at another repository', () => {
+    const { root, remote, work } = repos();
+    writeFileSync(join(work, 'lct_app/src/untracked.js'), 'export const untracked = true;\n');
+    const decoy = join(root, 'decoy');
+    git(root, 'init', decoy);
+    writeFileSync(join(decoy, 'decoy.txt'), 'decoy\n');
+    git(decoy, 'add', '-A'); git(decoy, 'commit', '-m', 'decoy');
+    const baseline = readReleaseFacts(work, { remote });
+    const names = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_NAMESPACE'];
+    const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    Object.assign(process.env, { GIT_DIR: join(decoy, '.git'), GIT_WORK_TREE: decoy, GIT_INDEX_FILE: join(decoy, '.git', 'index'), GIT_NAMESPACE: 'decoy' });
+    let facts;
+    try { facts = readReleaseFacts(work, { remote }); } finally {
+      for (const name of names) { if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name]; }
+    }
+    const pick = ({ head, mainTip, haveMainTip, exporterMatchesMain, dirtyFiles }) => ({ head, mainTip, haveMainTip, exporterMatchesMain, dirtyFiles });
+    expect(pick(facts)).toEqual(pick(baseline));
+    expect(baseline).toMatchObject({ haveMainTip: true, exporterMatchesMain: true });
+  });
+
   it('leaves no temporary directory behind when extraction fails', () => {
     const { work } = repos();
     const leftovers = () => readdirSync(tmpdir()).filter((name) => name.startsWith('lct-site-release-')).sort();
