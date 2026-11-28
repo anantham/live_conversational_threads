@@ -1,3 +1,29 @@
+## 2026-11-29 — Left open by the third and fourth consolidation reviews
+
+Each finding of the fourth Gemini review (packet `d557c16d…`) was reproduced by a verifier and challenged by a skeptic (24 agents; evidence under the session scratchpad, not committed). The fixed ones are in the branch history. These remain:
+
+- **M5 speaker reset changes the Python live path (deploy gate, owner's call).** `main.swift` now resets FluidAudio's speaker clusters for every request. That is right for browser file imports and live slices, which before inherited speaker ids and voice clusters from unrelated earlier conversations. But the Python live WebSocket path sends a 1.2 s chunk per request to the M5 (`stt_ws_session.py` aggregation around lines 2070-2092, the second-speaker nudge around 1779-1797, the 120 s refinement windows). After a rebuild, every one of those requests labels its speaker "1". Nothing changes until the M5 `fluidaudio-stt` binary is rebuilt from this branch and restarted. Options: an opt-in `diarization_session` field that keeps a bounded per-session speaker manager inside the actor, or stop requesting M5 diarization on 1.2 s live chunks.
+- **Three-way overlaps.** Overlaps are measured against the turn that ends latest, so when a third person joins two people already talking, the count credits only one of them. Fixing this needs each speaker's latest turn and a choice of wording for the panel (owner).
+- **Waterfalls are approximate in two ways.** First, a reopened or resumed conversation reuses its id, so "first call to last" can span days; splitting a conversation into sessions on long gaps is a definition question. Second, live recordings, YouTube imports and the meeting view write no transcription entries, so their waterfalls start at the map. That needs a definition of a live STT stage (wall time or audio heard; may an estimated cost be stored?).
+- **Cache hits in the call totals.** A local transcript-cache hit still counts in `calls`, the success rate, average latency and the "full cost known for X of Y calls" denominator.
+- **Speed from the last word.** `transcriptAudioSeconds` uses the last token's end, so a recording that ends in silence understates its length and its real-time factor.
+- **Live "Tokens in/out" on the recording page** comes from inference-health events and still uses Anthropic's cache-exclusive input count.
+- **Stop's final map drops earlier claims.** The completion map and regenerated maps are built without `epistemic`, so claims from an earlier analysis vanish on Stop and are not re-analysed (the length already counts as analysed). Not reproduced; reasoned from `RecordingConversationMap.jsx`.
+- **Toggle back to the same checks.** Turning a check off and on again (without passing through all-off) is not "a change of checks", so it does not retry a failed analysis.
+- **`.threads` files may carry `diarization`.** Private downloads now include the M5's speaker intervals (times and speaker ids, no text). Public copies drop them (allowlist). `validateThreadsArtifact` neither validates nor strips the field.
+- **Release guard and `GIT_CEILING_DIRECTORIES`.** Removing it widens git's repository discovery. The stricter rule is to refuse unless `git rev-parse --show-toplevel` (realpath) equals the checkout the exporter runs from.
+- **Consent, reverse direction.** There is no page test for "Soniox named, then the M5 becomes preferred while the dialog is open" (the code is correct; the strict provider check was verified against the only caller).
+- **Third speech provider.** The dialog and `start()` both treat any provider other than `m5_tailnet` as Soniox; adding a third must change both together, with a fail-closed guard.
+- **Benchmark script.** `benchmark_synthetic_convos.mjs` cannot run in plain node (an extensionless import in `spatialLandscapeModel.js`) and calls the live M5; its `d.speaker || "1"` default is left as is.
+- **Live M5 path and the marker.** Live slices namespace each speaker (`segment-N:…`), so the marker becomes `segment-N:Speaker not identified`; the panel shows it correctly, but speaking dynamics does not recognise the namespaced form as unknown.
+- **Other "Speaker 1" fallbacks.** `geminiFileSession.js` has its own 'Speaker 1' fallback (in Gemini's namespace), and transcripts imported or cached before this change keep 'Speaker 1' until re-imported.
+- **Viewer display names.** `ThreadsViewer.jsx` passes a `Map` as `speakerDisplayNames`, while the timeline and dynamics index it as a plain object, so renamed speakers do not reach the viewer's dynamics (pre-existing).
+- **Ledger key length.** The viewer files claim checks under `conversation_id.slice(0, 80)`, other calls under the full recording id; they differ only for ids over 80 characters (recording ids are UUIDs or `import-<hash>`).
+- **Merged-turn quote.** With the 0.5 s same-turn rule, an overlap can quote words the incoming speaker began a fraction of a second after the earlier speaker stopped, because they belong to the same turn (fifth review, finding 4; consistent with the rule, recorded as a definition note).
+- **Cache counts from OpenRouter and Gemini streams** are assumed to arrive in `prompt_tokens_details.cached_tokens` of the final usage chunk and to be included in `prompt_tokens`; not checked against a live provider. The Worker side of the cache fix takes effect only when the Site is redeployed; streamed entries recorded before that stay cache-exclusive.
+- **A claim check made days later** in the viewer joins that conversation's old waterfall and moves it up the top-10 list.
+- **Reviews:** Grok was attempted for the fifth round and returned `402 usage balance exhausted`, so it did not review; every round is Gemini (`gemini-4-hydrogen-high` via agy).
+
 ## 2026-11-29 — Left open by the consolidation reviews (nits and owner decisions)
 
 From the 2026-11-29 Gemini and adversarial reviews of the consolidation, not fixed there:
