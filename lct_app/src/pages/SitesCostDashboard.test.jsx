@@ -136,3 +136,19 @@ it('reports a conversation\'s call time without double counting and marks a fail
   expect(timing).not.toContain('End-to-end');
   expect(timing).not.toContain('Fact-check');
 });
+
+// Review finding F6 (2026-11-29): Anthropic counts a prompt without its cached tokens and other backends with them,
+// so the token figures put every backend on the whole-prompt basis.
+it('counts every backend\'s whole prompt in the token card and in Recent events', async () => {
+  recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture',
+    usage: { input_tokens: 200, output_tokens: 50, total_tokens: 250, cache_read_tokens: 800 } });
+  recordSitesCostEntry({ provider: 'openrouter', model: 'fixture/a',
+    usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cache_read_tokens: 200 } });
+  await act(async () => root.render(<MemoryRouter><SitesCostDashboard /></MemoryRouter>));
+  const card = [...container.querySelectorAll('p')].find(el => el.textContent === 'Tokens & throughput').parentElement.textContent;
+  // Two 1,000-token prompts and 100 output tokens; 1,000 of the 2,000 prompt tokens came from the cache.
+  expect(card).toContain('2,100');
+  expect(card).toContain('2,000 in · 100 out · 1,000 cached (50%)');
+  const recent = [...container.querySelectorAll('h2')].find(el => el.textContent === 'Recent events').closest('section').textContent;
+  expect(recent.match(/1,050 tok/g)).toHaveLength(2);
+});

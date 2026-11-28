@@ -26,15 +26,32 @@ export function readSitesCostEntries() {
  * fallback, every attempt of a failed call. The accepted attempt is skipped only when the reply's usage
  * is present (counting it twice would double it); a call that failed after acceptance (the completion
  * could not be acknowledged) carries no usage, so its accepted attempt is counted here.
+ * Each attempt counts its whole prompt: an Anthropic attempt's input_tokens leaves the prompt tokens it read from or
+ * wrote to the cache out, so those are added; other backends' input_tokens already include them.
  */
 function attemptTokensBeyondUsage(attempts, haveUsage) {
   let input = 0, output = 0;
   for (const attempt of Array.isArray(attempts) ? attempts : []) {
     if (!attempt || (haveUsage && attempt.outcome === 'accepted')) continue;
     input += safeNumber(attempt.input_tokens);
+    if (attempt.backend === 'anthropic') input += safeNumber(attempt.cache_read_tokens) + safeNumber(attempt.cache_write_tokens);
     output += safeNumber(attempt.output_tokens);
   }
   return { input, output };
+}
+
+/**
+ * An entry's input and total tokens with the reply's whole prompt counted, the same basis for every backend:
+ * Anthropic's input_tokens leaves the prompt tokens read from or written to its cache out, other backends' prompt
+ * counts include them. Stored entries keep each provider's raw counts, so rows written before this rule are
+ * corrected the same way; do not also normalise at record time, or Anthropic's cache tokens count twice.
+ */
+export function entryTokenCounts(entry) {
+  const input = safeNumber(entry?.inputTokens);
+  const total = safeNumber(entry?.totalTokens);
+  if (entry?.provider !== 'anthropic') return { input, total };
+  const cached = safeNumber(entry.cacheReadTokens) + safeNumber(entry.cacheWriteTokens);
+  return { input: input + cached, total: total + cached };
 }
 
 /**
@@ -185,9 +202,10 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
   for (const entry of filtered) {
     const isError = entry.outcome === 'error';
     if (isError) errorCount += 1; else okCount += 1;
-    inputTokens += safeNumber(entry.inputTokens);
+    const tokens = entryTokenCounts(entry);
+    inputTokens += tokens.input;
     outputTokens += safeNumber(entry.outputTokens);
-    totalTokens += safeNumber(entry.totalTokens);
+    totalTokens += tokens.total;
     cacheReadTokens += safeNumber(entry.cacheReadTokens);
     cacheWriteTokens += safeNumber(entry.cacheWriteTokens);
     promptTokens += safeNumber(entry.promptTokens);
@@ -249,9 +267,9 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     };
     bucket.calls += 1;
     if (isError) bucket.errorCalls += 1; else bucket.okCalls += 1;
-    bucket.inputTokens += safeNumber(entry.inputTokens);
+    bucket.inputTokens += tokens.input;
     bucket.outputTokens += safeNumber(entry.outputTokens);
-    bucket.totalTokens += safeNumber(entry.totalTokens);
+    bucket.totalTokens += tokens.total;
     if (entry.costUsd != null) { bucket.costUsd += entry.costUsd; bucket.hasCost = true; }
     if (entry.durationMs != null) bucket.durations.push(entry.durationMs);
     if (entry.ttftMs != null) bucket.ttfts.push(entry.ttftMs);

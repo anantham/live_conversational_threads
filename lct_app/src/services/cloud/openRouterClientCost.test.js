@@ -8,7 +8,9 @@
 // - only a finished provider transcription has a transcription duration and realtime factor, not a local cache hit
 //   or a failed attempt, including rows stored before that rule;
 // - a conversation's call time comes from each call's interval: overlapping calls count once, stages run in start
-//   order, and a failed stage keeps its provider and error code.
+//   order, and a failed stage keeps its provider and error code;
+// - input and total token figures count every backend's whole prompt (Anthropic's cache reads and writes added,
+//   other backends' prompt counts as reported), for replies and rejected attempts; stored rows stay raw.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditRecordingMap, extractEpistemicMap, generateOrderedRecordingMap, verifyFactualClaim } from './openRouterClient.js';
 import { createRecordingThreads } from './recordingThreads.js';
@@ -109,6 +111,41 @@ describe('cache use, speed and conversation timing in the cost ledger', () => {
     const summary = summarizeSitesCosts(readSitesCostEntries(), 'all');
     // 1000 of 3000 prompt tokens came from the cache: (200 + 600 + 200) + 1000 + 1000.
     expect(summary).toMatchObject({ cacheReadTokens: 1000, cacheWriteTokens: 200, cacheHitRatePct: 33 });
+  });
+
+  // Review finding F6 (2026-11-29): raw sums mixed Anthropic's cache-exclusive prompt counts with other backends'
+  // whole-prompt counts, so "in" and the totals matched neither. Every figure now counts each backend's whole prompt.
+  it('counts every backend\'s whole prompt in the input and total token figures, keeping stored rows raw', () => {
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture',
+      usage: { input_tokens: 200, output_tokens: 50, total_tokens: 250, cache_read_tokens: 800 } });
+    recordSitesCostEntry({ provider: 'openrouter', model: 'fixture/a',
+      usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cache_read_tokens: 200 } });
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-write',
+      usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150, cache_write_tokens: 900 } });
+    // The ledger keeps each provider's own counts, so rows stored before this rule are corrected the same way on read.
+    expect(readSitesCostEntries().find(entry => entry.model === 'claude-fixture')).toMatchObject({ inputTokens: 200, totalTokens: 250 });
+    const summary = summarizeSitesCosts(readSitesCostEntries(), 'all');
+    // Three 1,000-token prompts and 150 output tokens.
+    expect(summary).toMatchObject({ inputTokens: 3000, outputTokens: 150, totalTokens: 3150, cacheReadTokens: 1000, cacheHitRatePct: 33 });
+    for (const model of ['claude-fixture', 'fixture/a', 'claude-write']) {
+      expect(summary.models.find(item => item.model === model)).toMatchObject({ inputTokens: 1000, totalTokens: 1050 });
+    }
+  });
+
+  it('counts a rejected Anthropic attempt\'s cached prompt tokens too, and adds none for another backend', () => {
+    recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture',
+      usage: { input_tokens: 200, output_tokens: 50, total_tokens: 250, cache_read_tokens: 800 },
+      attempts: [{ backend: 'anthropic', outcome: 'rejected', input_tokens: 100, output_tokens: 8192, cache_read_tokens: 600, cache_write_tokens: 300 },
+        { backend: 'anthropic', outcome: 'accepted', input_tokens: 200, output_tokens: 50, cache_read_tokens: 800 }] });
+    recordSitesCostEntry({ provider: 'openrouter', model: 'fixture/a',
+      usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050 },
+      attempts: [{ backend: 'openrouter', outcome: 'rejected', input_tokens: 1000, output_tokens: 8192, cache_read_tokens: 200 },
+        { backend: 'openrouter', outcome: 'accepted', input_tokens: 1000, output_tokens: 50 }] });
+    const summary = summarizeSitesCosts(readSitesCostEntries(), 'all');
+    // Each call billed two 1,000-token prompts: the rejected attempt's and the accepted reply's.
+    for (const model of ['claude-fixture', 'fixture/a']) {
+      expect(summary.models.find(item => item.model === model)).toMatchObject({ inputTokens: 2000, outputTokens: 8242, totalTokens: 10_242 });
+    }
   });
 
   it('records a map call\'s cache reads and its conversation from the Worker reply', async () => {
