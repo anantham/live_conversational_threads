@@ -71,3 +71,8 @@ step kept:
 - **Everything else ships:** Pause and Stop only (Stop during microphone setup cancels with no audio,
   `recordingSession.js` `stop()`), the quiet recording screen, no placeholder while recording, and no
   Privacy link on the Sign in chip.
+- **M5 live finalization is now bounded too.** The "bounded at 10 s" claim above held only for the Soniox
+  session. On the M5 live path Stop waited for every queued slice upload and then retried each failed slice,
+  each request allowed 60 s, so a hanging M5 server could keep finalization going for minutes with no Cancel.
+  `M5_FINALIZE_MS` (20 s, from Stop) in `m5TailnetLiveSession.js` now ends it: whatever is not transcribed by
+  then is abandoned (its request cancelled) and reported as a transcript gap, and the audio is kept.

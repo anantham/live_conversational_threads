@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { M5TailnetLiveSession } from './m5TailnetLiveSession.js';
+import { M5_FINALIZE_MS, M5TailnetLiveSession } from './m5TailnetLiveSession.js';
 
 class FakeMediaRecorder {
   constructor(_stream, opts = {}) {
@@ -303,5 +303,55 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     await session.start(); await session.stop();
     expect(failures[0].recoverable).toBe(true);
     expect(failures.at(-1).recoverable).toBeUndefined(); // the gap report at the end is not recoverable
+  });
+
+  // Review fix, 2026-11-29: the recording screen has no Cancel, so Stop must end in bounded time on this path too.
+  it('ends Stop within the finalization deadline when the server hangs, keeping the audio and reporting each untranscribed part as a gap', async () => {
+    vi.useFakeTimers({ now: 4_000_000 });
+    const signals = [];
+    let call = 0;
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, sliceTimeoutMs: 60_000, fetchImpl: (u, init) => {
+      if (String(u).endsWith('/health')) return Promise.resolve(healthy());
+      call += 1;
+      signals.push(init.signal);
+      if (call === 1) return Promise.resolve(Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'First.' }] }));
+      if (call === 2) return Promise.resolve(new Response('busy', { status: 503 }));
+      return new Promise(() => {}); // from slice 3 on the server never answers, and ignores the abort
+    } });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(18_000); // slices 1-3 recorded and sent; slice 4 is recording
+    const stopping = session.stop().then(() => 'stopped');
+    const outcome = Promise.race([stopping, new Promise(resolve => setTimeout(() => resolve('still finalizing'), M5_FINALIZE_MS + 1))]);
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS - 1);
+    expect(events.stages.at(-1)).toBe('finalizing'); // nothing ends it before the deadline
+    await vi.advanceTimersByTimeAsync(2);
+    expect(await outcome).toBe('stopped');
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 3 });
+    expect(events.audio.at(-1).segments.map(segment => segment.number)).toEqual([1, 2, 3, 4]);
+    expect(events.transcripts.at(-1).finalText).toBe('First.');
+    expect(events.failures.at(-1)).toMatch(/^3 parts of this recording could not be transcribed/);
+    expect(signals[2].aborted).toBe(true); // the hanging request is cancelled, not left open
+    expect(fetchMock).toHaveBeenCalledTimes(4); // health and slices 1-3; slice 4 was never sent
+  });
+
+  it('finishes exactly as before when the server answers slowly but within the deadline', async () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    const answer = () => Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Said.' }] });
+    const { session, events } = setup({ sliceMs: 6000, sliceTimeoutMs: 60_000, fetchImpl: u => String(u).endsWith('/health')
+      ? Promise.resolve(healthy()) : new Promise(resolve => setTimeout(() => resolve(answer()), 3000)) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000);
+    const stopping = session.stop();
+    await vi.advanceTimersByTimeAsync(6000); // two slices, answered 3 s apart, one after the other
+    await stopping;
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.transcripts.at(-1).finalText).toBe('Said.\nSaid.');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.failures).toEqual([]);
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS); // the deadline then passes without effect
+    expect(events.stages.filter(stage => stage === 'stopped')).toHaveLength(1);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
   });
 });

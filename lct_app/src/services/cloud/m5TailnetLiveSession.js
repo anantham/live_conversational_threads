@@ -8,6 +8,8 @@
 // - Each audio chunk carries its slice number and index, the shape the browser store saves.
 // - One stalled request cannot hold up later slices or Stop: each has a deadline. Slices that fail are
 //   retried once at Stop, and any still missing are reported as gaps in the transcript.
+// - Stop ends the session within M5_FINALIZE_MS even if the server hangs: whatever is not transcribed by
+//   then is abandoned (its request cancelled) and reported as a gap, and the audio is kept.
 // - Fails closed: a configured address that is not allowed is refused by the health check, never
 //   swapped for the default host; redirects are refused.
 // - The server labels speakers per request, so a label is only meaningful within its slice. Labels are
@@ -20,6 +22,13 @@ const DEFAULT_SLICE_MS = 6000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
 // How long to wait for a recorder's final data after asking it to stop.
 const RECORDER_STOP_MS = 5000;
+// The recording screen has no Cancel, so Stop must end in bounded time, as it does on the Soniox path
+// (up to 3 s for the recorder and 10 s for the provider, recordingSession.js). Without this, Stop waited
+// for the whole upload queue and then retried each failed slice, each request allowed 60 s. The deadline
+// runs from Stop and covers the recorder's last data (up to RECORDER_STOP_MS), leaving about 15 s for the
+// last slice and the retries: a server that answers normally needs far less, so this only cuts in when
+// it hangs or cannot be reached.
+export const M5_FINALIZE_MS = 20_000;
 const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
 
 function pickMimeType() {
@@ -66,6 +75,9 @@ export class M5TailnetLiveSession {
     Object.assign(this, { onStage, onAudio, onAudioChunk, onTranscript, onMetrics, onFailure, onMicStream });
 
     this.controller = new AbortController();
+    // Aborts the uploads: on cancel (through the controller), or when Stop's deadline gives up on them.
+    this.uploadController = new AbortController();
+    this.controller.signal.addEventListener('abort', () => this.uploadController.abort(), { once: true });
     this.stream = null;
     this.recorder = null;
     this.sliceTimer = null;
@@ -75,6 +87,8 @@ export class M5TailnetLiveSession {
     this.segments = [];
     this.finalTokens = [];
     this.failedSlices = [];
+    // Slices handed to the upload queue and not transcribed yet; those left when the recording finishes are its gaps.
+    this.untranscribed = new Set();
     this.transcriptGaps = 0;
     this.uploadQueue = Promise.resolve();
     this.recordingStartedAt = 0;
@@ -173,7 +187,10 @@ export class M5TailnetLiveSession {
         const slice = { number, blob, mimeType: mimeType(), offsetMs };
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
         this.emitAudio(false);
-        if (!this.controller.signal.aborted) this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
+        if (!this.controller.signal.aborted) {
+          this.untranscribed.add(slice);
+          this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
+        }
       }
       // Only the current slice starts the next one; a late stop from an earlier slice must not add a recorder.
       if (this.state === 'recording' && this.sliceNumber === number) this.beginSlice();
@@ -206,11 +223,12 @@ export class M5TailnetLiveSession {
   }
 
   async transcribeSlice(slice, { retry = false } = {}) {
-    if (this.controller.signal.aborted || !slice.blob?.size) return;
+    const uploads = this.uploadController.signal;
+    if (uploads.aborted || !slice.blob?.size) return;
     const startedAt = Date.now();
     const request = new AbortController();
     const relay = () => request.abort();
-    this.controller.signal.addEventListener('abort', relay, { once: true });
+    uploads.addEventListener('abort', relay, { once: true });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; request.abort(); }, this.sliceTimeoutMs);
     try {
@@ -222,9 +240,11 @@ export class M5TailnetLiveSession {
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
       const payload = await response.json();
-      if (this.controller.signal.aborted) return;
+      if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
+      const passages = parseM5Segments(payload);
+      this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
-      this.addPassages(parseM5Segments(payload), slice);
+      this.addPassages(passages, slice);
       this.onMetrics?.({
         provider: 'm5_tailnet',
         ttftMs: this.ttftMs,
@@ -234,18 +254,18 @@ export class M5TailnetLiveSession {
         costUsd: 0,
       });
     } catch (error) {
-      if (this.controller.signal.aborted) return;
+      if (uploads.aborted) return;
       const what = timedOut ? `did not answer within ${Math.round(this.sliceTimeoutMs / 1000)} s`
         : error?.name === 'TypeError' ? 'could not be reached (check Tailscale and the server\'s CORS setting)'
           : error?.message || 'failed';
-      if (retry) { this.transcriptGaps += 1; return; }
+      if (retry) return; // stays untranscribed, so it is reported as a gap when the recording finishes
       this.failedSlices.push(slice);
       const failure = new Error(`M5 Tailnet live transcription ${what}. ${this.state === 'finalizing' ? 'Trying this part once more.' : 'Recording continues, and this part is retried when you stop.'}`);
       failure.recoverable = true; // cleared by the page if the retry at Stop succeeds
       this.onFailure?.(failure);
     } finally {
       clearTimeout(timer);
-      this.controller.signal.removeEventListener('abort', relay);
+      uploads.removeEventListener('abort', relay);
     }
   }
 
@@ -326,17 +346,28 @@ export class M5TailnetLiveSession {
   async finish() {
     this.state = 'finalizing';
     this.onStage?.({ stage: 'finalizing', message: 'Finishing the last M5 Tailnet transcription…', startedAt: Date.now() });
+    let deadline;
+    const expired = new Promise(resolve => { deadline = setTimeout(resolve, M5_FINALIZE_MS); });
     await this.closeSlice();
     this.releaseStream();
-    await this.uploadQueue;
-    for (const slice of this.failedSlices.splice(0)) await this.transcribeSlice(slice, { retry: true });
+    await Promise.race([this.drainUploads(), expired]);
+    clearTimeout(deadline);
     if (this.controller.signal.aborted) return;
+    // Whatever is still untranscribed is given up: any open request is cancelled, and each such slice is a gap.
+    this.uploadController.abort();
+    this.transcriptGaps = this.untranscribed.size;
     this.state = 'stopped';
     this.emitAudio(true);
     if (this.transcriptGaps) {
       this.onFailure?.(new Error(`${this.transcriptGaps === 1 ? 'One part' : `${this.transcriptGaps} parts`} of this recording could not be transcribed, so the transcript has gaps. The audio is complete.`));
     }
     this.onStage?.({ stage: 'stopped', message: 'Recording finished (M5 Tailnet).', startedAt: Date.now() });
+  }
+
+  /** Waits for the queued uploads, then retries each failed slice once. */
+  async drainUploads() {
+    await this.uploadQueue;
+    for (const slice of this.failedSlices.splice(0)) await this.transcribeSlice(slice, { retry: true });
   }
 
   cancel() {
