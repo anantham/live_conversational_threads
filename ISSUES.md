@@ -3421,3 +3421,10 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - The source drawer does not pause its audio before unmounting (late events are now ignored).
 - With an empty full transcript, a controlled `sectionMode="gemini"` cannot be shown.
 - Settings: dragging text inside a field of a draggable row; preferences with a non-empty but invalid chain; a URL over 300 characters passes the address check but not the saved-preference check; the route-model test does not cover the status check; an empty route list while keys load.
+## 2026-11-25 — YouTube import: Cloudflare egress not yet verified (OPEN)
+
+- **What:** the import reads YouTube from the Worker. From a residential address it works for all five videos of the owner's playlist; YouTube commonly refuses datacenter addresses. Not testable until the Site is published.
+- **Impact:** if refused, every import shows `youtube_blocked` and the feature is unusable on the hosted Site.
+- **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
+- **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
+
