@@ -1,3 +1,14 @@
+## 2026-11-29 — Left open by the consolidation reviews (nits and owner decisions)
+
+From the 2026-11-29 Gemini and adversarial reviews of the consolidation, not fixed there:
+- **Owner decisions:** a GitHub ruleset so only `main` accepts merges (pr-base.yml flags, it cannot block); the YouTube routes ship as an unauthenticated, unthrottled fetcher of YouTube data when the audience is public (accepted in the Proposed 2026-11-25 ADR; a per-IP limit is the fallback); Vercel production's role.
+- **Caption parser:** `parseCaptionXml` (lct_app/src/services/youtubeImport.js) is quadratic on unclosed tags; input comes only from YouTube's own timedtext endpoint, so it is hardening, not a live risk.
+- **Annotations:** a live-check annotation or pin whose line is gone is badged on the last transcript line (transcriptAnnotations.js) instead of an unanchored list; overlap labels and pins are not saved.
+- **Benchmark:** `benchmark_synthetic_convos.mjs` builds the expected text and discards it; no recall is measured.
+- **Lint:** two new `no-undef process` errors in serverless tests that CI lint excludes on purpose; two `exhaustive-deps` warnings for `archive.update` (stable, harmless).
+- **Naming:** an oversized YouTube player or playlist page reports `captions_too_large`.
+- **From the second review (not fixed):** `onStop`/`onPause` have no `.catch`; Resume moves focus to Stop; Gemini HTTP 404/408/415 still end the provider chain (the M5 session hands over on them; owner's call); `--preview` still tries ls-remote; `speakingDynamicsModel` counts an interrupter who outlasts the prior speaker as "prior continued" when the prior speaker answers next (definition question).
+
 ## 2026-11-28 — Found by the 2026-11-28 feature and observability audit (open unless marked)
 
 Read-only audit of every feature across `main`, the live Site, `codex/anthropic-sites` and the uncommitted tree (inventory published to the owner). Items not fixed by the consolidation:
