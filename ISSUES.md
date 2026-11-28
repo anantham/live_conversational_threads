@@ -10,7 +10,7 @@ Read-only audit of every feature across `main`, the live Site, `codex/anthropic-
 - **Naming:** `liveChecksRunner.js` calls its pass a "fallacy check" but extracts cruxes, disputed claims and normative assumptions; the 27-type fallacy taxonomy exists only in the Python backend.
 - **Likely defect, not checked in a browser:** ThreadsViewer passes renamed speaker names as a Map that the Landscape and Timeline read as a plain object, so renamed speakers may show raw ids and reactions may all be credited to "Me".
 - **79573178 MUST-FIX status:** the cost item (cache breakpoint on the per-request transcript) is fixed by `7a0f1902`. Still to confirm: `cache_read_input_tokens > 0` on two real consecutive calls before relying on the system breakpoint, and that cached tokens reach the cost ledger.
-- **#267** (start recording without a consent dialog) is not merged: it deletes `RecordingConsentDialog.jsx`, which the uncommitted work changed. Owner decision.
+- **#267** (clean recording screen) is merged with the consent dialog kept (owner, 2026-11-29): Pause and Stop only, quiet screen, no placeholder while recording; the dialog and its double-confirm guard stay. Its accidental machine-local `local-preview.mjs` (another session's scratch paths and the private tailnet host) was not merged.
 
 ## 2026-11-26 — Graph level tabs change their names when "moments" is chosen
 

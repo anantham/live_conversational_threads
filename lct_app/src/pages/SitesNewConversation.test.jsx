@@ -19,7 +19,9 @@ vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: clas
       ? { stage: 'microphone', message: 'Waiting for microphone access.', startedAt: Date.now() }
       : { stage: 'recording', message: options.transcribe ? 'Recording and transcribing.' : 'Recording locally.', startedAt: Date.now() });
   }
-  async stop() { this.callbacks.onAudio({ blob: new Blob(['synthetic audio'], { type: 'audio/webm' }), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', message: 'Recording complete.', startedAt: Date.now() }); }
+  async stop() {
+    if (fixture.waitingForMic) { this.cancel(); return; } // recordingSession.js: stop() during setup cancels
+    this.callbacks.onAudio({ blob: new Blob(['synthetic audio'], { type: 'audio/webm' }), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', message: 'Recording complete.', startedAt: Date.now() }); }
   cancel() {
     this.cancelled = true;
     if (fixture.waitingForMic) this.callbacks.onStage({ stage: 'cancelled', message: 'Recording canceled.', startedAt: Date.now() });
@@ -183,7 +185,8 @@ describe('Sites recording page', () => {
     expect(container.querySelector('h1').textContent).toBe('New conversation');
     await record();
     expect(container.querySelector('footer').contains(button('Stop recording'))).toBe(true);
-    expect(canvas.textContent).toContain('Set up live map');
+    expect(canvas.textContent).not.toContain('Your threads will take shape here');
+    expect(canvas.textContent).not.toContain('Set up live map');
     await click('Stop recording');
     expect(canvas.contains(container.querySelector('audio'))).toBe(true);
     expect(canvas.contains(container.querySelector('a[download$=".webm"]'))).toBe(true);
@@ -248,7 +251,7 @@ describe('Sites recording page', () => {
     expect(container.querySelector('dialog')).toBeNull();
     expect(transcriptionSwitch().disabled).toBe(true);
     expect(button('Start session')).toBeUndefined();
-    expect(button('Cancel session')).toBeTruthy();
+    expect(button('Cancel session')).toBeUndefined();
     expect(document.activeElement).toBe(button('Stop recording'));
     expect(container.textContent).not.toContain('Live transcription is not available yet');
     await click('Stop recording');
@@ -274,23 +277,50 @@ describe('Sites recording page', () => {
     expect(fixture.sessions[0].options.transcribe).toBe(true);
   });
 
-  it('keeps Stop focused and Cancel reachable while recording finalizes', async () => {
+  it('keeps Stop focused while recording finalizes and offers no cancel', async () => {
     await mount(); await record();
     await act(async () => fixture.sessions[0].callbacks.onStage({ stage: 'finalizing', message: 'Finalizing recording.', startedAt: Date.now() }));
     expect(button('Stop recording').disabled).toBe(false);
     expect(document.activeElement).toBe(button('Stop recording'));
-    expect(button('Cancel session').disabled).toBe(false);
+    expect(button('Cancel session')).toBeUndefined();
     expect(container.textContent).toContain('Finalizing recording.');
-    expect(container.textContent).toContain('Time remaining unknown');
-    await click('Cancel session'); expect(fixture.sessions[0].cancelled).toBe(true);
   });
 
-  it('allows leaving after cancelling microphone setup before any work exists', async () => {
+  // #267 (quieter recording screen), merged with the consent dialog kept (owner, 2026-11-29).
+  it('shows only the controls while recording: one Stop, no Cancel, no visible status or timer text', async () => {
+    await mount(); await record();
+    expect(button('Stop recording')).toBeTruthy();
+    expect(button('Pause recording')).toBeTruthy();
+    expect(button('Cancel session')).toBeUndefined();
+    expect(container.textContent).not.toContain('Keep this tab open');
+    const visible = [...container.querySelectorAll('[role=status]')].filter(node => !node.classList.contains('sr-only') && /Recording|elapsed/.test(node.textContent));
+    expect(visible.map(node => node.textContent)).toEqual([]);
+    const announced = [...container.querySelectorAll('[role=status].sr-only')].map(node => node.textContent).join(' ');
+    expect(announced).toContain('Recording locally');
+    expect(container.textContent).not.toMatch(/\d+ s elapsed/);
+  });
+
+  it('still asks for consent first, and starts one session when the confirm is pressed twice', async () => {
+    await mount();
+    await click('Start session');
+    expect(container.querySelector('dialog')).toBeTruthy();
+    expect(fixture.sessions).toHaveLength(0);
+    await consent();
+    const confirm = button('Start recording');
+    await act(async () => { confirm.click(); confirm.click(); });
+    expect(fixture.sessions).toHaveLength(1);
+    expect(fixture.sessions[0].cancelled).toBe(false);
+  });
+
+  it('allows leaving after stopping during microphone setup before any work exists', async () => {
+    // There is no Cancel button (#267); Stop during microphone setup cancels without audio
+    // (recordingSession.js stop(): microphone/authorizing/connecting -> cancel()).
     fixture.waitingForMic = true;
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await mount(true);
     await record();
-    await click('Cancel session');
+    expect(button('Cancel session')).toBeUndefined();
+    await click('Stop recording');
     expect(container.textContent).toContain('Recording canceled.');
     const unload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(unload);
