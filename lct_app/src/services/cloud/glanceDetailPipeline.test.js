@@ -2,6 +2,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { recordingThreadsFromGeneratedText } from './openRouterGeneration.js';
 import { detailPacing, expandTopicDetail, retryGuidance, runGlanceDetailPipeline } from './glanceDetailPipeline.js';
+import { generateOrderedRecordingMap } from './openRouterClient.js';
+import { readSitesCostEntries, summarizeSitesCosts } from './sitesCostStore.js';
 
 const texts = ['Welcome to the show.', 'I grew up by the sea.', 'Tell me more.', 'Boats every morning.',
   'Now, the budget.', 'It is tight.', 'Back to the sea.', 'Storms, mostly.'];
@@ -527,4 +529,38 @@ describe('lower-tier review findings (2026-11-27)', () => {
     expect(progress.some(e => e.phase === 'log' && /1 ranges cited on themes or arcs ignored/.test(e.entry.text))).toBe(true);
     expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
   });
+});
+
+// 2026-11-29 review (N3): each detail call was filed in the cost ledger under its segment's id, so one transcript
+// import showed as one waterfall per segment (with identical labels) and pushed older conversations off the list.
+// Runs the real browser client; the stubbed Worker builds each reply from the request with the real translator.
+it('files the overview and every detail call of one conversation under that conversation in the cost ledger', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const items = new Map();
+  vi.stubGlobal('localStorage', { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)),
+    removeItem: key => items.delete(key), clear: () => items.clear() });
+  const model = fakeModel();
+  const requests = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    const result = await model(body.source, null, body.routes, body.guidance, { task: body.task, topics: body.topics, glossary: body.glossary });
+    return new Response(JSON.stringify({ request_id: crypto.randomUUID(), backend: 'anthropic', model: 'claude-synthetic',
+      artifact: result.bundle, usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140 } }),
+    { status: 200, headers: { 'content-type': 'application/json' } });
+  }));
+  try {
+    await runGlanceDetailPipeline({ source, routes: [{ backend: 'anthropic' }], generate: generateOrderedRecordingMap, intervalMs: 0, maxSegmentWords: 6 });
+    const entries = readSitesCostEntries();
+    expect(entries.filter(e => e.kind === 'skeleton')).toHaveLength(1);
+    expect(entries.filter(e => e.kind === 'detail').length).toBeGreaterThan(1);
+    expect(entries.map(e => e.conversationId)).toEqual(entries.map(() => 'synthetic-glance'));
+    const { waterfalls } = summarizeSitesCosts(entries, 'all');
+    expect(waterfalls).toHaveLength(1);
+    expect(waterfalls[0].stages).toHaveLength(entries.length);
+    // Each detail request still carries its segment's own id: the reply is checked against it.
+    const detailIds = requests.filter(r => r.task === 'detail').map(r => r.source.recordingId);
+    expect(detailIds.length).toBeGreaterThan(1);
+    expect(detailIds.every(id => /^synthetic-glance-s\d+$/.test(id))).toBe(true);
+  } finally { vi.unstubAllGlobals(); }
 });

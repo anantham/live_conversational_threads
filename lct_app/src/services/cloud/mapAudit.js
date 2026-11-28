@@ -83,7 +83,8 @@ export async function runMapAudit({ source, bundle, route, segments = planAuditS
     if (createRecordingTranscript(segmentSrc).document.utterances.length !== segment.utteranceIds.length) {
       throw new Error(`Audit span ${segment.label} did not keep one utterance per turn; it was not sent.`);
     }
-    const result = await request(segmentSrc, signal, route, auditNodesFor(bundle, segment));
+    // The cost ledger files the call under the audited conversation, not the span (never sent).
+    const result = await request(segmentSrc, signal, route, auditNodesFor(bundle, segment), { conversationId: source.recordingId });
     const toGlobal = new Map(segment.utteranceIds.map((id, k) => [`utterance-${String(k + 1).padStart(4, '0')}`, id]));
     for (const finding of result.findings) {
       signals.push({ id: signalId(), source: 'audit', run, provider: result.backend, model: result.model, segment: segment.label,

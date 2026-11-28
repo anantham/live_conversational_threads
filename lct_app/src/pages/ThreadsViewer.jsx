@@ -716,7 +716,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     verifyControllerRef.current = controller;
     setVerifyingClaimId(claimId);
     try {
-      const res = await verifyFactualClaim(claimText, controller.signal, epistemicRoutes);
+      // Filed in the local cost ledger under the same key the epistemic pass uses (never sent with the claim).
+      const res = await verifyFactualClaim(claimText, controller.signal, epistemicRoutes,
+        { conversationId: String(current.conversation_id || "viewer-map").slice(0, 80) });
       // A different map is shown now (switching aborts this request): the result belongs to the old map.
       if (mapEpochRef.current !== epoch) return true;
       const external = {
