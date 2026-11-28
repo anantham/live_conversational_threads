@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { countEpistemicFindings, countVerifiedClaims, runParallelLiveChecks } from './liveChecksRunner.js';
+import { LIVE_CHECKS_MAX_SESSION_FACTS, countEpistemicFindings, countVerifiedClaims, decideLiveChecks, runParallelLiveChecks } from './liveChecksRunner.js';
 
 describe('liveChecksRunner', () => {
   const routes = [{ backend: 'anthropic', model: 'claude-haiku-4-5', key: 'synthetic-key' }];
@@ -113,5 +113,76 @@ describe('liveChecksRunner', () => {
     expect(verifyClaim).toHaveBeenCalledTimes(1);
     expect(verifyClaim).toHaveBeenCalledWith('The Eiffel Tower is in Paris.', undefined, routes);
     expect(countVerifiedClaims(res.bundle)).toBe(1);
+  });
+});
+
+// 2026-11-29 review: with live fallacy and fact checks both on, the page effect re-ran on each result
+// and called the paid epistemic model again on an unchanged transcript, without end, once claims
+// passed the session cap; and the cap counted each claim twice.
+describe('live checks stay bounded', () => {
+  const routes = [{ backend: 'anthropic', model: 'claude-haiku-4-5', key: 'synthetic-key' }];
+  const source = { recordingId: 'r1', startedAt: 1, complete: false, finalTokens: [{ text: 'Hello', speaker: '1' }] };
+  const claimsBundle = (n, transcript = 'synthetic transcript') => ({
+    conversation_id: 'r1', graph_data: [], utterances: [], full_transcript: transcript,
+    epistemic: { cruxes: [], normative_assumptions: [], factual_claims: Array.from({ length: n }, (_, i) => ({ id: `f${i}`, claim: `Synthetic claim ${i}.` })) },
+  });
+  const verified = () => vi.fn().mockResolvedValue({ factCheck: { status: 'supported', summary: 'ok' } });
+
+  it.each([[12, 12], [14, LIVE_CHECKS_MAX_SESSION_FACTS]])('verifies %i claims up to the session cap (%i)', async (n, expected) => {
+    const verifyClaim = verified();
+    await runParallelLiveChecks({ source, bundle: claimsBundle(n), routes, checkFacts: true, checkedClaims: new Set(), verifyClaim });
+    expect(verifyClaim).toHaveBeenCalledTimes(expected);
+  });
+
+  it('gives back claims an aborted run never finished', async () => {
+    const controller = new AbortController();
+    const checkedClaims = new Set();
+    const verifyClaim = vi.fn().mockImplementation(async () => { controller.abort(); throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
+    await runParallelLiveChecks({ source, bundle: claimsBundle(3), routes, checkFacts: true, checkedClaims, verifyClaim, signal: controller.signal, maxConcurrentFacts: 1 });
+    expect(checkedClaims.size).toBe(0);
+  });
+
+  it('decides: analyse a new transcript length once, never restart a run on the same one, stop facts at the cap', () => {
+    const full = new Set(Array.from({ length: LIVE_CHECKS_MAX_SESSION_FACTS }, (_, i) => `synthetic claim ${i}.`));
+    const bundle = claimsBundle(14);
+    const len = bundle.full_transcript.length;
+    expect(decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle, lastCheckedLength: -1 })).toMatchObject({ run: true, checkFallacies: true, checkFacts: true });
+    expect(decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle, lastCheckedLength: -1, inFlightLength: len }).run).toBe(false);
+    expect(decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle, lastCheckedLength: len, checkedClaims: full }).run).toBe(false);
+    expect(decideLiveChecks({ wantEpistemic: false, wantFacts: true, bundle, lastCheckedLength: len, checkedClaims: new Set() })).toMatchObject({ run: true, checkFallacies: false });
+    expect(decideLiveChecks({ wantEpistemic: false, wantFacts: false, bundle }).run).toBe(false);
+  });
+
+  it('runs the paid analysis once when the page effect re-runs on every result (14 claims, both checks on)', async () => {
+    const runEpistemic = vi.fn().mockImplementation(async () => ({ bundle: claimsBundle(14) }));
+    const verifyClaim = verified();
+    const checkedClaims = new Set();
+    let map = { ...claimsBundle(0), epistemic: undefined };
+    let lastCheckedLength = -1, inFlight = null, starts = 0;
+    const runs = [];
+    // Mirrors the SitesNewConversation effect: it re-runs whenever the map changes. The start cap only
+    // keeps a broken decision from running away inside the test; the assertions below catch it.
+    const effect = () => {
+      const decision = decideLiveChecks({ wantEpistemic: true, wantFacts: true, bundle: map, lastCheckedLength, inFlightLength: inFlight?.length ?? null, checkedClaims });
+      if (!decision.run || ++starts > 40) return;
+      inFlight?.controller.abort();
+      const controller = new AbortController();
+      const run = { controller, length: decision.length };
+      inFlight = run;
+      runs.push(runParallelLiveChecks({
+        source, bundle: map, routes, checkFallacies: decision.checkFallacies, checkFacts: decision.checkFacts, checkedClaims,
+        signal: controller.signal, runEpistemic, verifyClaim,
+        onBundle: next => { if (!controller.signal.aborted) { map = next; effect(); } },
+      }).then(result => {
+        if (inFlight === run) inFlight = null;
+        if (!controller.signal.aborted && decision.checkFallacies && !result.epistemicError) lastCheckedLength = decision.length;
+      }));
+    };
+    effect();
+    for (let i = 0; i < 20 && runs.length; i += 1) await Promise.all(runs.splice(0));
+    effect(); // a later map change with the same transcript must not start anything
+    await Promise.all(runs.splice(0));
+    expect(runEpistemic).toHaveBeenCalledTimes(1);
+    expect(verifyClaim).toHaveBeenCalledTimes(LIVE_CHECKS_MAX_SESSION_FACTS);
   });
 });

@@ -9,7 +9,8 @@ import { runEpistemicAnalysis } from './epistemicPipeline.js';
 import { verifyFactualClaim } from './openRouterClient.js';
 
 const DEFAULT_MAX_CONCURRENT_FACTS = 2;
-const DEFAULT_MAX_SESSION_FACTS = 12;
+export const LIVE_CHECKS_MAX_SESSION_FACTS = 12;
+const DEFAULT_MAX_SESSION_FACTS = LIVE_CHECKS_MAX_SESSION_FACTS;
 
 function normalizeClaimKey(text) {
   return String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -17,6 +18,39 @@ function normalizeClaimKey(text) {
 
 function claimTextOf(claim) {
   return String(claim?.statement || claim?.claim || '').trim();
+}
+
+export function liveClaimKey(claim) {
+  return normalizeClaimKey(claimTextOf(claim));
+}
+
+/**
+ * Whether a live-checks run should start for this map, and what it should do. Pure, so the page
+ * effect that calls it (and re-runs on every map change, including the run's own results) cannot
+ * loop: the paid epistemic analysis runs only for a transcript length not yet analysed, fact
+ * checks stop at the session cap, and a run already working on this transcript is never restarted.
+ */
+export function decideLiveChecks({
+  wantEpistemic = false,
+  wantFacts = false,
+  bundle,
+  lastCheckedLength = -1,
+  inFlightLength = null,
+  checkedClaims = new Set(),
+  maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
+} = {}) {
+  if ((!wantEpistemic && !wantFacts) || !bundle) return { run: false };
+  const length = typeof bundle.full_transcript === 'string' ? bundle.full_transcript.length : 0;
+  const claims = Array.isArray(bundle.epistemic?.factual_claims) ? bundle.epistemic.factual_claims : [];
+  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength;
+  const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
+    const key = liveClaimKey(claim);
+    return key && !claim.external_verification && !checkedClaims.has(key);
+  });
+  if (!freshEpistemic && !uncheckedFacts) return { run: false, length };
+  // A run is already working on this transcript, and it verifies facts after its analysis.
+  if (inFlightLength !== null && (inFlightLength === length || !freshEpistemic)) return { run: false, length };
+  return { run: true, length, checkFallacies: freshEpistemic, checkFacts: wantFacts };
 }
 
 export function countEpistemicFindings(bundle) {
@@ -90,7 +124,8 @@ export async function runParallelLiveChecks({
     const claims = Array.isArray(current.epistemic?.factual_claims) ? current.epistemic.factual_claims : [];
     const pending = [];
     for (let index = 0; index < claims.length; index += 1) {
-      if (checkedClaims.size + pending.length >= maxSessionFacts) break;
+      // Pending claims are added to checkedClaims as they are picked, so the set alone is the count.
+      if (checkedClaims.size >= maxSessionFacts) break;
       const claim = claims[index];
       const text = claimTextOf(claim);
       const key = normalizeClaimKey(text);
@@ -102,6 +137,7 @@ export async function runParallelLiveChecks({
     if (pending.length) {
       onStatus?.({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
       let cursor = 0;
+      const settled = new Set();
       const worker = async () => {
         while (cursor < pending.length && !signal?.aborted) {
           const item = pending[cursor];
@@ -109,6 +145,7 @@ export async function runParallelLiveChecks({
           try {
             const res = await verifyClaim(item.text, signal, routes);
             if (signal?.aborted) return;
+            settled.add(item.key);
             const verification = {
               ...res.factCheck,
               checked_at: new Date().toISOString(),
@@ -124,12 +161,17 @@ export async function runParallelLiveChecks({
             };
             onBundle?.(current);
           } catch (error) {
-            if (!signal?.aborted) factError = error?.message || 'Live fact-check did not finish.';
+            if (!signal?.aborted) {
+              settled.add(item.key);
+              factError = error?.message || 'Live fact-check did not finish.';
+            }
           }
         }
       };
       const poolSize = Math.max(1, Math.min(maxConcurrentFacts, pending.length));
       await Promise.all(Array.from({ length: poolSize }, () => worker()));
+      // An aborted run gives back the claims it never finished, so a later run can verify them.
+      if (signal?.aborted) for (const item of pending) if (!settled.has(item.key)) checkedClaims.delete(item.key);
       if (!signal?.aborted) {
         onStatus?.({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
       }

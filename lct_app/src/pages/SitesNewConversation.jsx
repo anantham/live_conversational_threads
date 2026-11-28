@@ -1,7 +1,7 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
+import { decideLiveChecks, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
@@ -111,6 +111,8 @@ export default function SitesNewConversation() {
   const [liveChecksStatus, setLiveChecksStatus] = useState({ epistemicRunning: false, factCheckRunning: false, error: '' });
   const [thoughtPins, setThoughtPins] = useState([]);
   const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), lastCheckedTranscriptLen = useRef(-1);
+  // The live-checks run in flight, with the transcript length it is working on.
+  const liveChecksRun = useRef(null);
   const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
   const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
   const liveAnnotationFlags = useMemo(() => ({
@@ -213,7 +215,7 @@ export default function SitesNewConversation() {
     if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
     session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
-    liveChecksController.current?.abort(); checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1;
+    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1;
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
@@ -402,24 +404,38 @@ export default function SitesNewConversation() {
   }, [showTranscript, pinCurrentThought]);
   const wantEpistemicChecks = liveContradictions || liveAssumptions;
   useEffect(() => {
-    if ((!wantEpistemicChecks && !liveFactCheck) || !map || !recordingArtifact?.source || !personalMapRoutes.length) return;
-    const len = typeof map.full_transcript === 'string' ? map.full_transcript.length : 0;
-    const needsFreshEpistemic = (wantEpistemicChecks || (liveFactCheck && !map.epistemic?.factual_claims?.length)) && len !== lastCheckedTranscriptLen.current;
-    const hasUncheckedFacts = liveFactCheck && (map.epistemic?.factual_claims || []).some(c => {
-      const text = String(c?.statement || c?.claim || '').trim();
-      return text && !c.external_verification && !checkedClaims.current.has(text.toLowerCase().replace(/\s+/g, ' '));
+    if (!wantEpistemicChecks && !liveFactCheck) {
+      // Turning every live check off stops a run in flight: it must not keep spending or editing the map.
+      if (liveChecksRun.current) {
+        liveChecksRun.current.controller.abort();
+        liveChecksRun.current = null;
+        setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
+      }
+      return;
+    }
+    if (!map || !recordingArtifact?.source || !personalMapRoutes.length) return;
+    // This effect re-runs on every map change, including the run's own results, so the decision must
+    // not start the paid analysis again for a transcript it already analysed (decideLiveChecks).
+    const decision = decideLiveChecks({
+      wantEpistemic: wantEpistemicChecks,
+      wantFacts: liveFactCheck,
+      bundle: map,
+      lastCheckedLength: lastCheckedTranscriptLen.current,
+      inFlightLength: liveChecksRun.current?.length ?? null,
+      checkedClaims: checkedClaims.current,
     });
-    if (!needsFreshEpistemic && !hasUncheckedFacts) return;
-    lastCheckedTranscriptLen.current = len;
-    liveChecksController.current?.abort();
+    if (!decision.run) return;
+    liveChecksRun.current?.controller.abort();
     const controller = new AbortController();
+    const run = { controller, length: decision.length };
+    liveChecksRun.current = run;
     liveChecksController.current = controller;
     void runParallelLiveChecks({
       source: recordingArtifact.source,
       bundle: map,
       routes: personalMapRoutes,
-      checkFallacies: wantEpistemicChecks,
-      checkFacts: liveFactCheck,
+      checkFallacies: decision.checkFallacies,
+      checkFacts: decision.checkFacts,
       checkedClaims: checkedClaims.current,
       signal: controller.signal,
       onBundle: enriched => {
@@ -431,6 +447,10 @@ export default function SitesNewConversation() {
       onStatus: status => {
         if (alive.current && !controller.signal.aborted) setLiveChecksStatus(status);
       },
+    }).then(result => {
+      if (liveChecksRun.current === run) liveChecksRun.current = null;
+      // Only a finished analysis marks this length done, so a failed or interrupted one is retried.
+      if (!controller.signal.aborted && decision.checkFallacies && !result.epistemicError) lastCheckedTranscriptLen.current = decision.length;
     });
   }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update]);
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);
