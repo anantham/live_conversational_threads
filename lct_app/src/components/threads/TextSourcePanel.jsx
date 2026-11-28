@@ -5,6 +5,7 @@ import SourceSpeakerEditor from "./SourceSpeakerEditor";
 import { validYouTubeRef } from "../../services/youtubeMedia";
 import { buildMediaSeekUrl, mediaOffsetLabel, selectMediaRef } from "../../services/mediaSeek";
 import { buildSpeakerDisplayNames, speakerDisplayName, transcriptSpeakerLabels } from "../../services/speakerDisplay";
+import { activeUtteranceAtTime } from "./playheadSyncModel";
 
 function tierSummary(bundle) {
   const nodes = Array.isArray(bundle?.graph_data) ? bundle.graph_data : [];
@@ -16,7 +17,23 @@ function tierSummary(bundle) {
   return labels.filter(([lvl]) => counts[lvl] > 0).map(([lvl, label]) => `${counts[lvl]} ${label}`).join(" · ");
 }
 
-export default function TextSourcePanel({ bundle, selection = null, compact = false, onClose, onRenameSpeaker, namesStayInView = false, sectionMode, onSectionChange }) {
+export default function TextSourcePanel({
+  bundle,
+  selection = null,
+  compact = false,
+  onClose,
+  onRenameSpeaker,
+  namesStayInView = false,
+  sectionMode,
+  onSectionChange,
+  audioUrl = "",
+  playheadSeconds = null,
+  followPlayhead = true,
+  onToggleFollowPlayhead,
+  onPlayheadTimeUpdate,
+  audioSeekRequest = null,
+  onAudioSeekHandled,
+}) {
   const transcript = typeof bundle.full_transcript === "string" ? bundle.full_transcript : "";
   const utterances = useMemo(() => (Array.isArray(bundle.utterances) ? bundle.utterances : []), [bundle.utterances]);
   const referenceNotes = bundle.meeting_metadata?.reference_notes || null;
@@ -32,6 +49,35 @@ export default function TextSourcePanel({ bundle, selection = null, compact = fa
   const mode = !transcript && localMode !== "gemini" ? "utterances" : sectionMode || localMode;
   const setMode = (next) => { if (onSectionChange) onSectionChange(next); else setLocalMode(next); };
   const selectedRef = useRef(null);
+  const scrollRef = useRef(null);
+  const audioRef = useRef(null);
+  const activePlayheadUtterance = useMemo(
+    () => activeUtteranceAtTime(utterances, playheadSeconds),
+    [utterances, playheadSeconds],
+  );
+  // A seek waits for the audio's metadata: setting the position earlier is ignored by some browsers.
+  // Once applied, the request is cleared so a reopened drawer does not jump back to it.
+  useEffect(() => {
+    const element = audioRef.current;
+    if (!audioSeekRequest || !Number.isFinite(audioSeekRequest.seconds) || !element) return undefined;
+    const apply = () => {
+      try { element.currentTime = Math.max(0, audioSeekRequest.seconds); } catch { /* unready media */ }
+      onAudioSeekHandled?.();
+    };
+    if (element.readyState >= 1) { apply(); return undefined; }
+    element.addEventListener("loadedmetadata", apply, { once: true });
+    return () => element.removeEventListener("loadedmetadata", apply);
+  // audioUrl: a seek can be requested while the saved audio is still being read; apply it once the player exists.
+  }, [audioSeekRequest, onAudioSeekHandled, audioUrl]);
+  // The player lives in this drawer, so closing the drawer stops it; the page's playhead goes with it.
+  // A seek that never landed is dropped with the player, so a reopened drawer does not jump to it.
+  const playerAlive = useRef(false);
+  useEffect(() => {
+    if (!audioUrl) return undefined;
+    playerAlive.current = true;
+    return () => { playerAlive.current = false; onPlayheadTimeUpdate?.(null); onAudioSeekHandled?.(); };
+  }, [audioUrl, onPlayheadTimeUpdate, onAudioSeekHandled]);
+  const reportTime = (event) => { if (playerAlive.current) onPlayheadTimeUpdate?.(event.currentTarget.currentTime); };
   useEffect(() => {
     if (sectionMode) return;
     if (selection?.kind === "utterance") setLocalMode("utterances");
@@ -57,6 +103,11 @@ export default function TextSourcePanel({ bundle, selection = null, compact = fa
   useEffect(() => {
     selectedRef.current?.scrollIntoView?.({ block: citedEnd > citedStart ? "start" : "center" });
   }, [mode, selection, rangeStart, rangeEnd, citedStart, citedEnd]);
+  // Declared after the selection scroll: when both run in one commit (Follow in passages), following wins.
+  useEffect(() => {
+    if (!followPlayhead || activePlayheadUtterance?.id == null) return;
+    scrollRef.current?.querySelector?.('[data-playhead-active="true"]')?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [followPlayhead, activePlayheadUtterance?.id, mode]);
 
   const renderRaw = (start, end) => {
     if (!range || end <= range.start || start >= range.end) return transcript.slice(start, end);
@@ -84,20 +135,49 @@ export default function TextSourcePanel({ bundle, selection = null, compact = fa
       <button type="button" onClick={onClose} aria-label="Close source" title="Close source" className="inline-flex size-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-slate-700"><X size={16} aria-hidden="true" /></button>
     </div>
     {unsupportedRecording && <p role="status" className="mb-2 shrink-0 text-amber-800">YouTube source unavailable. The recording link or timing information could not be verified. You can still read the transcript below.</p>}
+    {audioUrl && (
+      <div className="mb-2 shrink-0 space-y-1.5 rounded-lg border border-slate-200 bg-stone-50 p-2">
+        <audio
+          ref={audioRef}
+          controls
+          src={audioUrl}
+          aria-label="Recorded conversation audio"
+          className="h-9 w-full"
+          onTimeUpdate={reportTime}
+          onSeeked={reportTime}
+        />
+        {onToggleFollowPlayhead && (
+          <div className="flex items-center justify-between text-[11px] text-slate-600">
+            {/* Only the passage list marks and follows the playing turn, so the full transcript offers a way there. */}
+            {mode === "utterances" ? <button
+              type="button"
+              aria-pressed={followPlayhead}
+              onClick={onToggleFollowPlayhead}
+              className={`rounded-full px-2 py-0.5 font-medium transition-colors ${followPlayhead ? "bg-emerald-100 text-emerald-900" : "bg-slate-200/70 text-slate-600"}`}
+            >
+              {followPlayhead ? "Following playback" : "Follow playback"}
+            </button> : utterances.length > 0 ? <button type="button" onClick={() => { setMode("utterances"); if (!followPlayhead) onToggleFollowPlayhead(); }}
+              className="rounded-full bg-slate-200/70 px-2 py-0.5 font-medium text-slate-600 transition-colors hover:bg-slate-200">Follow in passages</button> : <span />}
+            {Number.isFinite(playheadSeconds) && <span className="font-mono tabular-nums text-slate-400">{mediaOffsetLabel(playheadSeconds) || "0:00"}</span>}
+          </div>
+        )}
+      </div>
+    )}
     {((transcript && utterances.length > 0) || hasGeminiNotes) && <div role="group" aria-label="Text source section" className="mb-2 flex flex-wrap gap-1.5">
       {transcript && <button type="button" aria-pressed={mode === "transcript"} onClick={() => setMode("transcript")} className="min-h-11 rounded px-2 aria-pressed:bg-amber-100">Full transcript</button>}
       {utterances.length > 0 && <button type="button" aria-pressed={mode === "utterances"} onClick={() => setMode("utterances")} className="min-h-11 rounded px-2 aria-pressed:bg-amber-100">Passages</button>}
       {hasGeminiNotes && <button type="button" aria-pressed={mode === "gemini"} onClick={() => setMode("gemini")} className="min-h-11 rounded px-2 aria-pressed:bg-amber-100">Compare Gemini</button>}
     </div>}
     {onRenameSpeaker && mode !== "gemini" && <div className="max-h-[45dvh] shrink-0 overflow-y-auto"><SourceSpeakerEditor bundle={bundle} onRenameSpeaker={onRenameSpeaker} namesStayInView={namesStayInView} /></div>}
-    <div data-viewer-scroll="text-source" aria-label="Original source passages" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto rounded border border-slate-100 bg-stone-50 p-2 leading-5">
+    <div ref={scrollRef} data-viewer-scroll="text-source" aria-label="Original source passages" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto rounded border border-slate-100 bg-stone-50 p-2 leading-5">
       {mode === "transcript" && transcript && <pre className="whitespace-pre-wrap break-words font-sans">{renderedTranscript}</pre>}
       {mode === "utterances" && utterances.map((row, rowIdx) => {
         const selected = Boolean(citedRows && rowIdx >= citedRows.start && rowIdx <= citedRows.end);
         const firstSelected = selected && rowIdx === citedRows.start;
+        const isPlaying = activePlayheadUtterance && String(row.id) === String(activePlayheadUtterance.id);
         const offset = mediaOffsetLabel(row.timestamp_start);
         const driveUrl = driveMediaRef ? buildMediaSeekUrl(driveMediaRef, row.timestamp_start) : null;
-        return <div key={row.id} ref={firstSelected ? selectedRef : undefined} aria-current={selected ? "true" : undefined} className={`mb-2 rounded p-2 ${selected ? "bg-amber-50 ring-1 ring-inset ring-amber-200" : "bg-white"}`}>
+        return <div key={row.id} ref={firstSelected ? selectedRef : undefined} aria-current={selected ? "true" : undefined} data-playhead-active={isPlaying ? "true" : undefined} className={`mb-2 rounded p-2 transition-colors ${isPlaying ? "bg-emerald-50/80 ring-1 ring-inset ring-emerald-200" : selected ? "bg-amber-50 ring-1 ring-inset ring-amber-200" : "bg-white"}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-slate-700">{row.speaker_id ? speakerDisplayName(speakerNames, row.speaker_id) : row.speaker_name || row.speaker_display || "Source passage"}</span>
             {driveUrl && offset && (
@@ -141,4 +221,4 @@ export default function TextSourcePanel({ bundle, selection = null, compact = fa
   </aside>;
 }
 
-TextSourcePanel.propTypes = { bundle: PropTypes.object.isRequired, selection: PropTypes.object, compact: PropTypes.bool, onClose: PropTypes.func, onRenameSpeaker: PropTypes.func, namesStayInView: PropTypes.bool, sectionMode: PropTypes.oneOf(["transcript", "utterances", "gemini"]), onSectionChange: PropTypes.func };
+TextSourcePanel.propTypes = { bundle: PropTypes.object.isRequired, selection: PropTypes.object, compact: PropTypes.bool, onClose: PropTypes.func, onRenameSpeaker: PropTypes.func, namesStayInView: PropTypes.bool, sectionMode: PropTypes.oneOf(["transcript", "utterances", "gemini"]), onSectionChange: PropTypes.func, audioUrl: PropTypes.string, playheadSeconds: PropTypes.number, followPlayhead: PropTypes.bool, onToggleFollowPlayhead: PropTypes.func, onPlayheadTimeUpdate: PropTypes.func, audioSeekRequest: PropTypes.object , onAudioSeekHandled: PropTypes.func };

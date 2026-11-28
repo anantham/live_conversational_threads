@@ -14,6 +14,7 @@ import { readCachedAudioTranscript, readLocalConversation } from '../services/cl
 import { useConversationArchive } from './useConversationArchive.js';
 import { useCloudTask } from './useCloudTask.js';
 const empty = () => ({ finalText: '', partialText: '', finalTokens: [], partialTokens: [] });
+const BUSY_STAGES = ['preparing', 'authorizing', 'connecting', 'transcribing', 'finalizing', 'mapping'];
 
 export function useAudioImport() {
   const archive = useConversationArchive(), location = useLocation(), navigate = useNavigate();
@@ -23,6 +24,7 @@ export function useAudioImport() {
   const [map, setMap] = useState(null), [activity, setActivity] = useState(null), [error, setError] = useState('');
   // Says which provider failed and which one received the audio instead, and stays up after the run.
   const [fallbackNotice, setFallbackNotice] = useState('');
+  const [nextSpeech, setNextSpeech] = useState(null);
   const [setupError, setSetupError] = useState('');
   const [bypassCache, setBypassCache] = useState(false);
   const [capability, setCapability] = useState(null), [loading, setLoading] = useState(true), [elapsed, setElapsed] = useState(0);
@@ -32,7 +34,7 @@ export function useAudioImport() {
   const claimLiveMap = useCallback(() => { liveMapClaimed.current = true; }, []);
   const running = useRef(false), current = useRef(null), alive = useRef(true), epoch = useRef(0);
   const localId = new URLSearchParams(location.search).get('local');
-  const busy = ['preparing', 'authorizing', 'connecting', 'transcribing', 'finalizing', 'mapping'].includes(activity?.stage);
+  const busy = BUSY_STAGES.includes(activity?.stage);
   const edgeConfig = readEdgeConfig(location.search);
   const configuredSpeech = runtime ? runtime.preferences.speech.filter(id => id === 'soniox'
     ? runtime.keys.soniox ? capability?.personal_enabled : capability?.enabled
@@ -170,6 +172,7 @@ export function useAudioImport() {
             : new AudioImportSession({ ...callbacks,
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
+        setNextSpeech(speechProviders[index + 1] || null);
         try {
           words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
           if (failures.length && valid()) setFallbackNotice(`${failureText()} It was transcribed by ${providerName(provider)} instead, the next provider in the order you agreed to.`);
@@ -217,12 +220,25 @@ export function useAudioImport() {
       setActivity({ stage: 'complete', message: response.data ? 'Audio, transcript and threads are ready.' : 'Audio and transcript are ready.' });
     } catch (failure) {
       mapStop.current?.abort();
-      if (valid() && failure.name !== 'AbortError') setError(failure.message);
+      if (valid()) {
+        const stoppedByUser = failure.name === 'AbortError';
+        if (!stoppedByUser) setError(failure.message);
+        // A provider that fails without reporting a final stage must not leave the page waiting forever.
+        setActivity(current => BUSY_STAGES.includes(current?.stage)
+          ? { stage: stoppedByUser ? 'cancelled' : 'error', message: stoppedByUser ? 'Import stopped. Your original audio is preserved.' : failure.message, startedAt: Date.now() }
+          : current);
+      }
     } finally { running.current = false; }
   }
   function cancel() { current.current?.cancel(); mapStop.current?.abort(); task.cancel(); }
+  function skip() { current.current?.skip?.(); }
+  const wait = busy && Number.isFinite(activity?.deadlineAt) ? {
+    secondsLeft: Math.max(0, Math.ceil((activity.deadlineAt - Date.now()) / 1000)),
+    next: activity.skippable && nextSpeech ? SPEECH_PROVIDERS[nextSpeech]?.name : null,
+  } : null;
   // A notice about an earlier run does not describe a newly chosen file.
   const chooseFile = useCallback(value => { setFallbackNotice(''); setFile(value); }, []);
   return { archive, file, setFile: chooseFile, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
-    mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, error: error || (speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
+    mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, skip,
+    error: error || (speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
 }

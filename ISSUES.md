@@ -3355,3 +3355,69 @@ Still open:
 - **A provider-reported cost covers only the accepted reply**; calls with other billed attempts are flagged partial, and per-model rows on the cost page do not yet say so.
 - **Nested non-core topics under `detail: 'core'`** are still not offered to the segment holding their turns (noted in the ADR-073 addendum).
 - Archived docs keep links to files deleted long before the move (`docs/archive/ZOOM_SYSTEM.md`, `GRAPH_GENERATION.md`, `NODE_DETAIL_PANEL.md`).
+
+## 2026-11-27 — Viewer playhead sync has no recorded-audio player to follow (decision needed)
+
+- **What:** the UX list asked for the Landscape island, the Timeline visit and the source drawer to follow recorded audio as it plays. `/view` plays YouTube sources only (`YouTubeSourcePanel.jsx`); a recording or an audio import opens with `TextSourcePanel.jsx` and no player. The audio stays on `/new` or `/import-audio`, or in the local conversation store when the owner chose to save in the browser.
+- **Impact:** the item cannot be built as written. Not blocking the other items.
+- **Next step (owner's choice):** (a) read audio from the local store for conversations saved in this browser and add a player to the source drawer; (b) also hand the in-memory audio to the viewer for unsaved recordings, for that visit only; or (c) do YouTube sources first, where a clock already exists. Whichever is chosen, add a Follow playback toggle so scrolling back to an earlier quote is not undone, with one Back to playhead action (Astra's note).
+
+## 2026-11-27 — Feature requests captured from the owner's UX review (Neon's list, Astra's additions)
+
+- **Provider trail per conversation.** Show which provider actually handled a recording or import, in order, with what each received and whether an attempt counted ("M5 timed out → Soniox transcribed → Claude mapped"), plus health-check latency, time to first text and total time. This also covers the latency part of the `/import-audio` live-status request. Decide what, if anything, is stored for an unsaved conversation (2026-11-25 ruling: unsaved maps leave nothing on the device).
+- **Resume a partial map.** After a provider fails partway, offer "Explore what's ready" and "Finish the remaining N" instead of Regenerate map, which starts again.
+- **Pin a tangent while talking.** One tap or key bookmarks the current turn, naming optional, no model call; after the call, show which pins were returned to.
+- **Share the moment being looked at.** Copy link to this passage opens the same visit with the quote visible; for a local-only map, offer to create a shareable copy first.
+- **Save state at the point of editing.** Say "Saved on this device", "Only in this tab" or "Couldn't save · Download copy" beside a rename, split or reaction. The reaction handler currently swallows save failures.
+- **Speaker names in map text.** The generation prompt carries no speaker labels, so a typed name can label the map but cannot appear in a model-written summary. Adding speakers to the prompt changes map output and needs its own evaluation.
+- **Names in transcript copy and download.** Copy transcript and the transcript file still use speaker ids.
+
+## 2026-11-27 — M5 live session keeps the microphone open while paused (pre-existing in uncommitted work)
+
+- **What:** `lct_app/src/services/cloud/m5TailnetLiveSession.js` `pause()` stops the recorder but not the stream's tracks; the Soniox path closes the microphone and says "Paused. Microphone off." Found while wiring the level meter.
+- **Impact:** the browser's microphone indicator stays on during a pause, and the page's wording for the two providers disagrees. No audio is recorded or sent while paused.
+- **Next step:** stop the tracks on pause and reopen the microphone on resume, as the Soniox session does, with a test. Not changed here.
+
+## 2026-11-27 — Live maps start without the permission checkbox when a personal key is set (owner should confirm)
+
+- **What:** in the uncommitted Antigravity batch, `RecordingConversationMap.jsx` treats a configured personal key as consent (`consent = … || (hasPersonalRoute && status.enabled)`) and turns on "Update map while I speak" by itself. The checkbox still reads "I have permission to send these finalized words to …", and it now appears ticked without anyone ticking it. The site-key path is unchanged.
+- **Impact:** confirmed words go to the map provider every 25 s without that explicit step. The recording dialog still asks before capture starts. This was the owner's request ("why are the tangents not forming in real time"), so it is recorded for confirmation and for the next independent review, not reverted.
+- **Next step:** either keep it and reword the checkbox for personal keys, or move the permission into the recording dialog.
+
+## 2026-11-27 — Left open by the Gemini review of `eee89870..a054f2f2` (non-blocking)
+
+- **Text selection inside a draggable row.** The whole provider card is `draggable`, which in some browsers turns a mouse drag inside a text field into a drag of the card. Not checked in a browser. Options: make only the grip handle start a drag, or cancel a drag that begins on a control. `lct_app/src/components/settings/SitesProviderSettings.jsx`.
+- **No "use the next provider" during the M5 health check.** The button appears once transcription starts; the check itself can take eight seconds. `lct_app/src/services/cloud/m5TailnetFileSession.js`.
+- **Unreadable audio length keeps a three-minute M5 wait.** A long file whose length the browser cannot read would be cut off and fall back. Rare for MP3, WAV and M4A.
+- **`?edge_url=` is still honoured by the older edge speech path** (`lct_app/src/components/audio/edgeConfig.js`), which accepts any `https://*.ts.net` host and remembers it. The Sites import no longer uses it. Whether the older path should is a separate decision.
+- **The M5 live session** was in no completed review, and has changed since the packet was built.
+- **Stored costs are re-read on every confirmed word** in `SitesNewConversation.jsx` (`liveMapMetrics`). No wrong result; move it behind the map-run state.
+- **Privacy link placement.** The reviewer noted it is no longer one click from every page. The owner asked for it to live in Settings; recorded here in case that changes.
+
+## 2026-11-27 — Left open by the round-2 review of the Gemini-written parts (non-blocking unless noted)
+
+- **M5 live slices lose audio at each 6 s boundary and can split words**; slice times are wall-clock and drift slowly. The fix is overlapping slices, or one continuous recorder for the saved audio with overlapping slices only for transcription. `m5TailnetLiveSession.js`.
+- **M5 live speaker labels are only meaningful within a slice** (now shown as "part N"). Real attribution needs the whole recording diarized at Stop with the file session, replacing the live labels. Owner's call whether to build that or drop live diarization.
+- **Files & export shows one player per 6 s M5 slice.** Merge slices for display, or use the continuous recorder above.
+- **The viewer plays only single-part recordings.** Paused recordings and meetings need each part's start offset saved and a playlist. `useLocalConversationAudio.js`.
+- **Every playback tick re-renders the whole viewer**; following does not notice when the reader scrolls back. `ThreadsViewer.jsx`, `TextSourcePanel.jsx`.
+- **Settings:** an edit that makes two model rows equal silently removes one; "+ Add model" can do nothing when every combination is used; an invalid upstream slug is dropped while the field still shows it; the whole provider card is draggable; row keys include the index; an invalid custom model id is discarded on Enter; two Settings tabs overwrite each other.
+- **Map panel:** a setup check started while a request is being cancelled can read "Another cloud operation is in progress" as unavailable (`useCloudTask`); download object URLs accumulate until the panel unmounts.
+- **Status numbers:** session cost is partial when providers that report no cost are mixed in; after a Soniox pause the speaker count treats resumed labels as new speakers.
+- **Owner decision, still open:** the localStorage cost ledger records model, tokens, node count and coverage for every map request, including for recordings the user chose not to save.
+- **Another session's uncommitted prompt-cache change** (`lct_app/sites/anthropic.js`, `openRouter.js`) fails 5 tests in `sitesTieredGeneration.test.js`, which expect string message content.
+
+## 2026-11-27 — Pushed commit `79573178` (prompt and transcript caching) needs fixes (MUST-FIX, owner: the session that wrote it)
+
+Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthropic-sites-a054f2f2-gemini.md`, Round 3).
+- **Privacy:** `lct_app/src/services/cloud/audioTranscriptCache.js` keeps full transcripts in IndexedDB with no conversation id. Deleting the saved conversation does not remove them, nothing in the app clears them, and they are written even when saving the conversation failed. Write after the archive reports saved, delete with the conversation, and offer a clear control.
+- **Cost:** `lct_app/sites/anthropic.js` and `withOpenRouterPromptCache` in `lct_app/sites/openRouter.js` put a cache breakpoint on the per-request transcript, which is billed as a cache write and is not re-read; the system prompts are likely below the minimum cacheable length. Remove the user-block breakpoint and confirm `cache_read_input_tokens > 0` on two real consecutive calls before keeping any breakpoint.
+- **Reporting:** with caching, Anthropic `input_tokens` excludes cached tokens, so the cost ledger records near-zero input; the streaming parser drops the cache fields; one branch reads the same field on both sides.
+- **Tests:** 5 tests in `lct_app/src/services/serverless/sitesTieredGeneration.test.js` fail since this commit (they assume string message content; the new shape is valid). Update them without loosening what they check.
+- Also: the cache key ignores M5 endpoint or engine, model and language; the whole file is hashed before the 20 MiB check; a hung IndexedDB open blocks the import with no status; leaving during the hash step does not cancel the upload that follows.
+
+## 2026-11-27 — Left open by the round-3 review of the round-2 fixes (non-blocking)
+- M5 live slice uploads are serial; a stalled slice holds later ones for up to its 60 s deadline. Consider a short concurrency limit.
+- The source drawer does not pause its audio before unmounting (late events are now ignored).
+- With an empty full transcript, a controlled `sectionMode="gemini"` cannot be shown.
+- Settings: dragging text inside a field of a draggable row; preferences with a non-empty but invalid chain; a URL over 300 characters passes the address check but not the saved-preference check; the route-model test does not cover the status check; an empty route list while keys load.
