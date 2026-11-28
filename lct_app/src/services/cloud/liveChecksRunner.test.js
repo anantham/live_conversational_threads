@@ -297,4 +297,12 @@ describe('live checks stay bounded', () => {
     await page.settle();
     expect(runEpistemic).toHaveBeenCalledTimes(2); // once above, once by the page; never again on settle
   });
+
+  // 2026-11-29 (fifth review): the page settles a run only when this promise resolves, so it must never reject.
+  it('resolves with an error, never rejects, when a status callback throws', async () => {
+    const onStatus = () => { throw new Error('synthetic status failure'); };
+    const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: true, checkFacts: true,
+      checkedClaims: new Set(), runEpistemic: async () => ({ bundle: claimsBundle(2) }), verifyClaim: verified(), onStatus });
+    expect(res.epistemicError || res.factError).toMatch(/synthetic status failure/);
+  });
 });

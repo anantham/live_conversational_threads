@@ -90,7 +90,18 @@ export function countVerifiedClaims(bundle) {
  * Runs live epistemic (fallacies/assumptions/cruxes) and/or parallel claim-only fact-checking
  * against a live conversation map bundle. Never throws into the caller; reports errors via stats.
  */
-export async function runParallelLiveChecks({
+export async function runParallelLiveChecks(options = {}) {
+  // The page settles a run (and decides again) only when this resolves, so it never rejects: a throwing callback
+  // becomes the run's error. Results already delivered through onBundle stay delivered.
+  try {
+    return await runLiveChecks(options);
+  } catch (error) {
+    if (options.signal?.aborted) return { bundle: options.bundle, epistemicError: '', factError: '' };
+    return { bundle: options.bundle, epistemicError: error?.message || 'Live checks did not finish.', factError: '' };
+  }
+}
+
+async function runLiveChecks({
   source,
   bundle,
   routes,
