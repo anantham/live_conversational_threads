@@ -44,7 +44,7 @@ async function upstream(url, init, parent, ms, stage, consume) {
   const timer = setTimeout(abort, ms);
   try {
     const response = await fetch(url, { ...init, signal: controller.signal, redirect: 'manual' });
-    if (response.status >= 300 && response.status < 400) throw new YouTubeImportError('upstream_failed', 'YouTube redirected the request. Nothing was imported.');
+    if (response.status >= 300 && response.status < 400) { void response.body?.cancel().catch(() => {}); throw new YouTubeImportError('upstream_failed', 'YouTube redirected the request. Nothing was imported.'); }
     return consume ? await consume(response) : response;
   } catch (error) {
     if (error instanceof YouTubeImportError) throw error;

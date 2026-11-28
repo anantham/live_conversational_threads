@@ -17,25 +17,35 @@ const lockup = (id, title, badge) => ({ lockupViewModel: { contentId: id, conten
   contentImage: { thumbnailViewModel: { overlays: [{ thumbnailBottomOverlayViewModel: { badges: [{ thumbnailBadgeViewModel: { text: badge } }] } }] } } } });
 const page = (items, token) => ({ metadata: { playlistMetadataRenderer: { title: 'Podcast' } },
   contents: { items, ...(token ? { more: { continuationCommand: { token } } } : {}) } });
-let env, calls, routes;
+let env, calls, routes, unguarded;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 
 beforeEach(() => {
-  env = { LCT_OPENROUTER_AUDIENCE: 'public' }; calls = [];
+  env = { LCT_OPENROUTER_AUDIENCE: 'public' }; calls = []; unguarded = [];
   routes = {
     player: () => json(player()), timedtext: () => new Response(CAPTIONS, { status: 200 }),
     oembed: () => json({ title: 'A synthetic podcast' }),
     browse: body => body.continuation ? json(page([lockup(THIRD, 'Third', '5:00')])) : json(page([lockup(VIDEO, 'First', '1:47:28'), lockup(OTHER, 'Second', '20:01')], 'next-page')),
   };
-  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+  // Like the real fetch, this follows a 3xx unless the call says redirect: 'manual', so dropping that option changes what the Worker sees.
+  const upstreamFetch = vi.fn(async (url, init = {}) => {
     const target = new URL(url);
-    calls.push({ url: target.href, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+    calls.push({ url: target.href, method: init.method || 'GET', redirect: init.redirect, body: init.body ? JSON.parse(init.body) : null });
+    if (init.redirect !== 'manual') unguarded.push(target.href);
     const key = target.pathname.includes('/player') ? 'player' : target.pathname.includes('/browse') ? 'browse'
       : target.pathname.includes('timedtext') ? 'timedtext' : target.pathname.includes('oembed') ? 'oembed' : 'unknown';
-    return routes[key](init.body ? JSON.parse(init.body) : null, target, init);
-  }));
+    const response = await routes[key](init.body ? JSON.parse(init.body) : null, target, init);
+    const location = response.headers.get('location');
+    if (init.redirect !== 'manual' && response.status >= 300 && response.status < 400 && location) return upstreamFetch(location, init);
+    return response;
+  });
+  vi.stubGlobal('fetch', upstreamFetch);
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => {
+  // Every upstream call refuses redirects itself; a test that checks only the final status would miss a followed one.
+  try { expect(unguarded, 'upstream calls made without redirect: manual').toEqual([]); }
+  finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); }
+});
 const body = async response => response.json();
 
 describe('access', () => {
@@ -131,10 +141,20 @@ describe('transcript', () => {
     expect(response.status).toBe(502);
     expect((await body(response)).error).toBe('captions_empty');
   });
-  it('does not follow a redirect from YouTube', async () => {
-    routes.timedtext = () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } });
-    expect((await worker.fetch(get(transcriptUrl(VIDEO)), env)).status).toBe(502);
+  it.each([
+    ['captions', 'timedtext', transcriptUrl(VIDEO), 502],
+    ['the player', 'player', transcriptUrl(VIDEO), 502],
+    ['a playlist page', 'browse', resolveUrl(`https://www.youtube.com/playlist?list=${LIST}`), 502],
+    ['oEmbed (the title is only a courtesy)', 'oembed', resolveUrl(`https://youtu.be/${VIDEO}`), 200],
+  ])('does not follow a redirect from %s, and releases the redirect\'s body', async (_label, stage, path, status) => {
+    let released = false;
+    // The other host would answer plausibly, so only refusing the redirect keeps its answer out.
+    routes.unknown = routes[stage];
+    routes[stage] = () => new Response(new ReadableStream({ cancel() { released = true; } }), { status: 302, headers: { location: 'https://evil.example/' } });
+    const response = await worker.fetch(get(path), env);
+    expect(response.status).toBe(status);
     expect(calls.some(call => call.url.includes('evil.example'))).toBe(false);
+    expect(released).toBe(true);
   });
 });
 
@@ -209,6 +229,52 @@ describe('time and size limits', () => {
   it('refuses a JSON page larger than the cap', async () => {
     routes.browse = () => new Response('x', { status: 200, headers: { 'content-length': String(7 * 1024 * 1024) } });
     expect((await worker.fetch(get(resolveUrl(`https://www.youtube.com/playlist?list=${LIST}`)), env)).status).toBe(413);
+  });
+  it('refuses a playlist page that passes the 6 MiB cap without declaring its length, and stops reading it', async () => {
+    let cancelled = false, sent = 0;
+    const megabyte = new Uint8Array(1024 * 1024).fill(120);
+    routes.browse = () => new Response(new ReadableStream({
+      pull(controller) { if (sent === 12) controller.close(); else { sent += 1; controller.enqueue(megabyte); } },
+      cancel() { cancelled = true; } }), { status: 200 });
+    const response = await worker.fetch(get(resolveUrl(`https://www.youtube.com/playlist?list=${LIST}`)), env);
+    expect(response.status).toBe(413);
+    expect((await body(response)).error).toBe('captions_too_large');
+    expect(cancelled).toBe(true);
+  });
+  it('answers 504 when the player sends headers and then stalls, and asks for no captions', async () => {
+    vi.useFakeTimers();
+    routes.player = (_body, _target, init) => stalled(init, '{"playabilityStatus":');
+    const pending = worker.fetch(get(transcriptUrl(VIDEO)), env);
+    await vi.advanceTimersByTimeAsync(12_001);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect((await body(response)).error).toBe('timeout');
+    expect(calls.some(call => call.url.includes('timedtext'))).toBe(false);
+  });
+  it('refuses a player answer larger than the 6 MiB cap', async () => {
+    routes.player = () => new Response('x', { status: 200, headers: { 'content-length': String(6 * 1024 * 1024 + 1) } });
+    const response = await worker.fetch(get(transcriptUrl(VIDEO)), env);
+    expect(response.status).toBe(413);
+    expect(calls.some(call => call.url.includes('timedtext'))).toBe(false);
+  });
+  it('still names the video, without a title, when oEmbed stalls past its 8-second limit', async () => {
+    vi.useFakeTimers();
+    routes.oembed = (_body, _target, init) => stalled(init, '{"title":');
+    const pending = worker.fetch(get(resolveUrl(`https://youtu.be/${VIDEO}`)), env);
+    await vi.advanceTimersByTimeAsync(8001);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await body(response)).toEqual({ kind: 'video', playlist_id: null, title: null,
+      videos: [{ id: VIDEO, title: null, duration_seconds: null }], truncated: false, selected_video_id: VIDEO });
+  });
+  it.each([
+    ['declares', () => new Response(JSON.stringify({ title: 'Oversized title' }), { status: 200, headers: { 'content-length': String(64 * 1024 + 1) } })],
+    ['streams', () => new Response(JSON.stringify({ title: 'Oversized title', padding: 'x'.repeat(64 * 1024) }), { status: 200 })],
+  ])('drops the title, and still names the video, when oEmbed %s more than its 64 KiB cap', async (_label, reply) => {
+    routes.oembed = reply;
+    const response = await worker.fetch(get(resolveUrl(`https://youtu.be/${VIDEO}`)), env);
+    expect(response.status).toBe(200);
+    expect((await body(response)).title).toBeNull();
   });
 });
 

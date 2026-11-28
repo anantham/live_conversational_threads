@@ -14,3 +14,5 @@ Covers `lct_app/src/services/youtubeImport.js`, `lct_app/sites/youtubeImport.js`
   an AI provider until the user opens AI map and consents.
 - Stubbed YouTube only in automated tests. One live run against the owner's playlist is recorded in
   docs/WORKLOG.md; it cannot be automated because it depends on YouTube's current behaviour.
+- Every upstream call (captions, player, playlist page, oEmbed) is made with redirect: 'manual'; the test stub follows redirects like real fetch and fails any call without it, and a 3xx answer is refused with its body cancelled. (2026-11-29 review)
+- Limits are enforced on the stream as well as the declared length: a streamed browse page over 6 MiB (413), a player answer over 6 MiB (413), a player stall (504 after 12 s), and an oEmbed stall or oversize answer (import continues, title null).
