@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildSpeakingDynamics } from "./speakingDynamicsModel";
+import { parseM5Segments } from "../../services/cloud/m5TailnetFileSession.js";
+import { createRecordingTranscript } from "../../services/cloud/recordingTranscript.js";
+import { UNATTRIBUTED_SPEAKER } from "../../services/speakerDisplay.js";
 
 const timedUtterances = [
   { id: "u1", speaker_id: "s1", speaker_name: "Andre", timestamp_start: 0, timestamp_end: 6, text: "One two three four five six seven eight nine ten." }, // 100 wpm
@@ -326,6 +329,103 @@ describe("speakingDynamicsModel", () => {
         { speakerDisplayNames: names },
       );
       expect(res.overlaps.find((o) => o.seconds === 5)).toMatchObject({ utteranceId: "x2", excerpt: "Longer words that fill the interval." });
+    });
+  });
+
+  // 2026-11-29 review: a passage the diarizer did not attribute is an unknown speaker, never a person.
+  describe("passages with no identified speaker", () => {
+    const utt = (id, speaker, start, end, text = "Synthetic words for this turn.") => ({
+      id, speaker_id: speaker, timestamp_start: start, timestamp_end: end, text,
+    });
+    const fromM5 = (payload) => ({
+      utterances: createRecordingTranscript({ recordingId: "t1", startedAt: 0, complete: true, finalTokens: parseM5Segments(payload) }).document.utterances,
+      diarization: payload.diarization,
+    });
+
+    it("matches M5 transcript speakers with M5 diarization speakers, so the overlap quotes the incoming speaker", () => {
+      const res = buildSpeakingDynamics(fromM5({
+        segments: [
+          { start: 0, end: 8, speaker: "1", text: "Walking through the synthetic lease terms." },
+          { start: 8.2, end: 12, speaker: "2", text: "Hold on, let me add one synthetic point here." },
+          { start: 12.5, end: 18, speaker: "1", text: "Sure, go ahead with that point." },
+        ],
+        diarization: [{ speaker: "1", start: 0, end: 8.6 }, { speaker: "2", start: 8, end: 12.2 }, { speaker: "1", start: 12.4, end: 18 }],
+      }));
+      expect(res.overlaps[0]).toMatchObject({ incomingSpeaker: "2", priorSpeaker: "1", excerpt: "Hold on, let me add one synthetic point here." });
+    });
+
+    it("reports a pause before or after an unattributed reply as an unknown speaker, not as an answer", () => {
+      const res = buildSpeakingDynamics(fromM5({
+        segments: [
+          { start: 0, end: 8, speaker: "1", text: "Did the synthetic budget pass the review?" },
+          { start: 11, end: 11.6, text: "Yes." },
+          { start: 14.5, end: 20, speaker: "1", text: "Good, then on to the next synthetic item." },
+        ],
+        diarization: [{ speaker: "1", start: 0, end: 8.2 }, { speaker: "1", start: 14.4, end: 20 }],
+      }));
+      expect(res.silences.map((s) => [s.seconds, s.outcome])).toEqual([[11, "unknown_speaker"], [14.5, "unknown_speaker"]]);
+    });
+
+    it("keeps the unknown outcome when the unattributed speaker has been given a name", () => {
+      const res = buildSpeakingDynamics(
+        { utterances: [utt("a", "1", 0, 8), utt("b", UNATTRIBUTED_SPEAKER, 11, 11.6, "Yes.")] },
+        { speakerDisplayNames: { "1": "Maya", [UNATTRIBUTED_SPEAKER]: "Ravi" } },
+      );
+      expect(res.silences.map((s) => [s.nextSpeaker, s.outcome])).toEqual([["Ravi", "unknown_speaker"]]);
+    });
+
+    it("leaves an unattributed passage out of pace baselines and pace shifts", () => {
+      const res = buildSpeakingDynamics({
+        utterances: [
+          utt("a1", "1", 0, 6, "One two three four five six seven eight nine ten."),
+          utt("a2", "1", 6.5, 12.5, "One two three four five six seven eight nine ten."),
+          utt("x1", UNATTRIBUTED_SPEAKER, 13, 16, "One two three four five six seven eight nine ten."),
+        ],
+      });
+      expect(res.baselines.map((b) => b.speaker)).toEqual(["1"]);
+      expect(res.pacePeaks).toEqual([]);
+    });
+
+    it("never pairs an overlap with an unattributed passage", () => {
+      const res = buildSpeakingDynamics({
+        utterances: [utt("a1", "1", 0, 10), utt("x1", UNATTRIBUTED_SPEAKER, 4, 4.6, "Yes."), utt("b1", "2", 12, 15)],
+      });
+      expect(res.totalOverlaps).toBe(0);
+      expect(res.directionalEntries).toEqual([]);
+    });
+
+    it("does not let an unattributed passage decide who took the floor", () => {
+      // Devon comes in at 5 and talks until 9; Maya stopped at 6. An unattributed "Okay." follows, then Devon again.
+      const res = buildSpeakingDynamics(
+        { utterances: [utt("a1", "1", 0, 6), utt("b1", "2", 5, 9), utt("x1", UNATTRIBUTED_SPEAKER, 9.6, 10, "Okay."), utt("b2", "2", 10.6, 14)] },
+        { speakerDisplayNames: { "1": "Maya", "2": "Devon" } },
+      );
+      expect(res.overlaps).toHaveLength(1);
+      expect(res.overlaps[0]).toMatchObject({ incomingSpeaker: "Devon", priorSpeaker: "Maya", continuedBy: "Devon" });
+    });
+
+    it.each([
+      ["without display names", {}, ["0", "1"]],
+      ["with display names", { "0": "Ana", "1": "Ben" }, ["Ana", "Ben"]],
+    ])("keeps diarization speaker 0 apart from speaker 1 (%s)", (_label, speakerDisplayNames, expected) => {
+      const res = buildSpeakingDynamics({
+        utterances: [utt("u1", "A", 0, 6, "one two three four five"), utt("u2", "B", 5, 10, "one two three four five")],
+        diarization: [{ speaker: 0, start: 0, end: 6 }, { speaker: 1, start: 5, end: 10 }],
+      }, { speakerDisplayNames });
+      expect(res.floorPartition.soloBySpeaker.map((s) => s.speaker).sort()).toEqual(expected);
+      expect(res.floorPartition.simultaneousSeconds).toBe(1);
+      expect(res.totalOverlaps).toBe(1);
+    });
+
+    it("does not credit a diarization interval with no speaker to speaker 1", () => {
+      const res = buildSpeakingDynamics({
+        utterances: [utt("u1", "A", 0, 6, "one two three four five"), utt("u2", "B", 5, 10, "one two three four five")],
+        diarization: [{ start: 0, end: 6 }, { speaker: "1", start: 5, end: 10 }, { speaker: "2", start: 9, end: 12 }, { speaker: " ", start: 12, end: 13 }],
+      });
+      expect(res.floorPartition.soloBySpeaker).toEqual([
+        { speaker: "1", seconds: 4, pct: 57 },
+        { speaker: "2", seconds: 2, pct: 29 },
+      ]);
     });
   });
 });

@@ -10,9 +10,13 @@
 //   names the reason it stopped: health check, timeout, dropped connection, bad reply, skipped.
 // - Fails closed for an address outside the configured tailnet;
 //   a health reply that is not JSON does not count as the speech server; redirects are refused.
+// - A passage a diarized reply leaves without a speaker is marked as not identified, never 'Speaker 1'
+//   (FluidAudio's own first speaker is "1"). Diarization intervals keep speaker 0 as "0" and drop any
+//   interval with no speaker instead of crediting it to "1".
 
 import { importAudioSeconds, importFileType } from './audioImportFile.js';
 import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 export { isAllowedTailnetUrl };
 export const DEFAULT_M5_TAILNET_URL = DEFAULT_TAILNET_STT_URL;
@@ -136,14 +140,22 @@ export async function probeM5TailnetEndpoint(url = DEFAULT_M5_TAILNET_URL, { tok
   }
 }
 
+const segmentSpeaker = row => [row?.speaker, row?.speaker_id, row?.speaker_label].map(normalizeSpeakerId).find(Boolean) || '';
+
 export function parseM5Segments(payload) {
   const rawSegments = Array.isArray(payload?.segments) ? payload.segments : [];
+  // A diarized reply that leaves a passage without a speaker has not identified who said it. 'Speaker 1'
+  // would credit FluidAudio's real speaker "1", or add a third speaker beside "1" and "2". Only a reply
+  // with no speaker labels at all is one speaker throughout.
+  const diarized = rawSegments.some(row => segmentSpeaker(row))
+    || (Array.isArray(payload?.diarization) && payload.diarization.length > 0);
+  const unlabelled = diarized ? UNATTRIBUTED_SPEAKER : 'Speaker 1';
   const timed = rawSegments
     .filter(row => row && typeof row.text === 'string' && row.text.trim())
     .map((row, index) => {
       const start = Number.isFinite(Number(row.start)) && Number(row.start) >= 0 ? Number(row.start) : 0;
       const end = Number.isFinite(Number(row.end)) && Number(row.end) >= start ? Number(row.end) : start;
-      const speaker = String(row.speaker || row.speaker_id || row.speaker_label || 'Speaker 1').trim() || 'Speaker 1';
+      const speaker = segmentSpeaker(row) || unlabelled;
       return {
         text: (index ? '\n' : '') + row.text.trim(),
         speaker,
@@ -244,11 +256,13 @@ export class M5TailnetFileSession {
       }
       const finalTokens = parseM5Segments(payload);
       if (!finalTokens.length) throw new Error('M5 Tailnet STT returned no usable speech passages. Your original audio is preserved.');
+      // An interval with no speaker cannot say who held the floor; calling it "1" credits a real speaker.
       const diarization = Array.isArray(payload?.diarization)
         ? payload.diarization
-            .filter(d => d && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
+            .filter(d => d && normalizeSpeakerId(d.speaker)
+              && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
             .map(d => ({
-              speaker: String(d.speaker || '1'),
+              speaker: normalizeSpeakerId(d.speaker),
               start: Number(d.start),
               end: Number(d.end),
             }))

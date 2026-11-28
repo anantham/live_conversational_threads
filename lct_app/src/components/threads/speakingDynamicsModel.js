@@ -3,8 +3,12 @@
 //   PDF transcripts (never fakes WPM, silences, or overlaps from PDF estimates).
 // - Computes per-speaker baseline WPM and relative pace peaks/slowdowns, overlap/floor-yielding
 //   events, and post-silence transitions (same speaker continued vs other answered vs new thread).
+// - A passage with no identified speaker (UNATTRIBUTED_SPEAKER, matched on the raw id so a rename cannot
+//   hide it) is unknown: left out of pace baselines and overlap pairs, and a pause next to it is
+//   "unknown_speaker". Diarization intervals with no speaker are dropped; speaker 0 stays "0".
 
 import { formatVisitClock } from "./spatialLandscapeModel.js";
+import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from "../../services/speakerDisplay.js";
 
 const countWords = (text) => String(text || "").match(/\S+/g)?.length || 0;
 const MIN_PACE_SECONDS = 1.5;
@@ -23,6 +27,9 @@ function speakerNameOf(u, speakerDisplayNames) {
   const id = u?.speaker_id ? String(u.speaker_id) : "";
   return (id && speakerDisplayNames?.[id]) || u?.speaker_name || u?.speaker_display || id || "Speaker";
 }
+
+// Compared on the raw id, not the display name, so naming this speaker cannot make it count as a person.
+const isUnattributed = (u) => normalizeSpeakerId(u?.speaker_id) === UNATTRIBUTED_SPEAKER;
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -152,11 +159,13 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
 
   const rawDiar = Array.isArray(bundle?.diarization)
     ? bundle.diarization
-        .filter((d) => Number.isFinite(Number(d?.start)) && Number.isFinite(Number(d?.end)) && Number(d.end) > Number(d.start))
+        // An interval with no speaker cannot say who held the floor; calling it "1" credits a real speaker.
+        .filter((d) => normalizeSpeakerId(d?.speaker)
+          && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
         .map((d, idx) => ({
           id: `diar-${idx + 1}`,
-          speaker_id: String(d.speaker || "1"),
-          speaker_name: String(d.speaker || "1"),
+          speaker_id: normalizeSpeakerId(d.speaker),
+          speaker_name: normalizeSpeakerId(d.speaker),
           timestamp_start: Number(d.start),
           timestamp_end: Number(d.end),
           text: "",
@@ -171,6 +180,7 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
   const samplesBySpeaker = new Map();
   const turnRates = [];
   for (const u of timed) {
+    if (isUnattributed(u)) continue;
     const dur = u.timestamp_end - u.timestamp_start;
     const words = countWords(u.text);
     if (dur < MIN_PACE_SECONDS || words < MIN_PACE_WORDS) continue;
@@ -249,8 +259,9 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
   // Measure overlaps (here) and gaps (below) against the latest-ending turn so far, not the previous
   // one: a short backchannel inside a long turn must not hide that the long turn still holds the floor.
   // Each speaker's fragments are joined into turns first, so one interruption split by the diarizer or
-  // the ASR is counted once.
-  const turns = mergeSpeakerTurns(floorSource, speakerDisplayNames);
+  // the ASR is counted once. A passage nobody was identified for takes no part: it can neither hold the
+  // floor nor be the speaker who came next.
+  const turns = mergeSpeakerTurns(floorSource.filter((u) => !isUnattributed(u)), speakerDisplayNames);
   let latestFloor = turns[0];
   for (let i = 1; i < turns.length; i++) {
     if (turns[i - 1].timestamp_end >= latestFloor.timestamp_end) latestFloor = turns[i - 1];
@@ -315,9 +326,11 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
       const startedNewThread = visitStarts.has(String(curr.id));
       const outcome = startedNewThread
         ? "new_thread"
-        : prevSpeaker === currSpeaker
-          ? "same_continued"
-          : "other_answered";
+        : isUnattributed(prev) || isUnattributed(curr)
+          ? "unknown_speaker"
+          : prevSpeaker === currSpeaker
+            ? "same_continued"
+            : "other_answered";
       silences.push({
         id: `sil-${curr.id}`,
         utteranceId: String(curr.id),

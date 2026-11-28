@@ -11,6 +11,7 @@ import {
   parseM5Segments,
   probeM5TailnetEndpoint,
 } from './m5TailnetFileSession.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 describe('m5TailnetFileSession', () => {
   afterEach(() => {
@@ -36,6 +37,77 @@ describe('m5TailnetFileSession', () => {
       { text: 'First turn.', speaker: 'SPEAKER_00', startMs: 500, endMs: 3200 },
       { text: '\nSecond turn.', speaker: 'SPEAKER_01', startMs: 3500, endMs: 6000 },
     ]);
+  });
+
+  // 2026-11-29 review: FluidAudio's own speaker ids are "1", "2", ..., and it leaves out `speaker` on a
+  // passage no diarization interval covers. Such a passage was labelled 'Speaker 1', a third speaker
+  // beside "1" and "2" that the transcript panel shows as speaker 1.
+  describe('passages a diarized reply leaves without a speaker', () => {
+    const speakers = tokens => tokens.map(token => token.speaker);
+
+    it('marks them as not identified instead of inventing Speaker 1', () => {
+      const tokens = parseM5Segments({
+        segments: [
+          { start: 0, end: 8, speaker: '1', text: 'Did the synthetic budget pass?' },
+          { start: 11, end: 11.6, text: 'Yes.' },
+          { start: 12, end: 18, speaker: '2', text: 'Good, then the next item.' },
+        ],
+        diarization: [{ speaker: '1', start: 0, end: 8 }, { speaker: '2', start: 11.9, end: 18 }],
+      });
+      expect(speakers(tokens)).toEqual(['1', UNATTRIBUTED_SPEAKER, '2']);
+    });
+
+    it('marks every passage when only the diarization carries speakers', () => {
+      const tokens = parseM5Segments({
+        segments: [{ start: 0, end: 2, text: 'First.' }, { start: 3, end: 5, text: 'Second.' }],
+        diarization: [{ speaker: '1', start: 0, end: 2 }],
+      });
+      expect(speakers(tokens)).toEqual([UNATTRIBUTED_SPEAKER, UNATTRIBUTED_SPEAKER]);
+    });
+
+    it('marks a null speaker when other passages are labelled, even with no diarization list', () => {
+      const tokens = parseM5Segments({
+        segments: [
+          { start: 0, end: 2, speaker: 'SPEAKER_00', text: 'First.' },
+          { start: 3, end: 5, speaker: null, text: 'Second.' },
+        ],
+        diarization: { num_speakers: 2 },
+      });
+      expect(speakers(tokens)).toEqual(['SPEAKER_00', UNATTRIBUTED_SPEAKER]);
+    });
+
+    it('keeps Speaker 1 for a reply with no speaker labels at all', () => {
+      const tokens = parseM5Segments({ segments: [{ start: 0, end: 2, text: 'Alone.' }, { start: 3, end: 5, text: 'Still alone.' }] });
+      expect(speakers(tokens)).toEqual(['Speaker 1', 'Speaker 1']);
+      expect(speakers(parseM5Segments({ text: 'Plain text only.' }))).toEqual(['Speaker 1']);
+    });
+
+    it('keeps a numeric speaker 0 as "0"', () => {
+      const tokens = parseM5Segments({
+        segments: [{ start: 0, end: 2, speaker: 0, text: 'Zero.' }, { start: 3, end: 5, speaker: 1, text: 'One.' }],
+      });
+      expect(speakers(tokens)).toEqual(['0', '1']);
+    });
+
+    it('keeps diarization speaker 0 apart from 1 and drops intervals with no speaker', async () => {
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(Response.json({ status: 'healthy' }))
+        .mockResolvedValueOnce(Response.json({
+          segments: [{ start: 0, end: 6, speaker: 0, text: 'Zero speaks.' }, { start: 5, end: 10, speaker: 1, text: 'One speaks.' }],
+          diarization: [
+            { speaker: 0, start: 0, end: 6 },
+            { speaker: 1, start: 5, end: 10 },
+            { speaker: '', start: 10, end: 11 },
+            { start: 11, end: 12 },
+            { speaker: null, start: 12, end: 13 },
+            { speaker: '   ', start: 13, end: 14 },
+          ],
+        })));
+      const transcript = await new M5TailnetFileSession({ readSeconds: async () => 14 })
+        .start({ file: new File([new Uint8Array([1])], 'a.wav', { type: 'audio/wav' }) });
+      expect(transcript.diarization).toEqual([{ speaker: '0', start: 0, end: 6 }, { speaker: '1', start: 5, end: 10 }]);
+      expect(speakers(transcript.finalTokens)).toEqual(['0', '1']);
+    });
   });
 
   it('marks unreachable M5 tailnet errors with canTryNext=true so Sites falls back to Soniox', async () => {
