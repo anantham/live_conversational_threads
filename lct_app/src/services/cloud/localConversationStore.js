@@ -112,13 +112,18 @@ export async function readCachedAudioTranscript(key) {
   } catch { return null; }
 }
 
-// Pre-release builds stored extra transcript copies without a conversation ID.
+// Keep an empty v2 database so late writes from a v1 tab fail with VersionError.
 function removeLegacyTranscriptCache() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.deleteDatabase('lct_audio_transcript_cache_v1');
-    request.onsuccess = () => resolve();
-    request.onerror = request.onblocked = () => reject(Object.assign(
-      new Error('Close other LCT tabs and retry removal to clear the old transcript cache.'), { code: 'legacy_cache_busy' }));
+    const busy = () => reject(Object.assign(new Error('Close other LCT tabs and retry removal to clear the old transcript cache.'), { code: 'legacy_cache_busy' }));
+    const request = indexedDB.open('lct_audio_transcript_cache_v1', 2);
+    const timer = setTimeout(busy, 3000);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (db.objectStoreNames.contains('transcripts')) db.deleteObjectStore('transcripts');
+    };
+    request.onsuccess = () => { clearTimeout(timer); request.result.close(); resolve(); };
+    request.onerror = request.onblocked = () => { clearTimeout(timer); busy(); };
   });
 }
 export async function deleteLocalConversation(id) {

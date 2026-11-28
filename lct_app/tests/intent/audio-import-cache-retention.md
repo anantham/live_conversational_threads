@@ -2,3 +2,4 @@
 - Removing the conversation also removes its cached words. Concurrent stale archive saves cannot restore them.
 - Clean up the older standalone transcript cache before acknowledging deletion. If another tab blocks cleanup, deletion can be retried.
 - Cache lookups inspect at most 24 recent eligible recordings and skip ephemeral imports.
+- A delayed pre-upgrade writer cannot recreate transcript copies after a successful removal.
