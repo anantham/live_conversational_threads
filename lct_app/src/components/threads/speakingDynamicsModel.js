@@ -162,8 +162,11 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
   const overlaps = [];
   const directionalMap = new Map();
   const silences = [];
+  // Measure gaps and overlaps against the latest-ending turn so far, not timed[i - 1]: a short
+  // backchannel inside a long turn must not hide that the long turn still holds the floor.
+  let prev = timed[0];
   for (let i = 1; i < timed.length; i++) {
-    const prev = timed[i - 1];
+    if (timed[i - 1].timestamp_end >= prev.timestamp_end) prev = timed[i - 1];
     const curr = timed[i];
     const next = timed[i + 1] || null;
     const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);

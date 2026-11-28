@@ -65,6 +65,40 @@ describe("speakingDynamicsModel", () => {
       + res.floorPartition.simultaneousSeconds
       + res.floorPartition.silenceSeconds;
     expect(summed).toBeCloseTo(res.floorPartition.totalSeconds, 1);
+    // b2 starts 2.0s after Aditya's turn ends (not 9.6s after the backchannel), below the 2.5s threshold.
+    expect(res.silences).toEqual([]);
+  });
+
+  it("measures a silence after an overlapping turn from the latest-ending turn, not the preceding utterance", () => {
+    const res = buildSpeakingDynamics({
+      utterances: [
+        { id: "a1", speaker_id: "s1", speaker_name: "Aditya", timestamp_start: 10, timestamp_end: 20, text: "Explaining the whole architecture in detail here." },
+        { id: "b1", speaker_id: "s2", speaker_name: "Andre", timestamp_start: 12, timestamp_end: 12.4, text: "Yeah." },
+        { id: "b2", speaker_id: "s2", speaker_name: "Andre", timestamp_start: 24, timestamp_end: 26, text: "That makes sense." },
+      ],
+    });
+    expect(res.silences).toHaveLength(1);
+    expect(res.silences[0]).toMatchObject({ utteranceId: "b2", gapSeconds: 4, nextSpeaker: "Andre", outcome: "other_answered" });
+    expect(res.floorPartition.silenceSeconds).toBe(4);
+  });
+
+  it("measures an overlap against the speaker still holding the floor, not an earlier backchannel", () => {
+    const res = buildSpeakingDynamics({
+      utterances: [
+        { id: "a1", speaker_id: "s1", speaker_name: "Aditya", timestamp_start: 10, timestamp_end: 20, text: "Explaining the whole architecture in detail here." },
+        { id: "b1", speaker_id: "s2", speaker_name: "Andre", timestamp_start: 12, timestamp_end: 12.4, text: "Yeah." },
+        { id: "c1", speaker_id: "s3", speaker_name: "Mira", timestamp_start: 15, timestamp_end: 16, text: "Quick question there." },
+      ],
+    });
+    expect(res.silences).toEqual([]);
+    expect(res.totalOverlaps).toBe(2);
+    expect(res.overlaps[1]).toMatchObject({
+      utteranceId: "c1",
+      incomingSpeaker: "Mira",
+      priorSpeaker: "Aditya",
+      overlapSeconds: 1,
+      continuedBy: "Aditya",
+    });
   });
 
   it("reports full totalOverlaps and directional denominators even when more than 15 overlaps occur", () => {
