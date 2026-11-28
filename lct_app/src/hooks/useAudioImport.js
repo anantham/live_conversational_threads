@@ -2,8 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AudioImportSession } from '../services/cloud/AudioImportSession.js';
 import { importFileType, importWait } from '../services/cloud/audioImportFile.js';
+import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
+
+function transcriptAudioSeconds(transcript) {
+  const last = transcript?.finalTokens?.at(-1);
+  const ms = last?.endMs ?? last?.startMs;
+  return Number.isFinite(ms) && ms > 0 ? Math.round((ms / 1000) * 10) / 10 : null;
+}
 import { audioCacheKey, hashAudioFile, isAudioCacheAvailable, readCachedAudioTranscript, writeCachedAudioTranscript } from '../services/cloud/audioTranscriptCache.js';
 import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
+import { GeminiFileSession } from '../services/cloud/geminiFileSession.js';
 import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
 import { readEdgeConfig } from '../components/audio/edgeConfig.js';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient.js';
@@ -37,7 +45,7 @@ export function useAudioImport() {
   const edgeConfig = readEdgeConfig(location.search);
   const configuredSpeech = runtime ? runtime.preferences.speech.filter(id => id === 'soniox'
     ? runtime.keys.soniox ? capability?.personal_enabled : capability?.enabled
-    : id === 'm5_tailnet' ? true : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
+    : id === 'm5_tailnet' ? true : id === 'gemini' ? runtime.keys.gemini : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
   const speechProviders = runtime?.credentialsReady === false
     ? []
     : edgeConfig.enabled && !configuredSpeech.includes('m5_tailnet')
@@ -130,6 +138,7 @@ export function useAudioImport() {
     try {
       let words;
       const allowLocalCache = next.retention === 'local' && isAudioCacheAvailable();
+      const cacheStart = Date.now();
       const audioSha = allowLocalCache ? await hashAudioFile(file) : null;
       if (audioSha && !bypassCache) {
         for (const provider of speechProviders) {
@@ -140,6 +149,11 @@ export function useAudioImport() {
             callbacks.onAudio({ blob: upload, mimeType, complete: true, segments: [{ number: 1, blob: upload, mimeType, complete: true }] });
             callbacks.onTranscript(cached.transcript);
             setNotice(`Loaded cached ${SPEECH_PROVIDERS[provider]?.name || provider} transcript (skipped re-transcription).`);
+            recordSitesCostEntry({
+              provider, model: 'audio-cache', kind: 'stt', conversationId: id,
+              durationMs: Date.now() - cacheStart, outcome: 'ok',
+              audioSeconds: transcriptAudioSeconds(cached.transcript), cacheHit: true,
+            });
             words = cached.transcript;
             break;
           }
@@ -159,18 +173,32 @@ export function useAudioImport() {
             })
           : provider === 'openai'
             ? new OpenAIFileSession({ ...callbacks, key })
-            : new AudioImportSession({ ...callbacks,
+            : provider === 'gemini'
+              ? new GeminiFileSession({ ...callbacks, key })
+              : new AudioImportSession({ ...callbacks,
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
         const following = speechProviders[index + 1] || null;
         setNextSpeech(following);
+        const sttStart = Date.now();
         try {
           words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
+          recordSitesCostEntry({
+            provider, model: provider, kind: 'stt', conversationId: id,
+            durationMs: Date.now() - sttStart, outcome: 'ok',
+            audioSeconds: transcriptAudioSeconds(words),
+          });
           if (audioSha && allowLocalCache && words?.finalTokens?.length) {
             void writeCachedAudioTranscript(audioCacheKey({ sha256: audioSha, provider, diarize: true }), { transcript: words, provider });
           }
           break;
         } catch (error) {
+          if (error?.name !== 'AbortError') {
+            recordSitesCostEntry({
+              provider, model: provider, kind: 'stt', conversationId: id,
+              durationMs: Date.now() - sttStart, outcome: 'error', errorCode: error?.reason || 'stt_failed',
+            });
+          }
           if (!valid() || mapStop.current?.signal.aborted || !error.canTryNext || index === speechProviders.length - 1) throw error;
           setNotice(`${error.message} Trying ${SPEECH_PROVIDERS[following].name} instead.`);
         }
@@ -191,7 +219,12 @@ export function useAudioImport() {
           : generateRecordingMap(source, signal, backend);
       });
       if (!valid()) return;
-      if (response.data) mapReady(response.data.bundle);
+      if (response.data) {
+        const enrichedBundle = words?.diarization?.length
+          ? { ...response.data.bundle, diarization: words.diarization }
+          : response.data.bundle;
+        mapReady(enrichedBundle);
+      }
       else setError(['cancelled', 'timeout'].includes(response.outcome)
         ? 'Stopped waiting for threads. The request may still be running or counted. Your audio and transcript are preserved.'
         : response.error.message);

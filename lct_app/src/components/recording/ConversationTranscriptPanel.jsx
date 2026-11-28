@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { ChevronDown, ChevronUp, Copy, Maximize2, Minimize2 } from 'lucide-react';
+import { buildTranscriptAnnotations } from './transcriptAnnotations.js';
 
 function transcriptLines(tokens) {
   const lines = [];
@@ -16,7 +17,9 @@ function transcriptLines(tokens) {
 }
 
 const defaultSpeakerLabel = line => line.displaySpeaker
-  || (line.speaker.startsWith('segment-') ? line.speaker.replace(/^segment-(\d+):(.+)$/, 'Speaker $2 · part $1') : `Speaker ${line.speaker}`);
+  || (line.speaker.startsWith('segment-')
+    ? line.speaker.replace(/^segment-(\d+):(.+)$/, (_, seg, spk) => `${/^Speaker\b/i.test(spk) ? spk : `Speaker ${spk}`} · part ${seg}`)
+    : /^Speaker\b/i.test(line.speaker) ? line.speaker : `Speaker ${line.speaker}`);
 
 const labelClass = 'mr-2 text-xs font-medium text-slate-500';
 
@@ -53,8 +56,74 @@ function SpeakerLabel({ speaker, label, named, onRename, onEditingChange }) {
 }
 SpeakerLabel.propTypes = { speaker: PropTypes.string.isRequired, label: PropTypes.string.isRequired, named: PropTypes.bool, onRename: PropTypes.func.isRequired, onEditingChange: PropTypes.func.isRequired };
 
-export default function ConversationTranscriptPanel({ transcript, status, minimized, onMinimize, fullscreen, onFullscreen, speakerNames, onRenameSpeaker }) {
+const ANNOTATION_STYLES = {
+  contradiction: {
+    wrap: 'rounded-r-lg border-l-2 border-rose-400 bg-rose-50/70 px-2.5 py-1.5',
+    badge: 'bg-rose-100 text-rose-900',
+  },
+  agreement: {
+    wrap: 'rounded-r-lg border-l-2 border-teal-400 bg-teal-50/70 px-2.5 py-1.5',
+    badge: 'bg-teal-100 text-teal-900',
+  },
+  open_hinge: {
+    wrap: 'rounded-r-lg border-l-2 border-indigo-400 bg-indigo-50/70 px-2.5 py-1.5',
+    badge: 'bg-indigo-100 text-indigo-900',
+  },
+  assumption: {
+    wrap: 'rounded-r-lg border-l-2 border-amber-400 bg-amber-50/70 px-2.5 py-1.5',
+    badge: 'bg-amber-100 text-amber-900',
+  },
+  supported: {
+    wrap: 'rounded-r-lg border-l-2 border-emerald-400 bg-emerald-50/60 px-2.5 py-1.5',
+    badge: 'bg-emerald-100 text-emerald-900',
+  },
+  contested: {
+    wrap: 'rounded-r-lg border-l-2 border-rose-400 bg-rose-50/70 px-2.5 py-1.5',
+    badge: 'bg-rose-100 text-rose-900',
+  },
+  uncertain: {
+    wrap: 'rounded-r-lg border-l-2 border-sky-400 bg-sky-50/70 px-2.5 py-1.5',
+    badge: 'bg-sky-100 text-sky-900',
+  },
+  pin: {
+    wrap: 'rounded-r-lg border-l-2 border-violet-400 bg-violet-50/60 px-2.5 py-1.5',
+    badge: 'bg-violet-100 text-violet-900',
+  },
+};
+
+const PIN_STATUS_LABELS = {
+  open: 'Pinned · Still open',
+  returned: 'Pinned · Returned',
+  let_go: 'Pinned · Let go',
+};
+
+function styleForAnnotation(item) {
+  if (item.kind === 'fact_check') return ANNOTATION_STYLES[item.status] || ANNOTATION_STYLES.uncertain;
+  if (item.kind === 'contradiction' && item.stance === 'agreement') return ANNOTATION_STYLES.agreement;
+  if (item.kind === 'contradiction' && item.stance === 'open') return ANNOTATION_STYLES.open_hinge;
+  return ANNOTATION_STYLES[item.kind] || ANNOTATION_STYLES.assumption;
+}
+
+export default function ConversationTranscriptPanel({
+  transcript, status, minimized, onMinimize, fullscreen, onFullscreen, speakerNames, onRenameSpeaker,
+  annotationBundle = null, annotationFlags = null, thoughtPins = [],
+}) {
   const lines = useMemo(() => transcriptLines(transcript.finalTokens), [transcript.finalTokens]);
+  const annotationsByLine = useMemo(
+    () => (annotationBundle && annotationFlags ? buildTranscriptAnnotations(annotationBundle, lines, annotationFlags) : new Map()),
+    [annotationBundle, lines, annotationFlags],
+  );
+  const pinsByLine = useMemo(() => {
+    const map = new Map();
+    if (!Array.isArray(thoughtPins) || !thoughtPins.length || !lines.length) return map;
+    for (const pin of thoughtPins) {
+      const target = lines.some(l => l.id === pin.lineId) ? pin.lineId : lines.at(-1)?.id;
+      if (target == null) continue;
+      if (!map.has(target)) map.set(target, []);
+      map.get(target).push(pin);
+    }
+    return map;
+  }, [thoughtPins, lines]);
   const [copyStatus, setCopyStatus] = useState(''), [editors, setEditors] = useState(0);
   const scroll = useRef(null), follow = useRef(true), editing = useRef(0);
   const trackEditing = useRef(open => { editing.current += open ? 1 : -1; setEditors(editing.current); }).current;
@@ -76,18 +145,57 @@ export default function ConversationTranscriptPanel({ transcript, status, minimi
       {onRenameSpeaker && <p id="speaker-rename-hint" className={editors ? 'mb-2 text-xs text-slate-500' : 'sr-only'}>The name replaces this speaker’s label on every turn and in the map. Enter saves, Escape cancels.</p>}
       {!lines.length && !transcript.partialText && <p className="text-sm text-slate-500">Your words will appear here.</p>}
       {lines.map(line => {
-        if (!line.speaker) return <p key={line.id} className="mb-3 whitespace-pre-wrap text-sm leading-6">{line.text}</p>;
-        const name = speakerNames?.[line.speaker];
-        const label = name || defaultSpeakerLabel(line);
-        // Keyed by speaker as well as position: if a line ever changes hands, an open name field closes
-        // instead of saving its name against the wrong speaker.
-        return <p key={`${line.id}:${line.speaker}`} className="mb-3 whitespace-pre-wrap text-sm leading-6">
-          {onRenameSpeaker ? <SpeakerLabel speaker={line.speaker} label={label} named={Boolean(name)} onRename={onRenameSpeaker} onEditingChange={trackEditing} />
-            : <span className={labelClass}>{label}</span>}{line.text}</p>;
+        const notes = annotationsByLine.get(line.id) || [];
+        const linePins = pinsByLine.get(line.id) || [];
+        const leadStyle = notes.length
+          ? styleForAnnotation(notes[0]).wrap
+          : linePins.length
+            ? ANNOTATION_STYLES.pin.wrap
+            : '';
+        const paragraph = !line.speaker
+          ? <p className="whitespace-pre-wrap text-sm leading-6">{line.text}</p>
+          : (() => {
+              const name = speakerNames?.[line.speaker];
+              const label = name || defaultSpeakerLabel(line);
+              return <p className="whitespace-pre-wrap text-sm leading-6">
+                {onRenameSpeaker ? <SpeakerLabel speaker={line.speaker} label={label} named={Boolean(name)} onRename={onRenameSpeaker} onEditingChange={trackEditing} />
+                  : <span className={labelClass}>{label}</span>}{line.text}</p>;
+            })();
+        const key = line.speaker ? `${line.id}:${line.speaker}` : String(line.id);
+        if (!notes.length && !linePins.length) return <div key={key} className="mb-3">{paragraph}</div>;
+        return <div key={key} data-transcript-annotated="true" className={`mb-3 space-y-1.5 ${leadStyle}`}>
+          {paragraph}
+          <div className="space-y-1">
+            {linePins.map(pin => (
+              <div key={pin.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px] leading-4 text-slate-700">
+                <span className={`inline-flex rounded-full px-2 py-0.5 font-medium ${ANNOTATION_STYLES.pin.badge}`}>
+                  {PIN_STATUS_LABELS[pin.status] || 'Pinned'}
+                </span>
+              </div>
+            ))}
+            {notes.map(note => {
+              const st = styleForAnnotation(note);
+              return <div key={note.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px] leading-4 text-slate-700">
+                <span className={`inline-flex rounded-full px-2 py-0.5 font-medium ${st.badge}`}>{note.badge}</span>
+                {note.text && <span>{note.text}</span>}
+                {note.sources?.length > 0 && (
+                  <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {note.sources.map((src, idx) => (
+                      <a key={`${note.id}-src-${idx}`} href={src.url} target="_blank" rel="noreferrer"
+                        className="font-medium text-slate-800 underline decoration-slate-400 underline-offset-2 hover:text-slate-950">
+                        {src.title} ↗
+                      </a>
+                    ))}
+                  </span>
+                )}
+              </div>;
+            })}
+          </div>
+        </div>;
       })}
       {transcript.partialText && <p className="whitespace-pre-wrap text-sm leading-6 text-slate-500">{transcript.partialText}</p>}
     </div>}
   </section>;
 }
 ConversationTranscriptPanel.propTypes = { transcript: PropTypes.object.isRequired, status: PropTypes.string, minimized: PropTypes.bool, onMinimize: PropTypes.func.isRequired, fullscreen: PropTypes.bool, onFullscreen: PropTypes.func.isRequired,
-  speakerNames: PropTypes.object, onRenameSpeaker: PropTypes.func };
+  speakerNames: PropTypes.object, onRenameSpeaker: PropTypes.func, annotationBundle: PropTypes.object, annotationFlags: PropTypes.object, thoughtPins: PropTypes.array };

@@ -26,6 +26,7 @@ export function recordSitesCostEntry({
   model,
   usage = null,
   kind = 'map',
+  conversationId = '',
   requestId = '',
   ttftMs = null,
   durationMs = null,
@@ -33,32 +34,46 @@ export function recordSitesCostEntry({
   errorCode = null,
   nodes = null,
   coveragePct = null,
+  audioSeconds = null,
+  cacheHit = false,
 } = {}) {
   try {
     const inputTokens = safeNumber(usage?.input_tokens);
     const outputTokens = safeNumber(usage?.output_tokens);
     const totalTokens = safeNumber(usage?.total_tokens) || (inputTokens + outputTokens);
+    const cacheReadTokens = safeNumber(usage?.cache_read_input_tokens ?? usage?.cached_tokens ?? 0);
+    const cacheCreationTokens = safeNumber(usage?.cache_creation_input_tokens ?? 0);
     const cleanDuration = optionalNumber(durationMs);
     const cleanTtft = optionalNumber(ttftMs);
+    const cleanAudio = optionalNumber(audioSeconds);
     const genSec = cleanDuration != null ? Math.max(0.05, (cleanDuration - (cleanTtft ?? 0)) / 1000) : null;
     const tokensPerSec = outputTokens > 0 && genSec ? Math.round((outputTokens / genSec) * 10) / 10 : null;
+    const speedFactor = cleanAudio != null && cleanDuration != null && cleanDuration > 50
+      ? Math.round((cleanAudio / (cleanDuration / 1000)) * 10) / 10
+      : null;
     const entry = {
       id: requestId || crypto.randomUUID(),
       at: Date.now(),
       provider: String(provider || 'unknown'),
       model: String(model || 'unknown'),
       kind: String(kind || 'map'),
+      ...(conversationId ? { conversationId: String(conversationId).slice(0, 120) } : {}),
       outcome: outcome === 'error' ? 'error' : 'ok',
       ...(errorCode ? { errorCode: String(errorCode).slice(0, 60) } : {}),
       inputTokens,
       outputTokens,
       totalTokens,
+      ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+      ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
       costUsd: optionalNumber(usage?.cost_usd),
       ttftMs: cleanTtft != null ? Math.round(cleanTtft) : null,
       durationMs: cleanDuration != null ? Math.round(cleanDuration) : null,
       tokensPerSec,
       nodes: optionalNumber(nodes),
       coveragePct: optionalNumber(coveragePct),
+      ...(cleanAudio != null ? { audioSeconds: Math.round(cleanAudio * 10) / 10 } : {}),
+      ...(speedFactor != null ? { speedFactor } : {}),
+      ...(cacheHit ? { cacheHit: true } : {}),
     };
     const next = [entry, ...readSitesCostEntries()].slice(0, MAX_ENTRIES);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -89,15 +104,22 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheCreationTokens = 0;
   let reportedCostUsd = 0;
   let hasReportedCost = false;
   let okCount = 0;
   let errorCount = 0;
+  let sttCalls = 0;
+  let sttCacheHits = 0;
   const durations = [];
   const ttfts = [];
   const speeds = [];
   const coverages = [];
+  const sttDurations = [];
+  const sttSpeeds = [];
   const byModel = new Map();
+  const byConversation = new Map();
 
   for (const entry of filtered) {
     const isError = entry.outcome === 'error';
@@ -105,11 +127,43 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     inputTokens += safeNumber(entry.inputTokens);
     outputTokens += safeNumber(entry.outputTokens);
     totalTokens += safeNumber(entry.totalTokens);
+    cacheReadTokens += safeNumber(entry.cacheReadTokens);
+    cacheCreationTokens += safeNumber(entry.cacheCreationTokens);
     if (entry.costUsd != null) { reportedCostUsd += entry.costUsd; hasReportedCost = true; }
     if (entry.durationMs != null) durations.push(entry.durationMs);
     if (entry.ttftMs != null) ttfts.push(entry.ttftMs);
     if (entry.tokensPerSec != null) speeds.push(entry.tokensPerSec);
     if (entry.coveragePct != null) coverages.push(entry.coveragePct);
+    if (entry.kind === 'stt') {
+      sttCalls += 1;
+      if (entry.cacheHit) sttCacheHits += 1;
+      if (entry.durationMs != null) sttDurations.push(entry.durationMs);
+      if (entry.speedFactor != null) sttSpeeds.push(entry.speedFactor);
+    }
+    if (entry.conversationId) {
+      const wf = byConversation.get(entry.conversationId) || {
+        conversationId: entry.conversationId,
+        lastAt: entry.at,
+        totalDurationMs: 0,
+        totalCostUsd: 0,
+        hasCost: false,
+        stages: [],
+      };
+      wf.lastAt = Math.max(wf.lastAt, entry.at);
+      if (entry.durationMs != null) wf.totalDurationMs += entry.durationMs;
+      if (entry.costUsd != null) { wf.totalCostUsd += entry.costUsd; wf.hasCost = true; }
+      wf.stages.push({
+        kind: entry.kind,
+        provider: entry.provider,
+        model: entry.model,
+        durationMs: entry.durationMs,
+        outcome: entry.outcome,
+        cacheHit: Boolean(entry.cacheHit),
+        speedFactor: entry.speedFactor ?? null,
+        at: entry.at,
+      });
+      byConversation.set(entry.conversationId, wf);
+    }
 
     const key = `${entry.provider}::${entry.model}`;
     const bucket = byModel.get(key) || {
@@ -157,6 +211,12 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     }))
     .sort((a, b) => b.calls - a.calls || b.totalTokens - a.totalTokens);
 
+  const waterfalls = [...byConversation.values()]
+    .map(wf => ({ ...wf, stages: wf.stages.sort((a, b) => a.at - b.at) }))
+    .sort((a, b) => b.lastAt - a.lastAt)
+    .slice(0, 10);
+
+  const cacheDenominator = inputTokens + cacheReadTokens;
   return {
     calls: filtered.length,
     okCount,
@@ -165,6 +225,13 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     inputTokens,
     outputTokens,
     totalTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    cacheHitRatePct: cacheDenominator > 0 && cacheReadTokens > 0 ? Math.round((cacheReadTokens / cacheDenominator) * 100) : null,
+    sttCalls,
+    sttCacheHits,
+    avgSttDurationMs: avg(sttDurations),
+    avgSttSpeedFactor: avg(sttSpeeds),
     reportedCostUsd,
     hasReportedCost,
     avgDurationMs: avg(durations),
@@ -172,6 +239,7 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     avgTokensPerSec: avg(speeds),
     avgCoveragePct: avg(coverages),
     models,
+    waterfalls,
     recent: filtered.slice(0, 50),
   };
 }

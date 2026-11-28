@@ -372,7 +372,7 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
                 </div>
               </div>
               {showLiveCanvas && (
-                <div className="relative flex h-[480px] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="relative flex h-[480px] flex-col overflow-hidden rounded-lg border border-slate-200 bg-[#fbfaf7]">
                   <LiveConversationGraph bundle={liveCanvasBundle} recording={running} />
                 </div>
               )}

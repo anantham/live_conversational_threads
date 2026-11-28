@@ -1,6 +1,8 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
-import { MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
+import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
+import { runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
+import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
 import { readLocalConversation } from '../services/cloud/localConversationStore.js';
@@ -23,6 +25,7 @@ import CloudRecordingToolbar from '../components/recording/CloudRecordingToolbar
 import ConversationNavigation, { CloseConversationTools } from '../components/recording/ConversationNavigation.jsx';
 import ConversationServiceStatus from '../components/recording/ConversationServiceStatus.jsx';
 import LiveMapHeartbeat from '../components/recording/LiveMapHeartbeat.jsx';
+import LiveChecksBar from '../components/recording/LiveChecksBar.jsx';
 import { stageGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
 import { renameArtifactSpeaker } from '../services/youtubeMedia';
 import { buildSpeakerDisplayNames } from '../services/speakerDisplay';
@@ -103,6 +106,17 @@ export default function SitesNewConversation() {
   mapNow.current = map;
   const [mapSchedule, setMapSchedule] = useState(null), [mapNowRequest, setMapNowRequest] = useState(0);
   const [micStream, setMicStream] = useState(null), [micSilent, setMicSilent] = useState(false);
+  const [liveContradictions, setLiveContradictions] = useState(false), [liveAssumptions, setLiveAssumptions] = useState(false), [liveFactCheck, setLiveFactCheck] = useState(false);
+  const [liveChecksStatus, setLiveChecksStatus] = useState({ epistemicRunning: false, factCheckRunning: false, error: '' });
+  const [thoughtPins, setThoughtPins] = useState([]);
+  const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), lastCheckedTranscriptLen = useRef(-1);
+  const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
+  const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
+  const liveAnnotationFlags = useMemo(() => ({
+    showContradictions: liveContradictions,
+    showAssumptions: liveAssumptions,
+    showFactChecks: liveFactCheck,
+  }), [liveContradictions, liveAssumptions, liveFactCheck]);
   const mapReady = useCallback(bundle => { const named = withSpeakerNames(bundle, speakerNamesNow.current); setMap(named); archive.update({ map: named }); setNotice('Conversation map updated.'); }, [archive.update]);
   const renameSpeaker = useCallback((speakerId, name) => {
     speakerNamesNow.current = { ...speakerNamesNow.current, [speakerId]: name };
@@ -172,7 +186,7 @@ export default function SitesNewConversation() {
 
   useEffect(() => {
     alive.current = true; void checkCapabilities();
-    return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); session.current?.cancel(); };
+    return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); liveChecksController.current?.abort(); session.current?.cancel(); };
   }, [checkCapabilities]);
   useEffect(() => {
     const started = saveStartedAt || (ACTIVE.has(activity?.stage) ? activity.startedAt : setup?.startedAt || activity?.startedAt);
@@ -198,6 +212,9 @@ export default function SitesNewConversation() {
     if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
     session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
+    liveChecksController.current?.abort(); checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1;
+    setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
+    setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
     setRecording(nextRecording); archive.begin(nextRecording, archive.preference);
     navigate(archive.preference === 'local' ? `/new?local=${id}` : '/new', { replace: true });
@@ -336,6 +353,77 @@ export default function SitesNewConversation() {
   }, [mapMetrics, transcript.finalText, runtime?.preferences?.mapChain, backend]);
 
   const showTranscript = Boolean(recording?.transcribe);
+  const pinCurrentThought = useCallback(() => {
+    const tokens = transcript.finalTokens || [];
+    let lineId = 0;
+    let currentSpeaker = null;
+    let currentText = '';
+    let startMs = null;
+    for (const token of tokens) {
+      if (!currentText || (token.speaker && token.speaker !== currentSpeaker) || (currentText.length > 240 && /[.!?]\s*$/.test(currentText))) {
+        if (currentText) lineId += 1;
+        currentSpeaker = token.speaker || currentSpeaker;
+        currentText = '';
+        startMs = token.startMs ?? null;
+      }
+      currentText += token.text || '';
+    }
+    const excerpt = (currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const speaker = currentSpeaker ? (speakerNamesNow.current[currentSpeaker] || currentSpeaker) : '';
+    setThoughtPins(prev => [
+      ...prev,
+      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, speaker, excerpt, status: 'open', at: Date.now() },
+    ]);
+  }, [transcript.finalTokens, transcript.partialText]);
+  const setPinStatus = useCallback((pinId, status) => {
+    setThoughtPins(prev => prev.map(p => (p.id === pinId ? { ...p, status } : p)));
+  }, []);
+  useEffect(() => {
+    if (!showTranscript) return undefined;
+    const onKeyDown = event => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== 'p') return;
+      const tag = event.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+      event.preventDefault();
+      pinCurrentThought();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showTranscript, pinCurrentThought]);
+  const wantEpistemicChecks = liveContradictions || liveAssumptions;
+  useEffect(() => {
+    if ((!wantEpistemicChecks && !liveFactCheck) || !map || !recordingArtifact?.source || !personalMapRoutes.length) return;
+    const len = typeof map.full_transcript === 'string' ? map.full_transcript.length : 0;
+    const needsFreshEpistemic = (wantEpistemicChecks || (liveFactCheck && !map.epistemic?.factual_claims?.length)) && len !== lastCheckedTranscriptLen.current;
+    const hasUncheckedFacts = liveFactCheck && (map.epistemic?.factual_claims || []).some(c => {
+      const text = String(c?.statement || c?.claim || '').trim();
+      return text && !c.external_verification && !checkedClaims.current.has(text.toLowerCase().replace(/\s+/g, ' '));
+    });
+    if (!needsFreshEpistemic && !hasUncheckedFacts) return;
+    lastCheckedTranscriptLen.current = len;
+    liveChecksController.current?.abort();
+    const controller = new AbortController();
+    liveChecksController.current = controller;
+    void runParallelLiveChecks({
+      source: recordingArtifact.source,
+      bundle: map,
+      routes: personalMapRoutes,
+      checkFallacies: wantEpistemicChecks,
+      checkFacts: liveFactCheck,
+      checkedClaims: checkedClaims.current,
+      signal: controller.signal,
+      onBundle: enriched => {
+        if (!alive.current || controller.signal.aborted) return;
+        const named = withSpeakerNames(enriched, speakerNamesNow.current);
+        setMap(named);
+        archive.update({ map: named });
+      },
+      onStatus: status => {
+        if (alive.current && !controller.signal.aborted) setLiveChecksStatus(status);
+      },
+    });
+  }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update]);
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);
   const warnBeforeLeaving = active || (hasContent && archive.status.state !== 'saved');
   useEffect(() => {
@@ -370,9 +458,27 @@ export default function SitesNewConversation() {
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
       <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)}>
+        {showTranscript && panel !== 'map' && <LiveChecksBar
+          available={personalMapRoutes.length > 0}
+          contradictionsOn={liveContradictions}
+          assumptionsOn={liveAssumptions}
+          factCheckOn={liveFactCheck}
+          onToggleContradictions={() => setLiveContradictions(v => !v)}
+          onToggleAssumptions={() => setLiveAssumptions(v => !v)}
+          onToggleFactCheck={() => setLiveFactCheck(v => !v)}
+          epistemicRunning={liveChecksStatus.epistemicRunning}
+          factCheckRunning={liveChecksStatus.factCheckRunning}
+          contradictionCount={liveCheckCounts.contradictions}
+          assumptionCount={liveCheckCounts.assumptions}
+          factCheckCount={liveCheckCounts.factChecks}
+          onPinThought={pinCurrentThought}
+          thoughtPins={thoughtPins}
+          onSetPinStatus={setPinStatus}
+          error={liveChecksStatus.error}
+        />}
         {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
       </LiveConversationGraph>
-      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
+      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         onMinimize={() => { setTranscriptMinimized(v => !v); setTranscriptFullscreen(false); }} fullscreen={transcriptFullscreen} onFullscreen={() => setTranscriptFullscreen(v => !v)} />}
       <aside hidden={!panel} aria-label="Conversation tools" className="absolute right-3 top-3 z-40 max-h-[calc(100%-1.5rem)] w-[28rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-lg">
         <CloseConversationTools onClose={() => setPanel(null)} />

@@ -299,6 +299,7 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
     const coveragePct = cov?.total_turns ? Math.round((cov.covered_turns / cov.total_turns) * 100) : null;
     recordSitesCostEntry({
       provider: payload.backend, model: payload.model, usage: payload.usage, kind: context.task || 'map',
+      conversationId: source?.recordingId || '',
       requestId: payload.request_id, ttftMs, durationMs: Date.now() - startedAt, outcome: 'ok',
       nodes: result.bundle.graph_data?.length ?? null, coveragePct,
     });
@@ -311,6 +312,7 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
       const first = routes[0];
       recordSitesCostEntry({
         provider: first?.backend || 'unknown', model: first?.model || 'site-default', kind: context.task || 'map',
+        conversationId: source?.recordingId || '',
         ttftMs, durationMs: Date.now() - startedAt, outcome: 'error', errorCode: err?.code || String(err?.status || 'failed'),
       });
     }
@@ -354,7 +356,7 @@ export async function extractEpistemicMap(source, signal, routes, nodes) {
   const payload = await readJSON(response, signal, 2 * 1024 * 1024 + 1024);
   if (!response.ok) throw failure(response.status, payload);
   if (payload.task !== 'epistemic' || !payload.epistemic || !routes.some(route => route.backend === payload.backend)) throw unreadable();
-  recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, kind: 'epistemic', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
+  recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, kind: 'epistemic', conversationId: source?.recordingId || '', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
   return { epistemic: payload.epistemic, backend: payload.backend, model: payload.model,
     ...(payload.usage ? { usage: payload.usage } : {}),
     droppedRanges: payload.dropped_ranges || 0, unknownNodes: payload.unknown_nodes || 0, malformed: payload.malformed || 0,

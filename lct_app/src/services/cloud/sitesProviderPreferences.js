@@ -3,6 +3,7 @@ export const MAX_MAP_ROUTES = 6;
 export const SPEECH_PROVIDERS = {
   soniox: { name: 'Soniox', detail: 'Live recording and audio files' },
   openai: { name: 'OpenAI', detail: 'Audio files with speaker labels' },
+  gemini: { name: 'Gemini', detail: 'Audio files with speaker labels (Google AI Studio)' },
   m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Local Mac STT over Tailscale (free, diarized, requires tailnet)' },
 };
 export const MAP_GUIDANCE_LIMIT = 3000;
