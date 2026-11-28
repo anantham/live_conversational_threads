@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { storageMetadataFiles } from './storage-packaging.mjs';
-import { buildInfoModule, decideRelease, readReleaseFacts } from './releaseGuard.mjs';
+import { buildInfoModule, decideRelease, extractCommitTree, readReleaseFacts } from './releaseGuard.mjs';
 
 const requiredFiles = [
   'index.html', 'package-lock.json', 'public/favicon.svg',
@@ -78,7 +78,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     throw new Error('Usage: node sites/export-source.mjs [--preview] ABSOLUTE_EMPTY_DIRECTORY');
   }
   const source = fileURLToPath(new URL('../', import.meta.url));
-  const decision = decideRelease(readReleaseFacts(resolve(source, '..')), { preview });
+  const repoRoot = resolve(source, '..');
+  const decision = decideRelease(readReleaseFacts(repoRoot), { preview });
   if (!decision.ok) throw new Error('Refusing to export the Site: ' + decision.reason);
-  console.log(JSON.stringify(exportSiteSource(source, destination, { buildInfo: decision.buildInfo })));
+  if (decision.source === 'worktree') {
+    console.log(JSON.stringify(exportSiteSource(source, destination, { buildInfo: decision.buildInfo })));
+  } else {
+    // Production exports the tip of main itself, never the working tree.
+    const tree = extractCommitTree(repoRoot, decision.source);
+    try {
+      console.log(JSON.stringify(exportSiteSource(tree.root, destination, { buildInfo: decision.buildInfo })));
+    } finally {
+      tree.cleanup();
+    }
+  }
 }

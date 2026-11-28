@@ -59,7 +59,8 @@ describe('Site source export public API', () => {
     exportSiteSource(source, output);
     const missing = [];
     const seen = new Set();
-    const queue = ['sites/worker.js', 'sites/build.mjs'];
+    // build.mjs reaches the two Vite configs through file URLs, not imports, so start from them too.
+    const queue = ['sites/worker.js', 'sites/build.mjs', 'sites/frontend.config.mjs', 'sites/vite.config.mjs'];
     while (queue.length) {
       const name = queue.pop();
       if (seen.has(name)) continue;
