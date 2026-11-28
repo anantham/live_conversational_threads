@@ -15,6 +15,7 @@ const requiredFiles = [
   'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
   'sites/hostedAttendee.js', 'sites/hostedTrial.js',
   'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
+  'sites/youtubeImport.js',
   'db/schema.ts', 'drizzle.config.ts',
 ];
 
