@@ -37,6 +37,15 @@ function attemptTokensBeyondUsage(attempts, haveUsage) {
   return { input, output };
 }
 
+/**
+ * A provider transcription that finished: the only kind of entry whose duration and realtime factor describe
+ * transcription. A local cache hit's time is hashing the file and reading the browser cache, and a failed attempt
+ * transcribed nothing. Checked at record, summary and display time, so rows stored before this rule are covered too.
+ */
+export function isMeasuredTranscription(entry) {
+  return entry?.kind === 'stt' && !entry.cacheHit && entry.outcome !== 'error';
+}
+
 export function recordSitesCostEntry({
   provider,
   model,
@@ -72,7 +81,8 @@ export function recordSitesCostEntry({
     const cleanAudio = optionalNumber(audioSeconds);
     const genSec = cleanDuration != null ? Math.max(0.05, (cleanDuration - (cleanTtft ?? 0)) / 1000) : null;
     const tokensPerSec = replyOutput > 0 && genSec ? Math.round((replyOutput / genSec) * 10) / 10 : null;
-    const speedFactor = cleanAudio != null && cleanDuration != null && cleanDuration > 50
+    const measured = isMeasuredTranscription({ kind: String(kind || 'map'), cacheHit, outcome });
+    const speedFactor = measured && cleanAudio != null && cleanDuration != null && cleanDuration > 50
       ? Math.round((cleanAudio / (cleanDuration / 1000)) * 10) / 10
       : null;
     const entry = {
@@ -168,8 +178,10 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     if (entry.kind === 'stt') {
       sttCalls += 1;
       if (entry.cacheHit) sttCacheHits += 1;
-      if (entry.durationMs != null) sttDurations.push(entry.durationMs);
-      if (entry.speedFactor != null) sttSpeeds.push(entry.speedFactor);
+      if (isMeasuredTranscription(entry)) {
+        if (entry.durationMs != null) sttDurations.push(entry.durationMs);
+        if (entry.speedFactor != null) sttSpeeds.push(entry.speedFactor);
+      }
     }
     if (entry.conversationId) {
       const wf = byConversation.get(entry.conversationId) || {
@@ -190,7 +202,7 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
         durationMs: entry.durationMs,
         outcome: entry.outcome,
         cacheHit: Boolean(entry.cacheHit),
-        speedFactor: entry.speedFactor ?? null,
+        speedFactor: isMeasuredTranscription(entry) ? entry.speedFactor ?? null : null,
         at: entry.at,
       });
       byConversation.set(entry.conversationId, wf);

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Download, Trash2 } from 'lucide-react';
 import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import { MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { clearSitesCostEntries, readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
+import { clearSitesCostEntries, isMeasuredTranscription, readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import { clearQualityLedger, readQualityLedger, summarizeQualityLedger } from '../services/cloud/qualityLedgerStore.js';
 
 const RANGES = [
@@ -273,7 +273,7 @@ export default function SitesCostDashboard() {
                     </div>
                     <div className="tabular-nums text-slate-600">
                       {entry.durationMs != null ? `${formatSeconds(entry.durationMs)}` : ''}
-                      {entry.speedFactor != null ? ` (${entry.speedFactor}× RT)` : ''}
+                      {isMeasuredTranscription(entry) && entry.speedFactor != null ? ` (${entry.speedFactor}× RT)` : ''}
                       {entry.ttftMs != null ? ` (1st ${formatSeconds(entry.ttftMs)})` : ''}
                       {entry.totalTokens > 0 ? ` · ${formatNumber(entry.totalTokens)} tok` : ''}
                       {entry.cacheReadTokens > 0 ? ` · ${formatNumber(entry.cacheReadTokens)} cached` : ''}

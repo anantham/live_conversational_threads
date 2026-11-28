@@ -4,7 +4,9 @@
 // - the accepted attempt is counted once, through the reply's usage;
 // - a provider cost is complete only when it covers every billed attempt;
 // - an aborted streamed generation is a cancellation, never a failed call in the ledger;
-// - a streamed reply larger than the JSON reply bound is refused.
+// - a streamed reply larger than the JSON reply bound is refused;
+// - only a finished provider transcription has a transcription duration and realtime factor, not a local cache hit
+//   or a failed attempt, including rows stored before that rule.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditRecordingMap, extractEpistemicMap, generateOrderedRecordingMap, verifyFactualClaim } from './openRouterClient.js';
 import { createRecordingThreads } from './recordingThreads.js';
@@ -128,6 +130,38 @@ describe('cache use, speed and conversation timing in the cost ledger', () => {
     expect(summary.waterfalls[0]).toMatchObject({ conversationId: 'fixture-c1', totalDurationMs: 14_000, totalCostUsd: 0.01, hasCost: true });
     expect(summary.waterfalls[0].stages.map(stage => [stage.kind, stage.speedFactor])).toEqual([['stt', 12], ['map', null]]);
     expect(summary).toMatchObject({ sttCalls: 1, avgSttSpeedFactor: 12 });
+  });
+
+  // Review finding F1 (2026-11-29): a cache hit's time is hashing the file and reading the browser cache, and a
+  // failed attempt transcribed nothing, so neither is a transcription duration or a realtime factor.
+  it('gives a local cache hit and a failed attempt no transcription speed and leaves them out of the STT averages', () => {
+    recordSitesCostEntry({ provider: 'm5_tailnet', model: 'm5_tailnet', kind: 'stt', conversationId: 'fixture-c1', durationMs: 60_000, audioSeconds: 600 });
+    const hit = recordSitesCostEntry({ provider: 'm5_tailnet', model: 'audio-cache', kind: 'stt', conversationId: 'fixture-c2', durationMs: 200,
+      audioSeconds: 600, cacheHit: true });
+    recordSitesCostEntry({ provider: 'openai', model: 'openai', kind: 'stt', conversationId: 'fixture-c3', durationMs: 30_000,
+      outcome: 'error', errorCode: 'timeout' });
+    expect(hit).toMatchObject({ audioSeconds: 600, durationMs: 200, cacheHit: true });
+    expect(hit.speedFactor).toBeUndefined();
+    // A realtime factor describes transcription only, even if some other call is given the audio length.
+    const map = recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', kind: 'map', durationMs: 4000, audioSeconds: 600 });
+    expect(map.speedFactor).toBeUndefined();
+    const summary = summarizeSitesCosts(readSitesCostEntries(), 'all');
+    // Calls still count every attempt and hit; only the speed and duration averages are limited to real transcriptions.
+    expect(summary).toMatchObject({ sttCalls: 3, sttCacheHits: 1, avgSttDurationMs: 60_000, avgSttSpeedFactor: 10 });
+    expect(summary.waterfalls.find(wf => wf.conversationId === 'fixture-c2').stages[0]).toMatchObject({ cacheHit: true, speedFactor: null });
+  });
+
+  it('ignores the transcription speed stored on a cache-hit row written before the fix', () => {
+    localStorage.setItem('lct.sites.cost-ledger.v1', JSON.stringify([
+      { id: 'fixture-hit', at: 2, provider: 'm5_tailnet', model: 'audio-cache', kind: 'stt', conversationId: 'fixture-c2', outcome: 'ok',
+        durationMs: 200, audioSeconds: 600, speedFactor: 3000, cacheHit: true },
+      { id: 'fixture-real', at: 1, provider: 'm5_tailnet', model: 'm5_tailnet', kind: 'stt', conversationId: 'fixture-c1', outcome: 'ok',
+        durationMs: 60_000, audioSeconds: 600, speedFactor: 10 },
+    ]));
+    const summary = summarizeSitesCosts(readSitesCostEntries(), 'all');
+    expect(summary).toMatchObject({ sttCalls: 2, sttCacheHits: 1, avgSttDurationMs: 60_000, avgSttSpeedFactor: 10 });
+    expect(summary.waterfalls.find(wf => wf.conversationId === 'fixture-c2').stages[0].speedFactor).toBeNull();
+    expect(summary.waterfalls.find(wf => wf.conversationId === 'fixture-c1').stages[0].speedFactor).toBe(10);
   });
 });
 

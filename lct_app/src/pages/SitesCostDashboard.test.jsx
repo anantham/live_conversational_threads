@@ -90,3 +90,19 @@ it('says how many calls the provider-reported cost covers instead of implying a 
   expect(container.textContent).toContain('Full cost known for 1 of 3 calls');
   expect(container.textContent).not.toContain('Reported by provider');
 });
+
+// Review finding F1 (2026-11-29): a cache hit's lookup time is not a transcription speed, including on a row
+// stored before the fix (Recent events renders stored rows as they are).
+it('shows a realtime factor only for a finished provider transcription', async () => {
+  const now = Date.now();
+  localStorage.setItem('lct.sites.cost-ledger.v1', JSON.stringify([
+    { id: 'fixture-hit', at: now - 1000, provider: 'm5_tailnet', model: 'audio-cache', kind: 'stt', conversationId: 'fixture-c2',
+      outcome: 'ok', durationMs: 200, audioSeconds: 600, speedFactor: 3000, cacheHit: true },
+    { id: 'fixture-real', at: now - 2000, provider: 'm5_tailnet', model: 'm5_tailnet', kind: 'stt', conversationId: 'fixture-c1',
+      outcome: 'ok', durationMs: 60_000, audioSeconds: 600, speedFactor: 10 },
+  ]));
+  await act(async () => root.render(<MemoryRouter><SitesCostDashboard /></MemoryRouter>));
+  expect(container.textContent).toContain('cache hit');
+  expect(container.textContent).toContain('(10× RT)');
+  expect(container.textContent).not.toContain('3000× RT');
+});
