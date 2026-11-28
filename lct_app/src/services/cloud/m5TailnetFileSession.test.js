@@ -9,6 +9,7 @@ import {
   M5TailnetFileSession,
   m5TranscriptionLimitMs,
   parseM5Segments,
+  diarizationIntervals,
   probeM5TailnetEndpoint,
 } from './m5TailnetFileSession.js';
 import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
@@ -50,6 +51,13 @@ describe('m5TailnetFileSession', () => {
     it('keeps Speaker 1 when the only diarization intervals name no speaker', () => {
       const tokens = parseM5Segments({ segments: [{ start: 0, end: 5, text: 'Hello.' }], diarization: [{ start: 0, end: 5 }, { speaker: '  ', start: 5, end: 6 }] });
       expect(speakers(tokens)).toEqual(['Speaker 1']);
+    });
+
+    // 2026-11-29 (sixth review): the same rule decides both, so they cannot disagree about an interval.
+    it('keeps Speaker 1 when the only interval naming a speaker has no usable times, as the session drops it too', () => {
+      const payload = { segments: [{ start: 0, end: 5, text: 'Hello.' }], diarization: [{ speaker: '1', start: null, end: null }, { speaker: '2', start: 4, end: 4 }] };
+      expect(diarizationIntervals(payload)).toEqual([]);
+      expect(speakers(parseM5Segments(payload))).toEqual(['Speaker 1']);
     });
 
     it('marks them as not identified instead of inventing Speaker 1', () => {

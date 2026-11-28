@@ -475,5 +475,6 @@ describe("speakingDynamicsModel", () => {
     );
     expect(res.floorPartition.soloBySpeaker.map((s) => [s.speaker, s.seconds])).toEqual([["Maya", 10], ["Devon", 4.9]]);
     expect(res.floorPartition.simultaneousSeconds).toBe(0);
+    expect(res.totalOverlaps).toBe(0);
   });
 });

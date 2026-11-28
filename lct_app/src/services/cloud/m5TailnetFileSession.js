@@ -140,6 +140,20 @@ export async function probeM5TailnetEndpoint(url = DEFAULT_M5_TAILNET_URL, { tok
   }
 }
 
+/**
+ * The diarization intervals a reply can be trusted for: each names a speaker (numeric 0 stays "0") and has a real
+ * time range. Shared by the transcript (whether the reply is diarized) and the session (the intervals it keeps),
+ * so the two cannot disagree. An interval with no speaker cannot say who held the floor; calling it "1" would
+ * credit a real speaker.
+ */
+export function diarizationIntervals(payload) {
+  if (!Array.isArray(payload?.diarization)) return [];
+  return payload.diarization
+    .filter(d => d && normalizeSpeakerId(d.speaker)
+      && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
+    .map(d => ({ speaker: normalizeSpeakerId(d.speaker), start: Number(d.start), end: Number(d.end) }));
+}
+
 const segmentSpeaker = row => [row?.speaker, row?.speaker_id, row?.speaker_label].map(normalizeSpeakerId).find(Boolean) || '';
 
 export function parseM5Segments(payload) {
@@ -147,9 +161,8 @@ export function parseM5Segments(payload) {
   // A diarized reply that leaves a passage without a speaker has not identified who said it. 'Speaker 1'
   // would credit FluidAudio's real speaker "1", or add a third speaker beside "1" and "2". Only a reply
   // with no speaker labels at all is one speaker throughout.
-  // An interval naming no speaker is dropped from the diarization, so it does not count here either.
-  const diarized = rawSegments.some(row => segmentSpeaker(row))
-    || (Array.isArray(payload?.diarization) && payload.diarization.some(d => normalizeSpeakerId(d?.speaker)));
+  // Only intervals the session keeps count (diarizationIntervals), so the two cannot disagree.
+  const diarized = rawSegments.some(row => segmentSpeaker(row)) || diarizationIntervals(payload).length > 0;
   const unlabelled = diarized ? UNATTRIBUTED_SPEAKER : 'Speaker 1';
   const timed = rawSegments
     .filter(row => row && typeof row.text === 'string' && row.text.trim())
@@ -257,17 +270,7 @@ export class M5TailnetFileSession {
       }
       const finalTokens = parseM5Segments(payload);
       if (!finalTokens.length) throw new Error('M5 Tailnet STT returned no usable speech passages. Your original audio is preserved.');
-      // An interval with no speaker cannot say who held the floor; calling it "1" credits a real speaker.
-      const diarization = Array.isArray(payload?.diarization)
-        ? payload.diarization
-            .filter(d => d && normalizeSpeakerId(d.speaker)
-              && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
-            .map(d => ({
-              speaker: normalizeSpeakerId(d.speaker),
-              start: Number(d.start),
-              end: Number(d.end),
-            }))
-        : [];
+      const diarization = diarizationIntervals(payload);
       const transcript = {
         finalTokens,
         finalText: finalTokens.map(token => token.text).join(''),
