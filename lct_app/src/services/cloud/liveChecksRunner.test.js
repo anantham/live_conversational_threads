@@ -298,11 +298,26 @@ describe('live checks stay bounded', () => {
     expect(runEpistemic).toHaveBeenCalledTimes(2); // once above, once by the page; never again on settle
   });
 
-  // 2026-11-29 (fifth review): the page settles a run only when this promise resolves, so it must never reject.
-  it('resolves with an error, never rejects, when a status callback throws', async () => {
+  // 2026-11-29 (fifth and sixth reviews): a status display that throws is not an analysis failure. The checks carry on
+  // and report their real results; and the page settles a run only when this promise resolves, so it never rejects.
+  it('keeps checking when a status callback throws, and reports the real results', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const onStatus = () => { throw new Error('synthetic status failure'); };
+    const verifyClaim = verified();
     const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: true, checkFacts: true,
-      checkedClaims: new Set(), runEpistemic: async () => ({ bundle: claimsBundle(2) }), verifyClaim: verified(), onStatus });
-    expect(res.epistemicError || res.factError).toMatch(/synthetic status failure/);
+      checkedClaims: new Set(), runEpistemic: async () => ({ bundle: claimsBundle(2) }), verifyClaim, onStatus });
+    expect(verifyClaim).toHaveBeenCalledTimes(2);
+    expect(countVerifiedClaims(res.bundle)).toBe(2);
+    expect(res).toMatchObject({ epistemicError: '', factError: '' });
+    expect(warn).toHaveBeenCalled(); // said out loud, not swallowed
+    warn.mockRestore();
+  });
+
+  it('turns an unexpected internal error into a failed analysis instead of rejecting', async () => {
+    const throwingClaims = { size: 0, has: () => false, delete: () => true, add: () => { throw new Error('synthetic internal failure'); } };
+    const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: false, checkFacts: true,
+      checkedClaims: throwingClaims, verifyClaim: verified() });
+    // Reported as an analysis failure on purpose: the page then waits instead of retrying a paid call.
+    expect(res).toMatchObject({ epistemicError: 'synthetic internal failure', factError: '' });
   });
 });

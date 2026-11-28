@@ -91,13 +91,16 @@ export function countVerifiedClaims(bundle) {
  * against a live conversation map bundle. Never throws into the caller; reports errors via stats.
  */
 export async function runParallelLiveChecks(options = {}) {
-  // The page settles a run (and decides again) only when this resolves, so it never rejects: a throwing callback
-  // becomes the run's error. Results already delivered through onBundle stay delivered.
+  // The page settles a run (and decides again) only when this resolves, so it never rejects. A throwing status
+  // callback is contained inside the run; this catch is a backstop for anything unforeseen. It reports the error as
+  // an analysis failure on purpose: the page then waits for a new transcript or new checks instead of retrying a
+  // paid call. Results already delivered through onBundle stay delivered.
+  const opts = options || {};
   try {
-    return await runLiveChecks(options);
+    return await runLiveChecks(opts);
   } catch (error) {
-    if (options.signal?.aborted) return { bundle: options.bundle, epistemicError: '', factError: '' };
-    return { bundle: options.bundle, epistemicError: error?.message || 'Live checks did not finish.', factError: '' };
+    if (opts.signal?.aborted) return { bundle: opts.bundle, epistemicError: '', factError: '' };
+    return { bundle: opts.bundle, epistemicError: error?.message || 'Live checks did not finish.', factError: '' };
   }
 }
 
@@ -123,10 +126,14 @@ async function runLiveChecks({
   let current = bundle;
   let epistemicError = '';
   let factError = '';
+  // A status display that throws is not a failed check: say so and carry on, so the results stay true.
+  const report = status => {
+    try { onStatus?.(status); } catch (error) { console.warn('[liveChecks] The status callback failed; the checks continue.', error); }
+  };
 
   const needsEpistemic = checkFallacies || (checkFacts && !current.epistemic?.factual_claims?.length);
   if (needsEpistemic && !signal?.aborted) {
-    onStatus?.({ epistemicRunning: true, factCheckRunning: false, error: '' });
+    report({ epistemicRunning: true, factCheckRunning: false, error: '' });
     try {
       const res = await runEpistemic({ source, bundle: current, routes, signal });
       if (!signal?.aborted && res?.bundle) {
@@ -154,7 +161,7 @@ async function runLiveChecks({
     } catch (error) {
       if (!signal?.aborted) epistemicError = error?.message || 'Live fallacy check did not finish.';
     } finally {
-      if (!signal?.aborted) onStatus?.({ epistemicRunning: false, factCheckRunning: false, error: epistemicError });
+      if (!signal?.aborted) report({ epistemicRunning: false, factCheckRunning: false, error: epistemicError });
     }
   }
 
@@ -173,7 +180,7 @@ async function runLiveChecks({
     }
 
     if (pending.length) {
-      onStatus?.({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
+      report({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
       let cursor = 0;
       const settled = new Set();
       const worker = async () => {
@@ -212,7 +219,7 @@ async function runLiveChecks({
       // An aborted run gives back the claims it never finished, so a later run can verify them.
       if (signal?.aborted) for (const item of pending) if (!settled.has(item.key)) checkedClaims.delete(item.key);
       if (!signal?.aborted) {
-        onStatus?.({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
+        report({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
       }
     }
   }
