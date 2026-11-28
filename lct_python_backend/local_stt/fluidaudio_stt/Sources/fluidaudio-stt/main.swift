@@ -111,7 +111,9 @@ func assignSpeaker(to segment: Segment, from diarSegments: [TimedSpeakerSegment]
 }
 
 /// Build the segments array for the response. When diarization results are
-/// present, each segment gets a `speaker` field (e.g. "S1", "S2").
+/// present, each segment gets a `speaker` field: DiarizerManager's speaker ids
+/// ("1", "2", ...), which restart at "1" for every request (DiarizerService
+/// resets them). A segment no diarization interval overlaps has no `speaker`.
 func buildSegmentDicts(_ segments: [Segment], diarResult: DiarizationResult?) -> [[String: Any]] {
     let diarSegs = diarResult?.segments ?? []
     return segments.map { s in

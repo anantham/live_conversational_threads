@@ -115,6 +115,8 @@ export default function SitesNewConversation() {
   // The live-checks run in flight (its controller, transcript length and what it checks), the length whose
   // analysis last failed, and the latest map, which a run's results are merged onto.
   const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
+  // Counts settled runs, so the effect decides again once nothing is in flight; and the checks wanted now.
+  const [liveChecksSettled, setLiveChecksSettled] = useState(0), liveWantsNow = useRef(null);
   const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
   const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
   const liveAnnotationFlags = useMemo(() => ({
@@ -410,6 +412,7 @@ export default function SitesNewConversation() {
   const wantEpistemicChecks = liveContradictions || liveAssumptions;
   useEffect(() => {
     latestMap.current = map;
+    liveWantsNow.current = { wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck };
     if (!wantEpistemicChecks && !liveFactCheck) {
       // Turning every live check off stops a run in flight: it must not keep spending or editing the map.
       failedLiveCheck.current = null;
@@ -446,6 +449,8 @@ export default function SitesNewConversation() {
     const run = { controller, length: decision.length, checkFacts: decision.checkFacts, checkFallacies: decision.checkFallacies, analysisFor: decision.analysisFor };
     liveChecksRun.current = run;
     liveChecksController.current = controller;
+    // A facts-only run after a failed analysis of this transcript keeps that failure visible.
+    const carriedError = !decision.checkFallacies && failedLiveCheck.current?.length === decision.length ? failedLiveCheck.current.message || '' : '';
     void runParallelLiveChecks({
       source: recordingArtifact.source,
       bundle: map,
@@ -469,16 +474,20 @@ export default function SitesNewConversation() {
         failedLiveCheck.current = null;
       },
       onStatus: status => {
-        if (alive.current && !controller.signal.aborted) setLiveChecksStatus(status);
+        if (alive.current && !controller.signal.aborted) setLiveChecksStatus(carriedError && !status.error ? { ...status, error: carriedError } : status);
       },
     }).then(result => {
-      if (liveChecksRun.current === run) liveChecksRun.current = null;
-      // A failed analysis is not retried for this transcript until the transcript grows or the checks change.
+      const current = liveChecksRun.current === run;
+      if (current) liveChecksRun.current = null;
+      // A failed analysis is not retried for this transcript until the transcript grows or the checks change
+      // after the failure, so it is recorded against the checks wanted now, not when the run started.
       if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) {
-        failedLiveCheck.current = { length: decision.length, wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck };
+        failedLiveCheck.current = { length: decision.length, ...liveWantsNow.current, message: result.epistemicError };
       }
+      // Checks turned on while this run was in flight may still have work (decideLiveChecks waits for it).
+      if (current && alive.current) setLiveChecksSettled(n => n + 1);
     });
-  }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update]);
+  }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update, liveChecksSettled]);
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);
   const warnBeforeLeaving = active || (hasContent && archive.status.state !== 'saved');
   useEffect(() => {

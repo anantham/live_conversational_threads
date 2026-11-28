@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Download, Trash2 } from 'lucide-react';
 import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import { MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { clearSitesCostEntries, readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
+import { clearSitesCostEntries, entryTokenCounts, isMeasuredTranscription, readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import { clearQualityLedger, readQualityLedger, summarizeQualityLedger } from '../services/cloud/qualityLedgerStore.js';
 
 const RANGES = [
@@ -24,6 +24,14 @@ function formatNumber(value) {
 function formatSeconds(ms) {
   if (ms == null || !Number.isFinite(ms)) return '—';
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+// A conversation reopened days later keeps its id, so its first-to-last span can run to hours or days.
+function formatElapsed(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms < 60_000) return formatSeconds(ms);
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
 
 function providerLabel(id) {
@@ -213,9 +221,9 @@ export default function SitesCostDashboard() {
               <section aria-label="Conversation timing waterfalls" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">End-to-end conversation timing</h2>
+                    <h2 className="text-base font-semibold text-slate-900">Conversation call timing</h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      Stage-by-stage breakdown (STT → Map → Epistemic → Fact-check) grouped by conversation.
+                      Calls recorded for each conversation, in the order they started. Calls running is the time at least one call was in progress, so calls that overlapped count once.
                     </p>
                   </div>
                   <button type="button" onClick={handleExportTrace} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">
@@ -228,15 +236,17 @@ export default function SitesCostDashboard() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono text-[11px] text-slate-700">{wf.conversationId.slice(0, 16)}</span>
                         <span className="tabular-nums font-medium text-slate-900">
-                          Total {formatSeconds(wf.totalDurationMs)}
+                          Calls running {formatElapsed(wf.busyMs)} · first call to last {formatElapsed(wf.spanMs)}
                           {wf.hasCost ? ` · ${formatUsd(wf.totalCostUsd)}` : ''}
                         </span>
                       </div>
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {wf.stages.map((st, idx) => (
-                          <span key={`${wf.conversationId}-${idx}`} className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700">
+                          <span key={`${wf.conversationId}-${idx}`} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${st.outcome === 'error' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'}`}>
                             <span className="font-semibold uppercase text-[10px]">{st.kind}</span>
+                            <span>{providerLabel(st.provider)}</span>
                             <span>{formatSeconds(st.durationMs)}</span>
+                            {st.outcome === 'error' && <span className="font-semibold">{st.errorCode || 'failed'}</span>}
                             {st.cacheHit && <span className="text-emerald-700">cache</span>}
                             {st.speedFactor != null && <span className="text-slate-500">({st.speedFactor}× RT)</span>}
                           </span>
@@ -273,9 +283,9 @@ export default function SitesCostDashboard() {
                     </div>
                     <div className="tabular-nums text-slate-600">
                       {entry.durationMs != null ? `${formatSeconds(entry.durationMs)}` : ''}
-                      {entry.speedFactor != null ? ` (${entry.speedFactor}× RT)` : ''}
+                      {isMeasuredTranscription(entry) && entry.speedFactor != null ? ` (${entry.speedFactor}× RT)` : ''}
                       {entry.ttftMs != null ? ` (1st ${formatSeconds(entry.ttftMs)})` : ''}
-                      {entry.totalTokens > 0 ? ` · ${formatNumber(entry.totalTokens)} tok` : ''}
+                      {entryTokenCounts(entry).total > 0 ? ` · ${formatNumber(entryTokenCounts(entry).total)} tok` : ''}
                       {entry.cacheReadTokens > 0 ? ` · ${formatNumber(entry.cacheReadTokens)} cached` : ''}
                       {entry.nodes != null ? ` · ${entry.nodes} nodes` : ''}
                       {entry.coveragePct != null ? ` · ${entry.coveragePct}% cov` : ''}

@@ -108,9 +108,11 @@ export function invalidCompletionDetail(payload) {
   return ` Validation failed at ${stage}${rule}${stop}${outputTokens ? ` after ${outputTokens} output tokens` : ''}.`;
 }
 
+// cache_read_tokens / cache_write_tokens: Anthropic attempts only (its input_tokens leaves cached prompt tokens out).
 const ATTEMPT_FIELDS = { backend: 'string', model: 'string', task: 'string', outcome: 'string', stage: 'string', rule: 'string',
   reason: 'string', stop_reason: 'string', request_id: 'string', error_name: 'string', error_cause: 'string',
-  duration_ms: 'number', input_tokens: 'number', output_tokens: 'number', max_output_tokens: 'number', upstream_status: 'number' };
+  duration_ms: 'number', input_tokens: 'number', output_tokens: 'number', cache_read_tokens: 'number', cache_write_tokens: 'number',
+  max_output_tokens: 'number', upstream_status: 'number' };
 
 /** The Worker's content-free attempt records, keeping only known fields of the expected type. */
 export function publicAttempts(value) {
@@ -284,8 +286,14 @@ async function readClientEventStream(response, signal, onEvent) {
   return completedPayload;
 }
 
+/**
+ * context.conversationId files this call in the local cost ledger under its conversation when the source is
+ * only part of one (a detail segment carries its own id). It is never sent: the body copies only task,
+ * topics and glossary from context.
+ */
 export async function generateOrderedRecordingMap(source, signal, routes, guidance, context = {}) {
   createRecordingTranscript(source);
+  const ledgerConversationId = context.conversationId || source?.recordingId || '';
   const body = JSON.stringify({ source, routes, guidance, ...(context.task ? { task: context.task } : {}),
     ...(context.topics ? { topics: context.topics } : {}), ...(context.glossary ? { glossary: context.glossary } : {}) });
   if (new TextEncoder().encode(body).byteLength > 512 * 1024) throw new Error('This finalized transcript is too large for generation. Keep its local download.');
@@ -313,7 +321,7 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
     const coveragePct = cov?.total_turns ? Math.round((cov.covered_turns / cov.total_turns) * 100) : null;
     recordSitesCostEntry({
       provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts), kind: context.task || 'map',
-      conversationId: source?.recordingId || '',
+      conversationId: ledgerConversationId,
       requestId: payload.request_id, ttftMs, durationMs: Date.now() - startedAt, outcome: 'ok',
       nodes: result.bundle.graph_data?.length ?? null, coveragePct,
     });
@@ -322,7 +330,7 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
       ...(notes ? { boundaryNotes: notes, stubTopicIds: Array.isArray(payload.stub_topic_ids) ? payload.stub_topic_ids : [] } : {}),
       ...(Array.isArray(payload.glossary) ? { glossary: payload.glossary } : {}), attempts: publicAttempts(payload.attempts) };
   } catch (err) {
-    recordFailedCall(err, routes, context.task || 'map', startedAt, ttftMs, source?.recordingId);
+    recordFailedCall(err, routes, context.task || 'map', startedAt, ttftMs, ledgerConversationId);
     throw err;
   }
 }
@@ -350,9 +358,10 @@ async function postTask(body, signal, limit) {
 
 /**
  * Ask one provider route to audit transcript spans against map nodes. Findings come back in the
- * segment's local utterance IDs; the caller maps them to the full transcript.
+ * segment's local utterance IDs; the caller maps them to the full transcript. conversationId (the audited
+ * conversation, not the span) only files the call in the local cost ledger; it is never sent.
  */
-export async function auditRecordingMap(source, signal, route, nodes) {
+export async function auditRecordingMap(source, signal, route, nodes, { conversationId = '' } = {}) {
   createRecordingTranscript(source);
   const body = JSON.stringify({ source, routes: [route], task: 'audit', nodes });
   if (new TextEncoder().encode(body).byteLength > 512 * 1024) throw new Error('This audit request is too large. Audit fewer spans.');
@@ -361,9 +370,9 @@ export async function auditRecordingMap(source, signal, route, nodes) {
   try {
     payload = await postTask(body, signal, 2 * 1024 * 1024 + 1024);
     if (payload.task !== 'audit' || !Array.isArray(payload.findings) || payload.backend !== route.backend) throw unreadable();
-  } catch (err) { recordFailedCall(err, [route], 'audit', startedAt); throw err; }
+  } catch (err) { recordFailedCall(err, [route], 'audit', startedAt, null, conversationId); throw err; }
   recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts),
-    kind: 'audit', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
+    kind: 'audit', conversationId, requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
   return { findings: payload.findings, backend: payload.backend, model: payload.model,
     ...(payload.usage ? { usage: payload.usage } : {}),
     droppedRanges: payload.dropped_ranges || 0, unknownNodes: payload.unknown_nodes || 0, malformed: payload.malformed || 0,
@@ -395,9 +404,10 @@ export async function extractEpistemicMap(source, signal, routes, nodes) {
 /**
  * External verification of ONE explicitly-confirmed factual claim.
  * Sends ONLY the claim text (a minimal empty placeholder source satisfies request shape without
- * transmitting any transcript turns or speaker names).
+ * transmitting any transcript turns or speaker names). conversationId only files the call in the local
+ * cost ledger under the conversation the claim came from; it is never sent.
  */
-export async function verifyFactualClaim(claim, signal, routes) {
+export async function verifyFactualClaim(claim, signal, routes, { conversationId = '' } = {}) {
   const placeholderSource = { recordingId: 'claim-check', startedAt: Date.now(), complete: true, finalTokens: [{ text: 'claim', speaker: 's' }] };
   const body = JSON.stringify({ source: placeholderSource, routes, task: 'fact_check', claim });
   const startedAt = Date.now();
@@ -405,9 +415,9 @@ export async function verifyFactualClaim(claim, signal, routes) {
   try {
     payload = await postTask(body, signal, 256 * 1024);
     if (payload.task !== 'fact_check' || !payload.fact_check || !routes.some(route => route.backend === payload.backend)) throw unreadable();
-  } catch (err) { recordFailedCall(err, routes, 'fact_check', startedAt); throw err; }
+  } catch (err) { recordFailedCall(err, routes, 'fact_check', startedAt, null, conversationId); throw err; }
   recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts),
-    kind: 'fact_check', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
+    kind: 'fact_check', conversationId, requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
   return { factCheck: payload.fact_check, backend: payload.backend, model: payload.model,
     ...(payload.usage ? { usage: payload.usage } : {}),
     attempts: publicAttempts(payload.attempts) };

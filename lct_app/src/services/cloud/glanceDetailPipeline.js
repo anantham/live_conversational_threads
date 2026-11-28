@@ -374,6 +374,8 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       const retryNote = segment.retryOf ? retryGuidance(guidance, segment.retryOf) : guidance;
       result = await generate(segmentSource(source, segment, utteranceById), signal, routes, retryNote,
         { task: 'detail', topics: segment.topics, ...(base.glossary?.length ? { glossary: base.glossary } : {}),
+          // The cost ledger files every detail call under the whole conversation, not the segment (never sent).
+          conversationId: source.recordingId,
           onEvent: streamEvent => onProgress?.({ phase: 'stream', task: 'detail', segment: segment.label, segmentIndex: finished, totalSegments: total(), completedSegments: finished, topics: segment.topics.map(t => t.node_name), streamEvent }) });
     } catch (error) {
       // A cancelled run is not a provider failure: stop quietly.
