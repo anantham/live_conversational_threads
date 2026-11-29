@@ -8,6 +8,8 @@
 //   object or a body that is not JSON all raise reason 'bad_reply' and hand over to the next provider.
 //   A well-formed reply with no passages stays a no-speech result for this provider.
 // - Marks auth/quota/rate-limit/5xx/network/timeout errors with canTryNext=true for clean STT fallback.
+// - Only a failure of the request itself is a network failure. A fault raised after a good reply (in the caller's
+//   onTranscript, say) is reported as it is and never hands the file to another provider.
 // - Asks OpenRouter to route only to providers that do not keep or train on the data
 //   (data_collection: 'deny'), the setting a personal OpenRouter key gets on the text path.
 
@@ -223,9 +225,8 @@ export class OpenRouterFileSession {
       if (signal.aborted || error?.name === 'AbortError') {
         throw new DOMException('Aborted', 'AbortError');
       }
-      if (!error.canTryNext && error instanceof TypeError) {
-        error.canTryNext = true;
-      }
+      // Nothing here decides whether another provider may be tried: each failure above says so itself. A fault
+      // raised after a good reply (in the caller's onTranscript, say) is not a reason to send the audio elsewhere.
       this.onStage?.({ stage: 'error', message: error.message, startedAt: Date.now() });
       throw error;
     } finally {

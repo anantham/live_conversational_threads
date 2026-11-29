@@ -138,6 +138,25 @@ describe('openRouterFileSession', () => {
     }
   });
 
+  // 2026-11-29 review (ORA-10): every TypeError inside start() was classed as "could not reach OpenRouter" and handed
+  // the file to the next paid provider, including one raised by the caller after OpenRouter had answered and billed.
+  // Only a failure of the request itself is a network failure.
+  it('does not hand the file to another provider when the caller fails after a good reply', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reply('{"segments":[{"start":0,"end":1,"speaker":"Speaker 1","text":"Synthetic line."}]}') }));
+    try {
+      const bug = new TypeError('synthetic bug in the caller');
+      const onStage = vi.fn();
+      const session = new OpenRouterFileSession({ key: 'or-synthetic-key', onStage, onTranscript: () => { throw bug; } });
+      const caught = await session.start({ file: clip() }).then(() => null, error => error);
+      expect(caught).toBe(bug);
+      expect(caught.canTryNext).toBeUndefined();
+      // Reported to the page, not swallowed.
+      expect(onStage.mock.calls.map(([stage]) => [stage.stage, stage.message]).at(-1)).toEqual(['error', 'synthetic bug in the caller']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('reports a cancelled import as a cancellation, never as a provider to hand over from', async () => {
     vi.stubGlobal('fetch', vi.fn((_url, init) => new Promise((_resolve, reject) => {
       init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
