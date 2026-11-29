@@ -219,6 +219,32 @@ it('does not keep saying the visitor\'s key will be used once the check is out o
   expect(map()).toBe('Map making: Check is out of date');
   visibility.mockRestore();
 });
+// Test intent (review round 9): the same holds when the shared budget is paused instead of used up. The Site's
+// key is stopped, the visitor's own key later in the order is not, so "Map making: Paused" would be untrue.
+// The sentence must not say a limit was reached, because none was.
+it('says the visitor\'s key will be used when shared map making is paused and the order\'s status says so', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: true, shared_budget_available: false, personal: true, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : pausedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  const map = host.querySelector('button[aria-label^="Map making"]');
+  expect(map.getAttribute('aria-label')).toBe('Map making: Available with your key');
+  await act(async () => map.focus());
+  expect(shown('openrouter')).toBe('Map making: Available with your key Shared map making is paused on this Site. A map request will use your own key, which is also in your provider order.');
+  // Live transcription has no such order: its own pause stands.
+  expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Paused');
+  expect(fetch.mock.calls.filter(([path]) => path === '/api/cloud/map/status')).toHaveLength(1);
+});
+it('keeps "Paused" when the order\'s status does not say the visitor\'s key would serve', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: false, shared_budget_available: false, personal: false, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : pausedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  const map = host.querySelector('button[aria-label^="Map making"]');
+  expect(map.getAttribute('aria-label')).toBe('Map making: Paused');
+  await act(async () => map.focus());
+  expect(shown('openrouter')).toBe('Map making: Paused Shared map making is paused on this Site. You can still record audio.');
+});
 
 it('displays M5 Tailnet readiness and live TTFT, latency, token, and cumulative cost telemetry', async () => {
   await render({

@@ -20,14 +20,16 @@ const headlines = { checking: 'Checking', ready: 'Working', idle: 'Available', o
 const plain = {
   soniox: { checking: 'Checking live transcription.', idle: 'Live transcription is ready. It is confirmed once your first words arrive.', off: 'Live transcription is switched off on this site. You can still record audio.',
     limited: 'Live transcription has reached its shared limit. You can still record audio.', paused: 'Shared live transcription is paused on this Site. You can still record audio.', busy: 'Live transcription is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach live transcription. You can still record audio.' },
-  map: { checking: 'Checking map making.', idle: 'Maps can be made from your transcript.', ownKey: 'The Site\'s own key has reached its shared limit. A map request will use your own key, which is also in your provider order.', off: 'Map making is switched off on this site.',
+  map: { checking: 'Checking map making.', idle: 'Maps can be made from your transcript.', ownKey: 'The Site\'s own key has reached its shared limit. A map request will use your own key, which is also in your provider order.',
+    ownKeyPaused: 'Shared map making is paused on this Site. A map request will use your own key, which is also in your provider order.', off: 'Map making is switched off on this site.',
     limited: 'Map making has reached its shared limit. You can still record audio.', paused: 'Shared map making is paused on this Site. You can still record audio.', busy: 'Map making is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach map making. Recording and the transcript still work.' },
 };
-// The Site's own key is at a shared limit. The shared budget does not apply to a route on the visitor's own
-// key, so the order's own status says whether a map request would still be served (it would not at the
-// attempt limit, which applies to every route, or on a Site that does not accept personal keys).
+// The Site's own key is at a shared limit, or shared calls are paused. The shared budget does not apply to a
+// route on the visitor's own key, so the order's own status says whether a map request would still be served
+// (it would not at the attempt limit, which applies to every route, or on a Site that does not accept
+// personal keys).
 async function ownKeyWouldServe(health, routes, signal) {
-  if (!routes || !health.enabled || health.capacity !== 'exhausted') return false;
+  if (!routes || !health.enabled || !['exhausted', 'paused'].includes(health.capacity)) return false;
   try { return (await getOrderedMapStatus(signal, routes)).available === true; }
   catch { return false; } // Not known: the indicator keeps describing the Site's own key.
 }
@@ -144,11 +146,11 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   // The Site paused shared calls on purpose (its shared budget cannot be read). The check did reach the
   // service, so this is its own state and never "Not reachable".
   const paused = current?.capacity === 'paused';
-  // The Site's own key is at a shared limit, but the order's status says a map request would be served by
-  // the visitor's own key. "Not available right now" would be untrue then. Like "Available", this is a
-  // claim that something works, so an out-of-date check does not make it.
-  const ownKey = limited && current?.ownKeyServes === true;
-  const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited && !ownKey ? 'limited' : paused ? 'paused' : stale || current.capacity === 'busy' ? 'uncertain' : ownKey ? 'ownKey' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
+  // The Site's own key is at a shared limit or paused, but the order's status says a map request would be
+  // served by the visitor's own key. "Not available right now" and "Paused" would be untrue then. Like
+  // "Available", this is a claim that something works, so an out-of-date check does not make it.
+  const ownKey = (limited || paused) && current?.ownKeyServes === true;
+  const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited && !ownKey ? 'limited' : paused && !ownKey ? 'paused' : stale || current.capacity === 'busy' ? 'uncertain' : ownKey ? 'ownKey' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
   const busy = state === 'uncertain' && !stale;
   // The page uses this to stop promising a transcript once the shared limit is reached or shared calls
   // are paused. A failed attempt says nothing about either, so an "exhausted" or "paused" check is reported
@@ -157,7 +159,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   useEffect(() => { onState?.(reported); }, [reported, onState]);
   const headline = failed ? 'Last attempt failed' : isLocalM5 && !verified ? 'M5 Tailnet selected' : personal && !verified ? 'Personal key set' : state === 'uncertain' ? (busy ? 'Busy' : 'Check is out of date') : headlines[state];
   const copy = plain[service === 'soniox' || isLocalM5 ? 'soniox' : 'map'];
-  const summary = failed || verified ? result.detail || (failed ? 'The last attempt did not finish.' : 'Working this session.') : isLocalM5 ? 'Live transcription in 6-second parts on your M5 server ($0.00). It is checked when you start; if it cannot be reached, nothing is sent to it.' : personal ? 'Check this key from Providers in Settings.' : copy[state === 'uncertain' ? (busy ? 'busy' : 'stale') : state];
+  const summary = failed || verified ? result.detail || (failed ? 'The last attempt did not finish.' : 'Working this session.') : isLocalM5 ? 'Live transcription in 6-second parts on your M5 server ($0.00). It is checked when you start; if it cannot be reached, nothing is sent to it.' : personal ? 'Check this key from Providers in Settings.' : copy[state === 'uncertain' ? (busy ? 'busy' : 'stale') : state === 'ownKey' && paused ? 'ownKeyPaused' : state];
   return <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onFocus={() => setOpen(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }}>
     <button type="button" aria-label={`${label}: ${headline}${micSilent ? '. No sound is reaching the microphone' : ''}`} aria-expanded={open} aria-controls={`status-${service}`} onClick={() => setOpen(true)} className="flex h-11 w-8 flex-col items-center justify-center gap-1 rounded-lg text-slate-500 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-slate-700"><Icon size={15} aria-hidden="true" /><MicLevelMeter stream={micStream || null} onSilentChange={reportMicSilent} /><span aria-hidden="true" className={`h-2 w-2 rounded-full ${colors[state]}`} /></button>
     {open && <div id={`status-${service}`} className="absolute bottom-full left-0 z-[70] w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-slate-200 bg-white p-4 text-xs leading-5 text-slate-600 shadow-lg">

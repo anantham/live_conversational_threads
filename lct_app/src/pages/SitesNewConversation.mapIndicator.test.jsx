@@ -22,6 +22,8 @@ const siteThenOwn = order([{ backend: 'openrouter', model: '' }, { backend: 'ant
 const siteOnly = order([{ backend: 'openrouter', model: '' }]);
 const healthy = service => ({ service, enabled: true, reachable: true, available: true, allowance: 'unknown', checked_at: Date.now(), detail: 'API responded.' });
 const exhausted = detail => ({ service: 'openrouter', enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'exhausted', detail, checked_at: Date.now() });
+const pausedHealth = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'paused',
+  detail: 'Shared calls are paused: the shared budget setting is not valid.', checked_at: Date.now() });
 const mapStatus = extra => ({ available: true, personal: true, audience: 'public', providers: {
   openrouter: { enabled: true, model: 'fixture/model', provider: 'Fixture', fallback_models: [] },
   anthropic: { enabled: true, model: 'claude-site', provider: 'Anthropic', fallback_models: [] } }, ...extra });
@@ -110,6 +112,35 @@ describe('the map indicator with the Site key first and the visitor\'s own key l
   });
 });
 
+// Test intent (review round 9): a paused shared budget stops the Site's key in the same way a used-up one
+// does, and leaves the visitor's own key alone in the same way. "Map making: Paused" is then as untrue as
+// "Not available right now" was. No limit was reached, so the sentence must not say one was.
+describe('the map indicator while the shared budget is paused', () => {
+  beforeEach(() => { health = () => json(pausedHealth('openrouter')); });
+
+  it('does not say map making is paused when the visitor\'s own key would serve', async () => {
+    await mount(siteThenOwn);
+    expect(indicator().getAttribute('aria-label')).toBe('Map making: Available with your key');
+    const shown = await popover();
+    expect(shown).toContain('Shared map making is paused on this Site. A map request will use your own key, which is also in your provider order.');
+    expect(shown).not.toMatch(/Map making: Paused|shared limit|record audio/);
+    expect(indicator().querySelector('span').className).not.toMatch(/amber|rose/);
+    expect(calls('/api/cloud/map/status')).toHaveLength(1);
+  });
+
+  it('keeps "Paused" on a Site that does not accept personal keys', async () => {
+    status = () => json(mapStatus({ shared_budget_available: false, personal: false }));
+    await mount(siteThenOwn);
+    expect(indicator().getAttribute('aria-label')).toBe('Map making: Paused');
+  });
+
+  it('keeps "Paused" with only the Site key in the order, and asks nothing more', async () => {
+    await mount(siteOnly);
+    expect(indicator().getAttribute('aria-label')).toBe('Map making: Paused');
+    expect(calls('/api/cloud/map/status')).toHaveLength(0);
+  });
+});
+
 describe('the map indicator with only the Site key in the order', () => {
   it('still says "Not available right now" for a used-up shared budget, and asks nothing more', async () => {
     await mount(siteOnly);
@@ -122,14 +153,12 @@ describe('the map indicator with only the Site key in the order', () => {
 // the Site pauses both, so a visitor with no key of their own is told live transcription is closed and is
 // offered audio only. The map indicator on that same page must not then say the transcript still works.
 describe('the page while a paused shared budget has closed both shared services', () => {
-  const paused = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'paused',
-    detail: 'Shared calls are paused: the shared budget setting is not valid.', checked_at: Date.now() });
   beforeEach(() => {
     Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function () { this.open = true; } });
     Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function () { this.open = false; } });
     vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
-    health = () => json(paused('openrouter'));
-    otherHealth = service => json(paused(service));
+    health = () => json(pausedHealth('openrouter'));
+    otherHealth = service => json(pausedHealth(service));
   });
 
   it('says nothing on the map indicator that the page contradicts', async () => {
