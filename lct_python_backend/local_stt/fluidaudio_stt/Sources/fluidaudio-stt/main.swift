@@ -15,9 +15,6 @@ let modelsParent = URL(fileURLWithPath: NSHomeDirectory())
     .appendingPathComponent("Library/Application Support/FluidAudio/Models")
 let modelDir = modelsParent.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml")
 
-/// Port 5096 unless FLUIDAUDIO_STT_PORT names another (used to run a second
-/// copy beside the live service when checking a change).
-let port: UInt16 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_PORT"].flatMap { UInt16($0) } ?? 5096
 let engineName = "fluidaudio-parakeet"
 let modelName = "parakeet-tdt-0.6b-v3"
 
@@ -25,6 +22,48 @@ func log(_ msg: String) {
     let ts = ISO8601DateFormatter().string(from: Date())
     FileHandle.standardError.write("[\(ts)] \(msg)\n".data(using: .utf8)!)
 }
+
+// MARK: - Settings (read once, before anything listens)
+
+/// Stop the server at startup. A setting that is present but cannot be used must never quietly become the
+/// default: the default port is the live service's own, and the default address is every interface.
+func refuseToStart(_ message: String) -> Never {
+    log("FATAL: \(message)")
+    exit(1)
+}
+
+let environment = ProcessInfo.processInfo.environment
+
+/// A whole number from the environment; `fallback` only when the variable is not set at all.
+func wholeNumberSetting(_ name: String, default fallback: Int, allowed: ClosedRange<Int>) -> Int {
+    guard let raw = environment[name] else { return fallback }
+    guard let value = Int(raw), allowed.contains(value) else {
+        refuseToStart("\(name)='\(raw)' is not a whole number from \(allowed.lowerBound) to \(allowed.upperBound). "
+            + "Correct it, or unset it to use \(fallback).")
+    }
+    return value
+}
+
+/// Port 5096 unless FLUIDAUDIO_STT_PORT names another (used to run a second
+/// copy beside the live service when checking a change).
+let port = UInt16(wholeNumberSetting("FLUIDAUDIO_STT_PORT", default: 5096, allowed: 1...65535))
+
+/// The IPv4 address to listen on, from FLUIDAUDIO_STT_BIND_ADDRESS. Not set means every interface (0.0.0.0),
+/// which is how other machines on the tailnet reach this service at <tailnet address>:<port>.
+/// A value must be a dotted IPv4 address. A host name, an IPv6 address or a stray space used to be taken
+/// as "every interface" without a word, while the log said localhost.
+let bindSetting = environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
+let bindAddress: in_addr = {
+    var parsed = in_addr(s_addr: INADDR_ANY)
+    if let bindSetting, inet_pton(AF_INET, bindSetting, &parsed) != 1 {
+        refuseToStart("FLUIDAUDIO_STT_BIND_ADDRESS='\(bindSetting)' is not an IPv4 address such as 127.0.0.1. "
+            + "Correct it, or unset it to listen on every interface.")
+    }
+    return parsed
+}()
+
+/// Where the server listens, for the log.
+let listenText = "\(bindSetting ?? "0.0.0.0"):\(port)\(bindSetting == nil ? " (every interface)" : "")"
 
 // MARK: - JSON response shapes (match the mlx-whisper server exactly)
 
@@ -372,7 +411,7 @@ func jsonResponse(_ code: Int, _ reason: String, data: Data) -> HttpResponse {
 /// browsers never send one. An empty value allows no origin.
 /// This governs who may READ a reply. It is not access control: a page can
 /// still send a plain multipart POST that the server will run.
-let corsOriginsSetting = (ProcessInfo.processInfo.environment["LOCAL_STT_CORS_ORIGINS"] ?? "*")
+let corsOriginsSetting = (environment["LOCAL_STT_CORS_ORIGINS"] ?? "*")
     .trimmingCharacters(in: .whitespaces)
 let corsAllowlist = Set(
     corsOriginsSetting.split(separator: ",")
@@ -632,12 +671,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 
 // Start the HTTP server immediately so /health is reachable while models load.
 do {
-    server.listenAddressIPv4 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
+    // bindSetting was checked where bindAddress is set: Swifter binds every interface for a value it cannot parse.
+    server.listenAddressIPv4 = bindSetting
     try server.start(port, forceIPv4: true)
-    log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
+    log("fluidaudio-stt listening on http://\(listenText)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
 } catch {
-    log("FATAL: failed to bind port \(port): \(error)")
-    exit(1)
+    refuseToStart("failed to bind \(listenText): \(error)")
 }
 
 // Step 1: Load diarizer models (downloads from HuggingFace on first run,
