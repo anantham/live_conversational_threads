@@ -167,6 +167,75 @@ func extractAudioSamples(from url: URL) -> [Float]? {
     return Array(UnsafeBufferPointer(start: ch, count: Int(outBuf.frameLength)))
 }
 
+// MARK: - Storing and converting an upload
+
+/// Extensions an upload's own file name may keep on disk; any other name is stored as ".bin".
+/// The name comes from the uploader and both decoders read an extension as a hint. ffmpeg treats a text file
+/// as an HLS playlist, which lists other files for it to read, only when it is called .m3u8 or .m3u.
+/// CoreAudio opens every format below by content alone, so the extension is a convenience, never a need.
+let storedExtensions: Set<String> = ["wav", "mp3", "m4a", "mp4", "flac", "ogg", "webm"]
+
+func storedExtension(forUploadNamed name: String?) -> String {
+    let given = ((name ?? "") as NSString).pathExtension.lowercased()
+    return storedExtensions.contains(given) ? given : "bin"
+}
+
+/// The only container formats ffmpeg may read an upload as: what the browsers' MediaRecorder produces
+/// (WebM/Opus, Ogg/Opus, MP4/AAC) and the file types the clients import (MP3, WAV, M4A, FLAC).
+/// Each of these holds its own audio. ffmpeg also understands playlists and scripts (hls, concat, dash, sdp, ...)
+/// that tell it to open OTHER files or addresses; with one of those an upload of a few lines of text got a
+/// private recording on this disk transcribed and returned. The list is an allowlist so that a format added
+/// to ffmpeg later is refused until someone decides about it.
+/// QuickTime/MP4 files can also point at another file (a data reference); ffmpeg skips those unless
+/// -enable_drefs is given, which it never is here.
+let transcodeFormats = "matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2,mp3,wav,flac"
+
+/// How long ffmpeg may take over one upload before it is killed.
+let transcodeTimeoutSeconds = 120
+
+/// Fixed places, never $PATH. Looked up for each use, so /health tells the truth after an install or removal.
+func ffmpegPath() -> String? {
+    ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+}
+
+enum TranscodeOutcome {
+    case converted
+    case noFFmpeg
+    case couldNotStart(Error)
+    case refused(exitStatus: Int32)
+    case timedOut
+}
+
+/// Convert an upload CoreAudio cannot open to 16 kHz mono WAV. Returns only once ffmpeg has exited.
+func transcodeToWav(from input: URL, to output: URL) -> TranscodeOutcome {
+    guard let ffmpeg = ffmpegPath() else { return .noFFmpeg }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: ffmpeg)
+    process.arguments = [
+        "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        // Input options: read plain files only, and only as one of the container formats above.
+        "-protocol_whitelist", "file", "-format_whitelist", transcodeFormats,
+        "-i", input.path,
+        "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", output.path,
+    ]
+    let exited = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in exited.signal() }
+    do {
+        try process.run()
+    } catch {
+        return .couldNotStart(error)
+    }
+    if exited.wait(timeout: .now() + .seconds(transcodeTimeoutSeconds)) == .timedOut {
+        // SIGKILL, not SIGTERM: ffmpeg catches SIGTERM and can sit on it (seen: still running 6 s later),
+        // and a stopped process does not act on it at all. There is nothing of ffmpeg's to save.
+        kill(process.processIdentifier, SIGKILL)
+        exited.wait()
+        return .timedOut
+    }
+    return process.terminationStatus == 0 ? .converted : .refused(exitStatus: process.terminationStatus)
+}
+
 // MARK: - ASR service (warm, persistent)
 
 actor TranscriptionService {
@@ -366,6 +435,8 @@ server["/health"] = withCORS { _ in
         "engine": engineName,
         "model": modelName,
         "diarization": hasDiarizer ? "ready" : "unavailable",
+        // Without ffmpeg only what CoreAudio opens can be transcribed: Chrome's WebM slices cannot.
+        "transcoder": ffmpegPath() != nil ? "ffmpeg" : "unavailable",
     ]
     return jsonResponse(ready ? 200 : 503, ready ? "OK" : "Service Unavailable", body)
 }
@@ -395,12 +466,10 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.lowercased() == "true" } ?? false
 
-    // Persist uploaded bytes preserving extension; transcode WebM/Ogg/Opus (e.g. Chrome MediaRecorder
-    // live slices) to 16 kHz mono WAV via ffmpeg when CoreAudio cannot open the upload natively.
-    let rawExt = (filePart.fileName as NSString?)?.pathExtension.lowercased() ?? ""
-    let safeExt = rawExt.isEmpty || rawExt.count > 8 ? "bin" : rawExt
+    // Store the upload, then make sure it is audio this server can read before any model sees it.
+    let uploadName = filePart.fileName ?? "?"
     let rawURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("fa-stt-raw-\(UUID().uuidString).\(safeExt)")
+        .appendingPathComponent("fa-stt-raw-\(UUID().uuidString).\(storedExtension(forUploadNamed: filePart.fileName))")
     let wavURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("fa-stt-\(UUID().uuidString).wav")
     defer {
@@ -414,29 +483,37 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         log("transcribe: failed to write temp file: \(error)")
         return jsonResponse(500, "Internal Server Error", ["error": "failed to buffer upload"])
     }
+    log("transcribe: \(uploadName) bytes=\(filePart.body.count) diarize=\(diarizeRequested) stored as \(rawURL.lastPathComponent)")
 
+    // CoreAudio first; ffmpeg only for what CoreAudio cannot open (WebM/Opus from Chrome's MediaRecorder).
+    // An upload neither can turn into audio is refused here, with the reason, instead of being handed on.
     var tmpURL = rawURL
-    if (try? AVAudioFile(forReading: rawURL)) == nil {
-        let ffmpegPaths = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
-        if let ffmpeg = ffmpegPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: ffmpeg)
-            proc.arguments = ["-y", "-hide_banner", "-loglevel", "error", "-i", rawURL.path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavURL.path]
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                if proc.terminationStatus == 0 {
-                    tmpURL = wavURL
-                } else {
-                    log("transcribe: ffmpeg exited with \(proc.terminationStatus) for \(filePart.fileName ?? "?")")
-                }
-            } catch {
-                log("transcribe: ffmpeg failed to launch: \(error)")
-            }
+    var audio = try? AVAudioFile(forReading: rawURL)
+    if audio == nil {
+        switch transcodeToWav(from: rawURL, to: wavURL) {
+        case .converted:
+            tmpURL = wavURL
+            audio = try? AVAudioFile(forReading: wavURL)
+        case .noFFmpeg:
+            log("transcribe: \(uploadName) needs converting and no ffmpeg is installed (looked in /opt/homebrew/bin, /usr/local/bin, /usr/bin)")
+            return jsonResponse(500, "Internal Server Error", ["error": "this upload needs converting and the server has no ffmpeg"])
+        case .couldNotStart(let error):
+            log("transcribe: ffmpeg failed to launch for \(uploadName): \(error)")
+            return jsonResponse(500, "Internal Server Error", ["error": "the server could not start ffmpeg to convert this upload"])
+        case .refused(let exitStatus):
+            log("transcribe: ffmpeg refused \(uploadName) (exit \(exitStatus))")  // refused below, with the rest
+        case .timedOut:
+            log("transcribe: ffmpeg did not finish \(uploadName) within \(transcodeTimeoutSeconds) s and was killed")
+            return jsonResponse(503, "Service Unavailable",
+                                ["error": "converting the upload did not finish within \(transcodeTimeoutSeconds) s and was stopped"])
         }
     }
-
-    log("transcribe: \(filePart.fileName ?? "?") bytes=\(filePart.body.count) diarize=\(diarizeRequested)")
+    // No audio: neither decoder could read the upload, or one read it and found no samples (ffmpeg exits 0
+    // with a WAV header and nothing after it for an input whose audio it would not read).
+    guard let audio, audio.length > 0 else {
+        log("transcribe: \(uploadName) is not audio this server can decode")
+        return jsonResponse(415, "Unsupported Media Type", ["error": "the upload is not audio this server can decode"])
+    }
 
     // Run ASR and (optionally) diarization concurrently.
     let asrBox = ResultBox<ASRResult>()

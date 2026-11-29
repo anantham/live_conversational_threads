@@ -10,7 +10,8 @@ Test intent:
   upload that is not audio gets 415.
 - A conversion that stops making progress is killed at the time limit and reported, with no ffmpeg left behind.
 - A recording in progress keeps its speaker tracker when other callers ask for new ones.
-- A setting that cannot be used stops the server at startup (with --binary).
+- A setting that cannot be used stops the server at startup, and a server without ffmpeg says so on /health
+  and in the reply (both with --binary).
 
 Start a build of this directory on loopback, beside the live service and never in its place:
 
@@ -143,6 +144,10 @@ class Assets:
         return self.spoken("speech.webm", "This is a synthetic test recording. The quick brown fox jumps over the lazy dog.",
                            "-c:a", "libopus", "-b:a", "24k")
 
+    def speech_wav(self):
+        return self.spoken("speech.wav", "This is a synthetic test recording. The quick brown fox jumps over the lazy dog.",
+                           "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le")
+
     def marker_m4a(self):
         return self.spoken("marker.m4a", "Synthetic marker phrase. Purple elephant seventeen walks at midnight.",
                            "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart")
@@ -224,6 +229,15 @@ def check_concat_script(target, args, assets):
 def check_not_audio(target, args, assets):
     reply = upload(target, "slice-1.webm", os.urandom(4096), timeout=30)
     report(reply.status == 415, "not_audio_refused", f"4 KiB of random bytes named slice-1.webm -> {reply.describe()}")
+
+
+def check_empty_audio(target, args, assets):
+    header_only = (b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little")
+                   + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16000).to_bytes(4, "little")
+                   + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+                   + b"data" + (0).to_bytes(4, "little"))
+    reply = upload(target, "empty.wav", header_only, timeout=30)
+    report(reply.status == 415, "empty_audio_refused", f"a WAV header with no samples -> {reply.describe()}")
 
 
 def check_oversized(target, args, assets):
@@ -349,10 +363,49 @@ def check_long_head(target, args, assets):
            f"1 MiB header line with no end -> {reply.describe()}; server alive after: {alive}")
 
 
+def clean_environment(**settings):
+    return {**{key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TMPDIR", "PATH") if key in os.environ}, **settings}
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def check_no_ffmpeg(target, args, assets):
+    """Start the build once more with ffmpeg hidden from it: a sandbox whose one rule denies the three places
+    the server looks, and what they point at."""
+    places = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+    hidden = " ".join(f'(literal "{path}")' for path in {*places, *(os.path.realpath(p) for p in places)})
+    port = free_port()
+    copy = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", f"(version 1)(allow default)(deny file-read* process-exec {hidden})", args.binary],
+                            env=clean_environment(FLUIDAUDIO_STT_PORT=str(port), FLUIDAUDIO_STT_BIND_ADDRESS="127.0.0.1"),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        there = ("127.0.0.1", port)
+        deadline = time.monotonic() + 180
+        while not healthy(there)[0]:
+            if copy.poll() is not None or time.monotonic() > deadline:
+                report(None, "no_ffmpeg", "the copy with ffmpeg hidden did not become ready")
+                return
+            time.sleep(1)
+        state = healthy(there)[1].json().get("transcoder")
+        report(state == "unavailable", "no_ffmpeg_health_says_so", f"/health transcoder: {state!r}")
+        reply = upload(there, "slice-1.webm", assets.read(assets.speech_webm()))
+        report(reply.status == 500 and "ffmpeg" in str(reply.json().get("error")), "no_ffmpeg_webm_reported",
+               f"WebM/Opus without ffmpeg -> {reply.describe()}")
+        reply = upload(there, "speech.wav", assets.read(assets.speech_wav()))
+        report(reply.status == 200 and "quick brown fox" in str(reply.json().get("text", "")).lower(), "no_ffmpeg_wav_still_works",
+               f"WAV without ffmpeg -> {reply.describe()}")
+    finally:
+        copy.kill()
+        copy.wait()
+
+
 def start_and_expect_refusal(args, name, env, variable):
     """The copy must stop by itself, say which setting it could not use, and never listen."""
-    clean = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TMPDIR", "PATH") if key in os.environ}
-    process = subprocess.Popen([args.binary], env={**clean, **env}, stdin=subprocess.DEVNULL,
+    process = subprocess.Popen([args.binary], env=clean_environment(**env), stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         _, stderr = process.communicate(timeout=5)
@@ -372,10 +425,7 @@ def check_startup(target, args, assets):
     for value in (" 5297", "5297 ", "65536", "5o97", "0", ""):
         start_and_expect_refusal(args, f"bad_port_{value!r}_refuses_to_start",
                                  {"FLUIDAUDIO_STT_PORT": value, "FLUIDAUDIO_STT_BIND_ADDRESS": "192.0.2.1"}, "FLUIDAUDIO_STT_PORT")
-    free = socket.socket()
-    free.bind(("127.0.0.1", 0))
-    port = str(free.getsockname()[1])
-    free.close()
+    port = str(free_port())
     for value in ("localhost", "127.0.0.1 ", "::1", "127.1", "100.64.0.1x", ""):
         start_and_expect_refusal(args, f"bad_bind_{value!r}_refuses_to_start",
                                  {"FLUIDAUDIO_STT_PORT": port, "FLUIDAUDIO_STT_BIND_ADDRESS": value}, "FLUIDAUDIO_STT_BIND_ADDRESS")
@@ -398,6 +448,7 @@ CHECKS = {
     "playlist": check_playlist,
     "concat": check_concat_script,
     "not_audio": check_not_audio,
+    "empty_audio": check_empty_audio,
     "oversized": check_oversized,
     "overlong": check_overlong,
     "trackers": check_trackers,
@@ -405,6 +456,7 @@ CHECKS = {
     "frozen": check_frozen_transcode,
     "absurd_length": check_absurd_length,
     "startup": check_startup,
+    "no_ffmpeg": check_no_ffmpeg,
 }
 
 
@@ -436,8 +488,8 @@ def main():
 
     assets = Assets()
     for name in names:
-        if name == "startup" and not args.binary:
-            report(None, "startup", "no --binary given, so the startup refusals were not checked")
+        if name in ("startup", "no_ffmpeg") and not args.binary:
+            report(None, name, "no --binary given, so this was not checked")
             continue
         try:
             CHECKS[name](target, args, assets)
