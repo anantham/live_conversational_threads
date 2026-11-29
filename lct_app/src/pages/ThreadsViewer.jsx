@@ -88,6 +88,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const [epistemicRunning, setEpistemicRunning] = useState(false);
   const [epistemicError, setEpistemicError] = useState("");
   const [verifyingClaimId, setVerifyingClaimId] = useState(null);
+  // Why a claim check gave no result. Not part of libraryStatus: a save and a claim check can each fail on
+  // the same map, and neither message may replace the other.
+  const [claimNotice, setClaimNotice] = useState("");
   const location = useLocation();
   const navigate = useNavigate();
   const { artifactId, publicId } = useParams();
@@ -122,6 +125,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     verifyControllerRef.current = null;
     epistemicControllerRef.current = null;
     setVerifyingClaimId(null);
+    setClaimNotice("");
     setEpistemicRunning(false);
     setEpistemicError("");
     bundleRef.current = next;
@@ -704,7 +708,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     if (!current || !epistemicRoutes.length || verifyingClaimId || epistemicRunning
       || verifyControllerRef.current || epistemicControllerRef.current) return false;
     if (findClaimIndex(current, claimId, claimText) < 0) {
-      setLibraryStatus((status) => ({ ...status, state: "error", message: "This claim could not be matched to exactly one claim in this map. Nothing was sent. Run the lenses again to check it." }));
+      setClaimNotice("This claim could not be matched to exactly one claim in this map. Nothing was sent. Run the lenses again to check it.");
       return false;
     }
     const epoch = mapEpochRef.current;
@@ -713,6 +717,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     const controller = new AbortController();
     verifyControllerRef.current = controller;
     setVerifyingClaimId(claimId);
+    setClaimNotice("");
     try {
       const res = await verifyFactualClaim(claimText, controller.signal, epistemicRoutes);
       // A different map is shown now (switching aborts this request): the result belongs to the old map.
@@ -727,7 +732,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       // Merge onto the map as it is now, so edits made while the check ran are kept.
       const updated = withClaimEvidence(bundleRef.current, claimId, external, { analyzedAt });
       if (!updated) {
-        setLibraryStatus({ state: "error", message: "The claim check finished, but that claim is no longer in this map, so the result was not kept." });
+        setClaimNotice("The claim check finished, but that claim is no longer in this map, so the result was not kept.");
         return true;
       }
       commitEdit(updated);
@@ -738,7 +743,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     } catch (cause) {
       if (mapEpochRef.current !== epoch) return true;
       console.error("[ThreadsViewer] External claim check failed:", cause);
-      setLibraryStatus({ state: "error", message: `External claim check could not finish: ${String(cause?.message || cause)}` });
+      setClaimNotice(`External claim check could not finish: ${String(cause?.message || cause)}`);
       return true;
     } finally {
       if (mapEpochRef.current === epoch) {
@@ -887,10 +892,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // ---- Loaded state: the map ----------------------------------------------
   const hasThreads = Array.isArray(bundle.conversation_threads) && bundle.conversation_threads.length > 0;
   const refreshFromDrive = !publicId && driveFileId ? () => setDriveRefreshRequested(true) : undefined;
-  const sourceNotice = privateMode
+  const originNotice = privateMode
     ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Private cloud copy · edits stay in this view</span><button type="button" onClick={onPrivateClose} className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700">Close private conversation</button></div>
     : ephemeral ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Generated map · kept in this view · not saved</span><button type="button" className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" onClick={downloadMap}>Download map</button></div>
       : publicId && <div className="shrink-0 border-b border-slate-200 bg-amber-50 px-4 py-2 text-xs text-slate-700">Public copy · visible to everyone · edits stay in this view</div>;
+  // Shown in every layout, so a claim check that ends after the reader changed view still says so.
+  const sourceNotice = <>
+    {originNotice}
+    {claimNotice && <p role="alert" className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 sm:px-5">{claimNotice}</p>}
+  </>;
   const namesStayInView = privateMode || ephemeral || Boolean(publicId);
   const renderedViewMode = !compactViewer && viewMode === "cards" ? "graph" : viewMode;
   const renderSourcePanel = (node) => sourceTextSelection || !selectYouTubeRef(bundle)

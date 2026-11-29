@@ -181,9 +181,9 @@ it('drops a claim check from a map that is no longer open, even when another map
   expect(spies.remember.mock.calls.some(([saved]) => saved.epistemic?.factual_claims?.[0]?.external_evidence)).toBe(false);
 });
 
-const openOther = async (title = 'Other map') => {
+const openOther = async (title = 'Other map', id = 'fixture-other-map') => {
   await click('Open another file');
-  const other = { ...context.bundle, conversation_id: 'fixture-other-map', conversation_title: title };
+  const other = { ...context.bundle, conversation_id: id, conversation_title: title };
   await act(async () => {
     const input = host.querySelector('input[type="file"]');
     const file = new File([JSON.stringify(other)], 'other.threads');
@@ -334,14 +334,53 @@ it('keeps one notice for each map, even when two have the same title', async () 
   expect(host.querySelectorAll('[role="alert"] p')).toHaveLength(2);
 });
 
-// The copy on this device may be newer (the map was reopened), so the notice must not say it is gone.
-it('says only what a failed late save proves', async () => {
+// Reopening the same conversation from a copy without the edit saves a map that lacks it, so that save must
+// not silence the failure, and the notice must not say the copy is gone.
+it('keeps the notice, and says only what it proves, when the same conversation is reopened and saved', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const save = await startSave('stub react');
-  await openOther();
+  await openOther('First map', context.bundle.conversation_id);
+  expect(host.textContent).toContain('Saved on this device');
+  expect(shown('reactions')).toBe('0');
   await act(async () => save.reject(new Error('Synthetic storage failure')));
   const text = host.querySelector('[role="alert"] p').textContent;
   expect(text).toBe('A save of “First map” failed after you left it. Its copy on this device may be missing, or may lack what you last changed.');
+});
+
+const alerts = () => [...host.querySelectorAll('[role="alert"]')].map(node => node.textContent);
+// Each outcome of a claim check that is not a result, after an edit of the same map could not be saved.
+it.each([
+  ['a claim that is refused', 'Nothing was sent', () => { context.bundle.epistemic.factual_claims.push({ ...context.bundle.epistemic.factual_claims[0] }); }],
+  ['a check that fails', 'External claim check could not finish', () => spies.verify.mockRejectedValue(new Error('Synthetic refusal'))],
+])('keeps the unsaved-edit warning when %s is reported', async (_name, message, arrange) => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  arrange();
+  await act(async () => root.render(<ThreadsViewer />));
+  spies.remember.mockRejectedValueOnce(new Error('Synthetic storage failure'));
+  await click('stub react');
+  await click('stub verify');
+  expect(alerts().some(text => text.includes('Reaction added here but could not be saved. Download the map'))).toBe(true);
+  expect(alerts().some(text => text.includes(message))).toBe(true);
+});
+
+it('keeps the refusal when a save that was running finishes, and clears it with the map', async () => {
+  context.bundle.epistemic.factual_claims.push({ ...context.bundle.epistemic.factual_claims[0] });
+  const save = await startSave('stub react');
+  await click('stub verify');
+  await act(async () => save.resolve({ id: 'fixture-saved' }));
+  expect(alerts().some(text => text.includes('Nothing was sent'))).toBe(true);
+  await openOther();
+  expect(alerts()).toEqual([]);
+});
+
+it('clears an earlier claim-check message when a check works', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  spies.verify.mockRejectedValueOnce(new Error('Synthetic refusal')).mockResolvedValue({ factCheck, backend: 'anthropic', model: 'claude-test' });
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub verify');
+  expect(alerts().some(text => text.includes('could not finish'))).toBe(true);
+  await click('stub verify');
+  expect(alerts()).toEqual([]);
 });
 
 // A page that is slow to appear: React then yields between committing it and running passive cleanups.
