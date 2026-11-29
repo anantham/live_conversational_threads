@@ -263,7 +263,7 @@ describe('a refused transcription session on the live page', () => {
   }
 
   it.each([
-    ['the shared budget is used up', 429, { code: 'budget_limit', error: 'server text' }, /shared budget for this Site has been reached\. No audio was sent\./],
+    ['the shared budget is used up', 429, { code: 'budget_limit', error: 'server text' }, /shared budget for this Site has been reached\. No audio was sent for this attempt\./],
     ['the shared budget is paused', 503, { code: 'budget_invalid', error: 'server text' }, /shared transcription is paused/],
     ['other shared requests hold part of the budget', 429, { code: 'budget_busy', error: 'server text' }, /other shared requests in progress are holding part of the shared budget/],
     ['sign-in is required', 401, { code: 'sign_in', error: 'server text' }, /^Recording requires sign-in for this transcription test\.$/],

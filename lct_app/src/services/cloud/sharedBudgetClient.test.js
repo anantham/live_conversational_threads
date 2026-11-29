@@ -202,7 +202,7 @@ describe('a live-transcription session refused for the shared budget', () => {
     const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
     expect(error.canTryNext).toBe(true);
     expect(error.message).toMatch(/shared budget/i);
-    expect(error.message).toMatch(/No audio was sent/);
+    expect(error.message).toMatch(/No audio was sent for this attempt\./);
     expect(error.message).not.toMatch(/server text/);
   });
 
@@ -211,7 +211,7 @@ describe('a live-transcription session refused for the shared budget', () => {
     const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
     expect(error.canTryNext).toBe(true);
     expect(error.message).toMatch(/paused/);
-    expect(error.message).toMatch(/No audio was sent/);
+    expect(error.message).toMatch(/No audio was sent for this attempt\./);
   });
 
   it('says other shared requests hold part of the budget, and lets the import try the next provider', async () => {
@@ -220,7 +220,7 @@ describe('a live-transcription session refused for the shared budget', () => {
     expect(error.canTryNext).toBe(true);
     expect(error.message).toMatch(/in progress/);
     expect(error.message).toMatch(/shared budget/);
-    expect(error.message).toMatch(/No audio was sent/);
+    expect(error.message).toMatch(/No audio was sent for this attempt\./);
     expect(error.message).toMatch(/try again/i);
     expect(error.message).not.toMatch(/has been reached|paused|server text/);
   });

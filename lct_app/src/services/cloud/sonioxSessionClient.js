@@ -37,14 +37,16 @@ export async function requestTranscriptionSession({ signal, key }) {
     let code;
     try { code = JSON.parse(raw)?.code; } catch { /* A malformed refusal cannot authorize fallback. */ }
     // The Site's shared budget refused the session before one was counted or a key was requested.
-    const budget = { budget_limit: 'authorization was refused: the shared budget for this Site has been reached. No audio was sent.',
-      budget_invalid: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent.',
-      budget_unavailable: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent.' };
+    // These sentences are also shown when a paused live conversation is resumed, after audio from earlier
+    // segments was sent, so they speak only of the refused attempt.
+    const budget = { budget_limit: 'authorization was refused: the shared budget for this Site has been reached. No audio was sent for this attempt.',
+      budget_invalid: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent for this attempt.',
+      budget_unavailable: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent for this attempt.' };
     // The session would fit the budget, but shared requests still in progress hold part of it (about two
     // minutes at most): never "reached". Like the session limit, the import may go on to the next provider.
     const busy = code === 'budget_busy' && response.status === 429;
     const failure = error(response.status === 401 ? 'requires sign-in for this transcription test.'
-      : busy ? 'authorization was refused for now: other shared requests in progress are holding part of the shared budget for this Site. No audio was sent. Try again in a minute or two.'
+      : busy ? 'authorization was refused for now: other shared requests in progress are holding part of the shared budget for this Site. No audio was sent for this attempt. Try again in a minute or two.'
         : Object.hasOwn(budget, code ?? '') ? budget[code]
           : 'authorization failed; check shared session limits and provider availability before retrying.');
     if (busy || ['transcription_inactive', 'session_limit', 'sign_in', 'provider_refused', ...Object.keys(budget)].includes(code)) failure.canTryNext = true;

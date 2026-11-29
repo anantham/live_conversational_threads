@@ -57,7 +57,7 @@ async function startTranscription() {
 
 describe('a refused transcription session on the live recording page', () => {
   it.each([
-    ['the shared budget is used up', () => json({ error: 'server text', code: 'budget_limit' }, 429), /shared budget for this Site has been reached\. No audio was sent\./],
+    ['the shared budget is used up', () => json({ error: 'server text', code: 'budget_limit' }, 429), /shared budget for this Site has been reached\. No audio was sent for this attempt\./],
     ['the shared budget is paused', () => json({ error: 'server text', code: 'budget_unavailable' }, 503), /shared transcription is paused because the shared budget for this Site is not set up correctly/],
     ['other shared requests hold part of the budget', () => json({ error: 'server text', code: 'budget_busy' }, 429), /other shared requests in progress are holding part of the shared budget/],
     ['sign-in is required', () => json({ error: 'server text', code: 'sign_in' }, 401), /Recording requires sign-in for this transcription test\./],
