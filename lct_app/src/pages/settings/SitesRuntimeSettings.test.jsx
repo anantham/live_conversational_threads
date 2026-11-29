@@ -483,8 +483,29 @@ it('shows a provider order changed in another tab without a reload', async () =>
   // What the browser sends to every other tab of the Site when one tab writes.
   await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', newValue: changed, storageArea: localStorage })));
   expect(liveLine()).toBe('Live recording uses M5 Tailnet STT, or Soniox if that server cannot be reached when you start.');
-  // A write to some other key changes nothing here.
+  // A write to some other key, or to this key in session storage, changes nothing here.
   localStorage.setItem('lct.sites.provider-preferences.v1', JSON.stringify({ ...readProviderPreferences(), speech: ['soniox'] }));
   await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated', storageArea: localStorage })));
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', storageArea: sessionStorage })));
   expect(liveLine()).toContain('M5 Tailnet STT');
+  // Site data cleared in another tab arrives with no key: back to the defaults.
+  localStorage.clear();
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage })));
+  expect(liveLine()).toBe('Live recording uses Soniox.');
+});
+
+it('drops an M5 endpoint test result when another tab saves a different address, and keeps one for a test started here', async () => {
+  localStorage.setItem('lct.sites.provider-preferences.v1', JSON.stringify({ ...readProviderPreferences(), speech: ['m5_tailnet', 'soniox'] }));
+  fetch.mockResolvedValue(new Response(JSON.stringify({ status: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  await mount();
+  // Nothing was saved yet, so this test also saves the default address; its own result must survive that.
+  await click(button('Test endpoint'));
+  const result = () => container.querySelector('#speech-to-text [role=status]');
+  expect(result()).toBeTruthy();
+  const other = 'https://other-node.tail4741ad.ts.net:5443/v1/audio/transcriptions';
+  const changed = JSON.stringify({ ...readProviderPreferences(), m5TailnetUrl: other });
+  localStorage.setItem('lct.sites.provider-preferences.v1', changed);
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', newValue: changed, storageArea: localStorage })));
+  expect(field('Tailnet endpoint').value).toBe(other);
+  expect(result()).toBeNull();
 });

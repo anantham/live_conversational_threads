@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { ArrowDown, ArrowUp, GripVertical, Trash2 } from 'lucide-react';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
@@ -69,6 +69,16 @@ function SpeechOrder() {
   const ids = [...order, ...Object.keys(speechGroup.providers).filter(id => !order.includes(id))];
   const m5Url = m5Draft ?? (preferences.m5TailnetUrl || DEFAULT_M5_TAILNET_URL);
 
+  // A test result describes the address it tested. When the saved address changes underneath it (another
+  // tab saved a different one), the result is dropped, as it is when the field is edited here.
+  const testedUrl = useRef(preferences.m5TailnetUrl);
+  useEffect(() => {
+    if (testedUrl.current === preferences.m5TailnetUrl) return;
+    testedUrl.current = preferences.m5TailnetUrl;
+    probeRun.current += 1;
+    setM5Probe({ testing: false, result: null });
+  }, [preferences.m5TailnetUrl]);
+
   function move(id, direction) {
     const index = order.indexOf(id);
     save({ speech: reorderList(order, index, index + direction) });
@@ -93,6 +103,7 @@ function SpeechOrder() {
       setM5Invalid(true);
       return;
     }
+    testedUrl.current = endpoint; // saved from here, so the effect above leaves this test alone
     save({ m5TailnetUrl: endpoint });
     const run = ++probeRun.current;
     setM5Probe({ testing: true, result: null });
@@ -192,7 +203,7 @@ function SpeechOrder() {
                     onBlur={event => {
                       const val = event.target.value.trim();
                       const endpoint = val ? normalizeTailnetUrl(val) : '';
-                      if (endpoint !== null) { save({ m5TailnetUrl: endpoint }); setM5Invalid(false); setM5Draft(null); }
+                      if (endpoint !== null) { testedUrl.current = endpoint; save({ m5TailnetUrl: endpoint }); setM5Invalid(false); setM5Draft(null); }
                       else setM5Invalid(true);
                     }}
                   />
