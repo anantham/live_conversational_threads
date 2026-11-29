@@ -12,6 +12,12 @@
 //   swapped for the default host; redirects are refused.
 // - The server labels speakers per request, so a label is only meaningful within its slice. Labels are
 //   namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for each resumed part.
+// - Every upload is marked `live_slice`, so the server can take a slice's text from an engine that copes
+//   with clips starting mid-sentence (Parakeet returns nothing for some of them).
+// - A slice the server heard speech in (its diarization) but returned no text for is not dropped
+//   silently: it is retried at Stop, and counted as a gap if it is still empty. The diarization is the
+//   only evidence of speech in a reply, so with speaker labels off an empty slice cannot be told from
+//   a quiet one and is not reported.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 
@@ -20,6 +26,25 @@ const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
 // How long to wait for a recorder's final data after asking it to stop.
 const RECORDER_STOP_MS = 5000;
 const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
+// An empty reply counts as lost speech only when the server's diarizer heard at least this much talking
+// in the slice. Below it, a cough or a one-word reply would be reported as a gap.
+const UNTRANSCRIBED_SPEECH_SECONDS = 2;
+
+/** Seconds of the slice in which the server's diarizer heard anyone speaking; overlapping speakers count once. */
+function diarizedSpeechSeconds(payload) {
+  const spans = (Array.isArray(payload?.diarization) ? payload.diarization : [])
+    .map(span => [span?.start, span?.end])
+    // Number.isFinite is false for null and for strings; Number(null) would read as 0 s.
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0, coveredTo = -Infinity;
+  for (const [start, end] of spans) {
+    if (end <= coveredTo) continue;
+    total += end - Math.max(start, coveredTo);
+    coveredTo = end;
+  }
+  return total;
+}
 
 function pickMimeType() {
   if (typeof MediaRecorder?.isTypeSupported !== 'function') return 'audio/webm';
@@ -218,6 +243,7 @@ export class M5TailnetLiveSession {
       const form = new FormData();
       form.append('file', slice.blob, `slice-${slice.number}.${extensionForMime(slice.mimeType)}`);
       form.append('response_format', 'verbose_json');
+      form.append('live_slice', 'true');
       if (this.diarize) {
         form.append('diarize', 'true');
         if (this.sessionId) form.append('session_id', this.sessionId);
@@ -227,8 +253,19 @@ export class M5TailnetLiveSession {
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
       const payload = await response.json();
       if (this.controller.signal.aborted) return;
+      const passages = parseM5Segments(payload);
+      const heardSpeech = diarizedSpeechSeconds(payload) >= UNTRANSCRIBED_SPEECH_SECONDS;
+      // A slice already found to hold speech stays that way: its retry may come back without
+      // diarization, and an empty retry is then still a gap.
+      if (!passages.length && (heardSpeech || slice.heldSpeech)) {
+        // People were talking and no words came back. Try once more at Stop, quietly: the recording is
+        // fine and the retry may succeed (the server's better engine may only have been busy). The
+        // slice is not finished yet, so it is not counted as completed until the retry answers.
+        if (!retry) { slice.heldSpeech = true; this.failedSlices.push(slice); return; }
+        this.transcriptGaps += 1;
+      }
       this.chunksCompleted += 1;
-      this.addPassages(parseM5Segments(payload), slice, {
+      this.addPassages(passages, slice, {
         sessionTracked: payload?._session_tracked === true,
         trackingEpoch: payload?._session_tracking_epoch,
       });
