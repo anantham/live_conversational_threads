@@ -29,6 +29,9 @@ const PROVIDER_STATUSES = new Set(['INVALID_ARGUMENT', 'UNAUTHENTICATED', 'PERMI
 // provider meets the routing pin. Every other refusal either applies to all models
 // (400-403), is transient (429), or may follow provider work (502), so it never falls back.
 const ROUTE_UNAVAILABLE = new Set([404, 503]);
+// Refusals that come before any provider work, so a call that ends in one cannot have been billed.
+// 5xx replies may follow provider work and stay uncertain.
+const UNBILLED_REFUSALS = new Set([400, 401, 402, 403, 404, 429]);
 
 // Public reason for a refusal, from the status code alone: provider bodies never reach the browser.
 export function refusalReason(status) {
@@ -301,13 +304,29 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
   const id = crypto.randomUUID(), now = Date.now();
   // The shared budget is reserved before an attempt is admitted, so a request the budget refuses (or whose
   // budget storage is missing) counts no attempt and holds no concurrency slot. If admission then refuses,
-  // the reservation is given back: no provider was called.
-  const usesSharedKey = policies.some(p => !p.personal);
+  // the reservation is given back: no provider was called. Only site-key wires concern the budget.
+  const firstSiteWire = wires.find(wire => !wire.policy.personal);
+  let usesSharedKey = Boolean(firstSiteWire);
   if (usesSharedKey) {
-    const inputChars = wires[0]?.body ? JSON.stringify(wires[0].body).length : 0;
-    const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'map', provider: policy.backend,
-      reservedUsd: estimateMapReserveUsd(inputChars, maxTokens), now }));
-    if (refusal) throw new OpenRouterError(refusal.status, refusal.code, refusal.message);
+    const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'map', provider: firstSiteWire.policy.backend,
+      reservedUsd: estimateMapReserveUsd(JSON.stringify(firstSiteWire.body).length, maxTokens), now }));
+    if (refusal) {
+      // The budget cannot cover a site-key call. A chain that also has the user's own key goes on with that
+      // key alone; only a chain with nothing else is refused.
+      wires = wires.filter(wire => wire.policy.personal);
+      if (!wires.length) throw new OpenRouterError(refusal.status, refusal.code, refusal.message);
+      usesSharedKey = false;
+    }
+  }
+  // What the ledger may learn from this request: site-key calls only, never a call the user's own key paid for.
+  const siteSpend = { calls: 0, unbilled: 0, costUsd: null };
+  async function reconcileSharedBudget() {
+    if (!usesSharedKey) return;
+    // A reported cost is the spend (at most one call per request returns a reply).
+    if (siteSpend.costUsd != null) return settleSharedBudget(env, { id, actualUsd: siteSpend.costUsd });
+    // No site-key call could have been billed: none was made, or each was refused before any work.
+    if (siteSpend.calls === siteSpend.unbilled) return settleSharedBudget(env, { id, actualUsd: 0 });
+    // Otherwise the site key may have been billed an amount nobody reported: the reservation stands.
   }
   const { countSince, liveSince } = admissionCutoffs(policy, now);
   const countGuard = policy.attemptLimitEnabled
@@ -375,6 +394,7 @@ function extractResponseUsage(completion, anthropic) {
         max_output_tokens: maxTokens, started: callStarted, outcome: 'in_flight' };
       attempts.push(attempt);
       emit?.('stage', { stage: 'connecting', provider: policy.label, backend: policy.backend, model: body.model, task: call.task });
+      if (!policy.personal) siteSpend.calls += 1;
       const wireBody = stream ? { ...body, stream: true } : body;
       const response = await fetch(policy.endpoint, { method: 'POST',
         headers: { ...authentication, 'Content-Type': 'application/json', ...(stream ? { Accept: 'text/event-stream' } : {}) },
@@ -382,6 +402,7 @@ function extractResponseUsage(completion, anthropic) {
       if (signal.aborted) { void response.body?.cancel().catch(() => {}); throw new OpenRouterError(408, 'cancelled', 'Generation was interrupted. The attempt remains counted.'); }
       if (response.status !== 200) {
         const remaining = wires.slice(index + 1);
+        if (!policy.personal && UNBILLED_REFUSALS.has(response.status)) siteSpend.unbilled += 1;
         const authRefused = response.status === 401 || response.status === 403;
         if (authRefused) failedAuthKeys.add(authKey);
         const nextRunnable = remaining.find(item => !failedAuthKeys.has(`${item.policy.backend}:${item.policy.key}`));
@@ -428,6 +449,11 @@ function extractResponseUsage(completion, anthropic) {
         logProviderCall(env, { ...call, outcome: 'stream_interrupted', durationMs: Date.now() - callStarted });
         throw new OpenRouterError(502, 'provider_stream_interrupted',
           `${policy.label} stopped sending its reply partway through (${safeName(error?.name) || 'error'}${error?.cause?.code ? ' ' + safeName(error.cause.code) : ''}). The attempt remains counted; no map was saved.`);
+      }
+      if (!policy.personal) {
+        // Read before validation: a reply that is rejected below was still paid for.
+        const costUsd = extractResponseUsage(completion, anthropic)?.cost_usd;
+        if (costUsd != null) siteSpend.costUsd = costUsd;
       }
       emit?.('stage', { stage: 'validating', provider: policy.label, backend: policy.backend, model: body.model, elapsedMs: Date.now() - callStarted });
       try {
@@ -495,6 +521,10 @@ function extractResponseUsage(completion, anthropic) {
       if (!(error instanceof OpenRouterError)) logUnexpected(env, error, 'provider_call');
       named.details = { ...(named.details || {}), attempts: attempts.map(publicAttempt) };
       throw named;
+    } finally {
+      // Every exit: the ledger ends at what the site key was billed, at zero when it cannot have been
+      // billed, or stays reserved when that is unknown.
+      await reconcileSharedBudget();
     }
   }
 
@@ -502,9 +532,6 @@ function extractResponseUsage(completion, anthropic) {
     if (signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was interrupted. The attempt remains counted.');
     const acknowledged = await env.DB.prepare('UPDATE lct_openrouter_attempts SET completed_at = ? WHERE id = ? RETURNING id').bind(Date.now(), id).first();
     if (!acknowledged) throw new OpenRouterError(503, 'completion_unknown', 'Completion could not be acknowledged. The attempt remains counted; no map was saved.');
-    if (usesSharedKey && usage?.cost_usd != null) {
-      await settleSharedBudget(env, { id, actualUsd: usage.cost_usd });
-    }
     if (diagnostic) return { diagnostic: 'passed', model, minimal_request_id: minimalId, map_request_id: mapId };
     if (audit) {
       return { request_id: id, task: 'audit', backend, model, attempts: attempts.map(publicAttempt), findings: audit.findings,

@@ -7,6 +7,10 @@
 // - when attempt admission refuses, the budget reserved for that request is given back;
 // - a completed call settles its reservation to the cost the provider reported;
 // - a call made only with the user's own key never touches the shared budget;
+// - only site-key calls reach the ledger: in a chain that also has the user's own key, a reply their key paid for
+//   records nothing, and when the shared budget is used up the chain goes on with their key alone;
+// - a reservation ends at the reported cost (also for a reply that was rejected after it was paid for), at zero
+//   when no site-key call could have been billed, and stays whole when the outcome is uncertain;
 // - the same holds for a live-transcription session: a budget refusal uses up no session of the lifetime limit;
 // - a budget setting that cannot be read as an amount or a window refuses shared calls. It never switches the
 //   cap off (2026-11-29: "720h" as the window disabled the cap silently);
@@ -112,6 +116,79 @@ describe('shared USD budget on the map route', () => {
     expect((await response.json()).code).not.toBe('budget_limit'); // a cent would refuse any shared call
     expect(ledger()).toEqual([]);
     expect(fetchMock).toHaveBeenCalled();
+  });
+});
+
+describe('what a map call leaves in the shared ledger', () => {
+  const auditReply = JSON.stringify({ format: 'audit-v1', independent_points: [], contradictions: [], entity_splits: [] });
+  const personal = { backend: 'anthropic', key: 'sk-ant-synthetic-personal-key-000000', model: 'claude-synthetic' };
+  const site = { backend: 'openrouter' };
+  const audit = (routes, settings) => worker.fetch(new Request(SITE + '/api/cloud/map/generate', { method: 'POST',
+    headers: { origin: SITE, 'content-type': 'application/json', 'x-lct-map-consent': 'generate-v1' },
+    body: JSON.stringify({ source, task: 'audit', nodes: [], routes }) }), settings);
+  const anthropicReply = () => Response.json({ type: 'message', role: 'assistant', stop_reason: 'end_turn',
+    content: [{ type: 'text', text: auditReply }], usage: { input_tokens: 1200, output_tokens: 300 } });
+  const openRouterReply = (content, usage) => Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], ...(usage ? { usage } : {}) });
+  const called = () => fetchMock.mock.calls.map(([url]) => new URL(url).hostname);
+
+  it('records nothing when the user\'s own key answers a chain that also lists the site key', async () => {
+    fetchMock.mockImplementation(async url => (String(url).includes('anthropic') ? anthropicReply() : openRouterReply(auditReply, { cost: 0.5 })));
+    const response = await audit([personal, site], env('5'));
+    expect(response.status).toBe(200);
+    expect(called()).toEqual(['api.anthropic.com']);
+    expect(counted()).toBe(0);
+  });
+
+  it('never writes the cost of a call the user\'s own key paid for, even when that reply reports one', async () => {
+    const ownOpenRouter = { backend: 'openrouter', key: 'sk-or-synthetic-personal-key-000000', model: 'synthetic/own-model' };
+    fetchMock.mockImplementation(async () => openRouterReply(auditReply, { prompt_tokens: 800, completion_tokens: 200, cost: 0.42 }));
+    const response = await audit([ownOpenRouter, site], env('5'));
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-or-synthetic-personal-key-000000');
+    expect(counted()).toBe(0);
+  });
+
+  it.each([
+    ['site key first', [site, personal]],
+    ['own key first', [personal, site]],
+  ])('goes on with the user\'s own key when the shared budget is used up (%s)', async (_order, routes) => {
+    fetchMock.mockImplementation(async () => anthropicReply());
+    const response = await audit(routes, env('0.01')); // a cent cannot cover one site-key call
+    expect(response.status).toBe(200);
+    expect((await response.json()).backend).toBe('anthropic');
+    expect(called()).toEqual(['api.anthropic.com']);
+    expect(ledger()).toEqual([]);
+  });
+
+  it('frees the reservation when the site key was refused before any work was done', async () => {
+    fetchMock.mockImplementation(async () => new Response('{}', { status: 402 }));
+    const response = await audit([site], env('5'));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ code: 'provider_refused' });
+    expect(ledger()).toMatchObject([{ actual_usd: 0 }]);
+  });
+
+  it('settles to the cost of a reply that was paid for and then rejected', async () => {
+    fetchMock.mockImplementation(async () => openRouterReply('not the requested JSON', { prompt_tokens: 800, completion_tokens: 200, cost: 0.0042 }));
+    const response = await audit([site], env('5'));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ code: 'invalid_completion' });
+    expect(ledger()).toMatchObject([{ actual_usd: 0.0042 }]);
+  });
+
+  it.each([
+    ['a server error', async () => new Response('{}', { status: 500 })],
+    ['a connection that fails', async () => { throw new TypeError('synthetic network failure'); }],
+    ['a reply that reports no cost', async () => openRouterReply(auditReply)],
+  ])('keeps the whole reservation after %s, because the site key may have been billed', async (_case, reply) => {
+    fetchMock.mockImplementation(reply);
+    await audit([site], env('5'));
+    const rows = ledger();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].actual_usd).toBeNull();
+    expect(counted()).toBe(rows[0].reserved_usd);
+    expect(rows[0].reserved_usd).toBeGreaterThan(0);
   });
 });
 
