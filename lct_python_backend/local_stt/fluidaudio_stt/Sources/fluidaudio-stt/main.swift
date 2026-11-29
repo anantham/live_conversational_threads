@@ -795,22 +795,52 @@ func serve(_ socket: BoundedSocket) {
     reply(handler(request), on: socket, requestUnread: false)
 }
 
+/// Call `body` (bind or connect) with `address`:`port` as a socket address.
+func withSocketAddress(_ address: in_addr, _ port: UInt16, _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+    var ipv4 = sockaddr_in()
+    ipv4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    ipv4.sin_family = sa_family_t(AF_INET)
+    ipv4.sin_port = port.bigEndian
+    ipv4.sin_addr = address
+    return withUnsafePointer(to: &ipv4) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+}
+
+/// True when something accepts a TCP connection to `address`:`port` within a second.
+func somethingAnswers(at address: in_addr, port: UInt16) -> Bool {
+    let probe = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard probe >= 0 else { return false }
+    defer { close(probe) }
+    _ = fcntl(probe, F_SETFL, fcntl(probe, F_GETFL) | O_NONBLOCK)
+    if withSocketAddress(address, port, { connect(probe, $0, $1) }) == 0 { return true }
+    guard errno == EINPROGRESS else { return false }
+    var waiting = pollfd(fd: probe, events: Int16(POLLOUT), revents: 0)
+    guard poll(&waiting, 1, 1000) == 1 else { return false }
+    var failure: Int32 = 0
+    var size = socklen_t(MemoryLayout<Int32>.size)
+    return getsockopt(probe, SOL_SOCKET, SO_ERROR, &failure, &size) == 0 && failure == 0
+}
+
 /// Listen on the configured address and port, or stop: there is nothing useful to do without them.
 func openListener() -> Int32 {
+    // SO_REUSEADDR (below) has a second effect: 127.0.0.1:P can be bound while another process listens on
+    // 0.0.0.0:P, and the other way round, with no "address in use". Loopback callers, which is what
+    // Tailscale Serve is, then reach the copy bound to 127.0.0.1 instead of the service that was already
+    // there. So ask first, before this process holds the port, whether anything answers on it.
+    let loopback = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+    if somethingAnswers(at: bindSetting == nil ? loopback : bindAddress, port: port) {
+        refuseToStart("FLUIDAUDIO_STT_PORT: another process already answers on port \(port) of this machine. "
+            + "Stop it, or give this copy another port.")
+    }
     let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
     guard listener >= 0 else { refuseToStart("could not create the listening socket: \(String(cString: strerror(errno)))") }
     // Lets a restart take the port back while connections of the previous run are still closing.
     var reuse: Int32 = 1
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-    var address = sockaddr_in()
-    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-    address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = port.bigEndian
-    address.sin_addr = bindAddress
-    let bound = withUnsafePointer(to: &address) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    guard withSocketAddress(bindAddress, port, { bind(listener, $0, $1) }) == 0 else {
+        refuseToStart("failed to bind \(listenText): \(String(cString: strerror(errno)))")
     }
-    guard bound == 0 else { refuseToStart("failed to bind \(listenText): \(String(cString: strerror(errno)))") }
     guard listen(listener, SOMAXCONN) == 0 else { refuseToStart("failed to listen on \(listenText): \(String(cString: strerror(errno)))") }
     return listener
 }
