@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConversationTimelineView from "./ConversationTimelineView";
 import KeyLines from "./KeyLines";
 import { rankNodeEvidence } from "./rankedEvidence";
+import { useHeldTop } from "./useHeldTop";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { MAX_CLAIM_CHARS } from "../../services/cloud/factCheckTask.js";
 import { anyVisitCoversTime } from "./playheadSyncModel";
 import {
@@ -329,6 +331,7 @@ export default function SpatialLandscapeCanvas({
   verifyingClaimId = null,
   playheadSeconds = null,
   overflowMenu = null,
+  showKeyLines = true,
 }) {
   const landscape = useMemo(
     () => buildSpatialLandscape(nodes, bundle, speakerDisplayNames),
@@ -340,6 +343,14 @@ export default function SpatialLandscapeCanvas({
   const [parentId, setParentId] = useState(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [hoveredId, setHoveredId] = useState(null);
+  // The card holding keyboard focus. Kept apart from hoveredId so that a pointer moving elsewhere
+  // cannot close the key lines (and drop focus) under someone reading by keyboard.
+  const [focusedId, setFocusedId] = useState(null);
+  const cannotHover = useMediaQuery("(hover: none)");
+  const [openKeyLines, setOpenKeyLines] = useState(() => new Set());
+  // Cards the pointer has opened since it came onto the stage. They keep their lines' space (unseen
+  // and unfocusable) until it leaves, so closing one never pulls the card below from under the pointer.
+  const [passedIds, setPassedIds] = useState(() => new Set());
   const [activeLens, setActiveLens] = useState("all");
   const [epistemicPromptOpen, setEpistemicPromptOpen] = useState(false);
   const [consentedProviderLabel, setConsentedProviderLabel] = useState("");
@@ -374,9 +385,30 @@ export default function SpatialLandscapeCanvas({
 
   // Ranked only for the cards on screen: an arc can cite the whole transcript.
   const keyLinesById = useMemo(
-    () => new Map(page.visibleIds.map((id) => [id, rankNodeEvidence(id, landscape, { speakerDisplayNames })])),
-    [page.visibleIds, landscape, speakerDisplayNames],
+    () => new Map(showKeyLines ? page.visibleIds.map((id) => [id, rankNodeEvidence(id, landscape, { speakerDisplayNames })]) : []),
+    [page.visibleIds, landscape, speakerDisplayNames, showKeyLines],
   );
+
+  const visibleKey = page.visibleIds.join("\n");
+  // Cards replaced by navigation may not report a blur, so ask the page where focus actually is.
+  useLayoutEffect(() => {
+    setFocusedId(document.activeElement?.closest?.("[data-landscape-node]")?.dataset.landscapeNode ?? null);
+    setPassedIds((prev) => (prev.size ? new Set() : prev));
+  }, [visibleKey, surface]);
+
+  // A lone card, or one a lens picked out, shows its detail at rest.
+  const showsAtRest = (id) => page.visibleIds.length === 1 || Boolean(matchingSet && activeLensData.rolled.get(id)?.length);
+  const keyLinesOpen = (id) => (cannotHover ? openKeyLines.has(id) : hoveredId === id || focusedId === id || showsAtRest(id));
+  const toggleKeyLines = (id) => setOpenKeyLines((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  const stageRef = useRef(null);
+  const keyLinesReserved = (id) => !cannotHover && passedIds.has(id);
+  const openedByReader = page.visibleIds.some((id) =>
+    keyLinesById.get(id)?.length && (keyLinesOpen(id) || keyLinesReserved(id)) && (cannotHover || !showsAtRest(id)));
+  useHeldTop(stageRef, openedByReader, `${visibleKey}|${activeLens}`);
 
   const breadcrumbs = useMemo(
     () => (parentId && parentId !== "__unfiled__" ? breadcrumbTrailFor(parentId, landscape.nodesById, landscape.parentById) : []),
@@ -661,7 +693,9 @@ export default function SpatialLandscapeCanvas({
           <p className="my-auto text-sm text-slate-500">No nodes at this level yet.</p>
         ) : (
           <div
+            ref={stageRef}
             data-testid="landscape-stage"
+            onMouseLeave={() => setPassedIds(new Set())}
             className={`my-auto grid w-full gap-6 @lg:gap-12 ${
               /* exactly one max-w-* per branch: two conflicting ones resolve by CSS order, not intent */
               page.visibleIds.length === 1
@@ -686,7 +720,7 @@ export default function SpatialLandscapeCanvas({
               const nodeTitle = node?.node_name || node?.title || id;
               // A lone node has nothing to compete with, and touch screens cannot hover:
               // both show the detail at rest instead of hiding it behind a pointer.
-              const showDetail = isRevealed || lensFindings?.length > 0 || page.visibleIds.length === 1;
+              const showDetail = isRevealed || showsAtRest(id);
               const openLabel = children.length > 0 ? `${children.length} inside` : visits.length > 0 ? "Open passage" : "";
 
               return (
@@ -694,9 +728,18 @@ export default function SpatialLandscapeCanvas({
                   key={id}
                   data-landscape-node={id}
                   data-playhead-active={isPlayingIsland ? "true" : undefined}
-                  onMouseEnter={() => setHoveredId(id)}
+                  onMouseEnter={() => {
+                    setHoveredId(id);
+                    setPassedIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+                  }}
                   onMouseLeave={() => setHoveredId((prev) => (prev === id ? null : prev))}
-                  onFocus={() => setHoveredId(id)}
+                  onFocus={() => { setHoveredId(id); setFocusedId(id); }}
+                  onBlur={(e) => {
+                    // Focus moving within the card, or the whole window losing focus, is not leaving it.
+                    const card = e.currentTarget;
+                    if (card.contains(e.relatedTarget) || card.contains(document.activeElement)) return;
+                    setFocusedId((prev) => (prev === id ? null : prev));
+                  }}
                   className={`group relative flex flex-col justify-between rounded-2xl p-6 transition-all duration-200 ${
                     isDimmed
                       ? "opacity-20 hover:opacity-50"
@@ -750,7 +793,7 @@ export default function SpatialLandscapeCanvas({
                       </button>
                     )}
 
-                    {/* Stable-height detail region revealed on hover/focus without shifting layout */}
+                    {/* Detail region revealed on hover/focus. Its height is reserved at rest, except the key lines. */}
                     <div className={`mt-3 space-y-3 transition-opacity duration-200 ${showDetail ? "opacity-100" : "pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"}`}>
 
                       {hairline && (
@@ -766,7 +809,15 @@ export default function SpatialLandscapeCanvas({
                         </div>
                       )}
 
-                      <KeyLines lines={keyLinesById.get(id)} nodeId={id} nodeTitle={nodeTitle} onOpenVisit={onOpenVisit} />
+                      <KeyLines
+                        lines={keyLinesById.get(id)}
+                        nodeId={id}
+                        nodeTitle={nodeTitle}
+                        onOpenVisit={onOpenVisit}
+                        open={keyLinesOpen(id)}
+                        reserveSpace={keyLinesReserved(id)}
+                        onToggle={cannotHover ? () => toggleKeyLines(id) : undefined}
+                      />
 
                       <IslandVisits visits={visits} onOpenVisit={onOpenVisit} nodeId={id} />
 
@@ -888,4 +939,6 @@ SpatialLandscapeCanvas.propTypes = {
   verifyingClaimId: PropTypes.string,
   playheadSeconds: PropTypes.number,
   overflowMenu: PropTypes.node,
+  /** Off where opening a line cannot show its source (the live recording view). */
+  showKeyLines: PropTypes.bool,
 };

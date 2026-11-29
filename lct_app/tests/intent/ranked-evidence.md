@@ -9,9 +9,11 @@ rule below on 2026-11-27.
 1. Candidates are exactly the lines the card's passages open to (`sourceVisitsById`): the lines a
    node cites (`source_ref.utterance_ids`, else legacy `utterance_ids`), or, for a node that cites
    none of its own, the lines its descendants cite.
-2. Lines of five words or fewer are left out (`BACKCHANNEL_WORDS`, the generation side's
-   backchannel threshold). Words are counted as the generation side counts them (split on spaces,
-   so "that’s" is one word), except that fillers such as "um" and "uh" don't count.
+2. Lines of five words or fewer are left out. The number is `BACKCHANNEL_WORDS` from
+   `mapStructure.js`, which uses it for something else: there it counts the words of all of a chunk's
+   lines together, and only to report backchannel chunks. The ranker applies it to one line at a
+   time. Words are counted as `mapStructure.js` counts them (split on spaces, so "that’s" is one
+   word), except that fillers such as "um" and "uh" don't count.
 3. Lines are ranked by, in order:
    - salience: core, then supporting or unmarked, then aside. A line's salience is the best among
      the marked nodes in the card's subtree (the card included) that cite it, each node taking the
@@ -44,11 +46,37 @@ rule below on 2026-11-27.
 - Legacy top-level `utterance_ids` give key lines, as they give passages.
 - The candidate lines are exactly the lines the card's passages open to, also when citations sit at
   several tiers.
-- Contractions count as one word and an emoji counts as one (as on the generation side); plurals
+- Contractions count as one word and an emoji counts as one (as in `mapStructure.js`); plurals
   match their singular ("rates", "houses", "buses", "statuses", "classes", "stories"); two-letter
   title terms ("AI") count; common false folds are avoided ("notes" is not "not", "uses" is not
-  "us"). Plural folding is a heuristic and will miss some irregular words; it only orders lines
-  that tie on salience.
+  "us"). A final "s" comes off unless the letter before it is an "s"; "es" also comes off, but only
+  after s, x, z, ch, sh or o; "ies" also becomes "y". A fold that lands on a stopword is dropped, and
+  a stopword never folds. Plural folding is a heuristic and will miss some irregular words; it only
+  orders lines that tie on salience.
 - Speaker names come from the viewer's display-name Map; only string names render.
 - On a card, the lines show in the detail area with speaker and time, and each opens the passage at
   that line through the existing `onOpenVisit`.
+- Each clause of the rule is pinned on its own, one thing deciding at a time: core, supporting and
+  aside in that order; unmarked level with supporting; the nearest mark wins; overlap before length;
+  length up to exactly 40 words; transcript order on a full tie; five words dropped and six kept; one
+  or two turns apart skipped and three taken, on either side of every chosen line; the fill takes the
+  best remaining line; three by default.
+
+## When a card shows them (owner approved 2026-11-29)
+
+- At rest a card shows no key lines: they are not in the page, so they take no space and nothing can
+  focus or read them. They open when the card becomes active: pointer on it, focus in it, or picked
+  with the arrow keys. A lone card, and a card an active lens matched, show them at rest, as they show
+  the rest of their detail.
+- Focus is never lost. Focusing the card's title opens them, and Tab reaches them after the title and
+  before the passages; Shift+Tab from the next card reaches them too. A card holding focus keeps them
+  open when the pointer or the arrow keys go to another card, or the window loses focus.
+- Opening one never moves what the pointer is on. The cards keep their resting top and grow downward.
+  A card the pointer has just left keeps its lines' space, unseen and unfocusable, until the pointer
+  leaves the cards, so a card stacked below it stays put.
+- Where the device cannot hover (`hover: none`), they sit behind a "Key lines" button with
+  `aria-expanded`, closed at first on every card, a lone one or a lens match included. Taps and focus
+  on the card don't open them; only the button does, and focus stays on it. A card with no key lines
+  has no button.
+- The live recording view shows none (`showKeyLines={false}`): there `onOpenVisit` only selects the
+  idea, so a line could not open its source. Its passage timestamps stay.
