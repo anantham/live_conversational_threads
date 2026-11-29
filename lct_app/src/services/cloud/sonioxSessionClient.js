@@ -34,8 +34,14 @@ export async function requestTranscriptionSession({ signal, key }) {
     const raw = await readSessionResponse(response, signal).catch(() => '');
     let code;
     try { code = JSON.parse(raw)?.code; } catch { /* A malformed refusal cannot authorize fallback. */ }
-    const failure = error(response.status === 401 ? 'requires sign-in for this transcription test.' : 'authorization failed; check shared session limits and provider availability before retrying.');
-    if (['transcription_inactive', 'session_limit', 'sign_in', 'provider_refused'].includes(code)) failure.canTryNext = true;
+    // The Site's shared budget refused the session before one was counted or a key was requested.
+    const budget = { budget_limit: 'authorization was refused: the shared budget for this Site has been reached. No audio was sent.',
+      budget_invalid: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent.',
+      budget_unavailable: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent.' };
+    const failure = error(response.status === 401 ? 'requires sign-in for this transcription test.'
+      : Object.hasOwn(budget, code ?? '') ? budget[code]
+        : 'authorization failed; check shared session limits and provider availability before retrying.');
+    if (['transcription_inactive', 'session_limit', 'sign_in', 'provider_refused', ...Object.keys(budget)].includes(code)) failure.canTryNext = true;
     throw failure;
   }
   const raw = await readSessionResponse(response, signal);

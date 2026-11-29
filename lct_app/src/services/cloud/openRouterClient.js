@@ -23,6 +23,16 @@ const messages = {
   429: 'The shared generation limit is reached or another attempt is starting. Wait and check setup before retrying; unresolved attempts may need owner review.',
   503: 'Generation is unavailable. Check provider setup and spending limits before retrying.',
 };
+// The Site's shared USD budget refused the request before any attempt was admitted or any provider was called.
+// Waiting does not help, so callers must not treat these like an admission refusal (also a 429).
+const budgetRefusals = {
+  budget_limit: 'The shared budget for this Site has been reached, so nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
+  budget_invalid: 'Shared generation is paused because the shared budget for this Site is not set up correctly. Nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
+  budget_unavailable: 'Shared generation is paused because the shared budget for this Site is not set up correctly. Nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
+};
+const BUDGET_STATUS = { budget_limit: 429, budget_invalid: 503, budget_unavailable: 503 };
+/** True for an error that says the Site's shared budget refused the request (nothing was sent or counted). */
+export const isSharedBudgetRefusal = error => Object.hasOwn(budgetRefusals, error?.code ?? '');
 // Fixed copy chosen by the provider's status code; the Worker never forwards provider text.
 function refusalDetail(status) {
   if (!Number.isInteger(status) || status < 400 || status > 599) return '';
@@ -122,6 +132,11 @@ export function publicAttempts(value) {
 }
 
 function failure(status, payload) {
+  if (BUDGET_STATUS[payload.code] === status) {
+    const personal = payload.code === 'budget_limit' && payload.personal_keys === true
+      ? ' A personal API key in Settings is not affected by this limit.' : '';
+    return Object.assign(new Error(budgetRefusals[payload.code] + personal), { status, code: payload.code });
+  }
   const code = status === 502 && Object.hasOwn(generationFailures, payload.code) ? payload.code : null;
   const failedAttempt = publicAttempts(payload.attempts).at(-1);
   const detail = code === 'provider_refused' ? refusalDetail(payload.upstream_status)
@@ -215,15 +230,20 @@ export async function getOrderedMapStatus(signal, routes) {
   if (!response.ok) throw unreadable();
   const value = await readJSON(response, signal, 8192);
   if (typeof value.available !== 'boolean' || typeof value.personal !== 'boolean' || !value.providers) throw unreadable();
+  // A Site without a shared budget, or one deployed before the flag existed, does not send it: that is a yes.
+  if (!['undefined', 'boolean'].includes(typeof value.shared_budget_available)) throw unreadable();
   const ready = routes.filter(({ backend, key, model }) => key
     ? value.personal && model
     : value.providers[backend]?.enabled);
+  // `available` is capacity for every route. The shared budget concerns only routes that use the site key,
+  // so a route on the visitor's own key stays usable when that budget is used up.
+  const usable = ready.filter(({ key }) => key || value.shared_budget_available !== false);
   const models = routes.flatMap(({ backend, key, model, provider }) => {
     if (key && model) return [`${MAP_PROVIDERS[backend].name} · ${model}${provider ? ' · ' + provider : ''}`];
     const info = value.providers[backend];
     return info?.model ? [describeModelRoute(info)] : [];
   });
-  return { enabled: Boolean(ready.length), available: Boolean(ready.length && value.available), audience: value.audience, models };
+  return { enabled: Boolean(ready.length), available: Boolean(usable.length && value.available), audience: value.audience, models };
 }
 
 // Bounds one SSE event (in UTF-16 units, about its byte size for JSON) like a JSON reply body: the

@@ -2,14 +2,30 @@
 // - Transcribes an audio file through OpenRouter's /api/v1/chat/completions endpoint using an
 //   input_audio content block and the user's existing OpenRouter API key.
 // - Parses structured JSON segments (start, end, speaker, text) into canonical finalTokens,
-//   stripping optional code fences and falling back to plain text when a model returns prose.
-// - Marks auth/quota/rate-limit/5xx/network errors with canTryNext=true for clean STT fallback.
+//   stripping optional code fences.
+// - A reply that is not the requested transcript is never saved as one: a reply cut off at the output
+//   limit, prose (a refusal, for instance), JSON without passages, passages without text, an error
+//   object or a body that is not JSON all raise reason 'bad_reply' and hand over to the next provider.
+//   A well-formed reply with no passages stays a no-speech result for this provider.
+// - Marks auth/quota/rate-limit/5xx/network/timeout errors with canTryNext=true for clean STT fallback.
+// - Asks OpenRouter to route only to providers that do not keep or train on the data
+//   (data_collection: 'deny'), the setting a personal OpenRouter key gets on the text path.
 
 import { importFileType, importWait } from './audioImportFile.js';
 
 export const DEFAULT_OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const MAX_INLINE_BYTES = 20 * 1024 * 1024;
+const REPLY_READ_MS = 60_000;
+const NEXT_PROVIDER = 'The next provider in your order will be tried, if there is one. Your original audio is preserved.';
+
+function openRouterFailure(reason, message, cause) {
+  const failure = new Error(message);
+  failure.reason = reason;
+  failure.canTryNext = true;
+  if (cause) failure.cause = cause;
+  return failure;
+}
 
 const TRANSCRIBE_PROMPT =
   'Transcribe this audio verbatim with speaker diarization and accurate timestamps in seconds. ' +
@@ -50,33 +66,35 @@ export function audioFormatFromMime(mimeType, fileName = '') {
 }
 
 export function parseOpenRouterTranscriptPayload(payload) {
-  const rawContent = payload?.choices?.[0]?.message?.content;
+  const choice = payload?.choices?.[0];
+  const rawContent = choice?.message?.content;
   const text = Array.isArray(rawContent)
     ? rawContent.map(p => (typeof p?.text === 'string' ? p.text : '')).join('').trim()
     : String(rawContent || '').trim();
-  if (!text) return [];
+  if (!text) throw openRouterFailure('bad_reply', `OpenRouter's reply contained no transcript text. ${NEXT_PROVIDER}`);
+  // A reply stopped at the output limit is incomplete even if what arrived happens to parse.
+  if (choice.finish_reason === 'length') {
+    throw openRouterFailure('bad_reply', `OpenRouter stopped before finishing the transcript (it reached the model's output limit). ${NEXT_PROVIDER}`);
+  }
 
   const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(cleaned);
-  } catch {
-    // Fallback to plain prose if model did not wrap in JSON.
-    return [{ text, speaker: 'Speaker 1', startMs: 0, endMs: 0 }];
+  } catch (parseErr) {
+    // Prose is not a transcript: it may be a refusal, or JSON that was cut off.
+    throw openRouterFailure('bad_reply', `OpenRouter's transcript was not valid JSON. ${NEXT_PROVIDER}`, parseErr);
   }
 
-  const rawSegments = Array.isArray(parsed?.segments)
-    ? parsed.segments
-    : Array.isArray(parsed)
-      ? parsed
-      : [];
-  if (!rawSegments.length) {
-    const fallbackText = typeof parsed?.text === 'string' ? parsed.text.trim() : '';
-    return fallbackText ? [{ text: fallbackText, speaker: 'Speaker 1', startMs: 0, endMs: 0 }] : [];
+  const rawSegments = Array.isArray(parsed?.segments) ? parsed.segments : Array.isArray(parsed) ? parsed : null;
+  if (!rawSegments) throw openRouterFailure('bad_reply', `OpenRouter's transcript had no list of passages. ${NEXT_PROVIDER}`);
+  const spoken = rawSegments.filter(row => row && typeof row.text === 'string' && row.text.trim());
+  // Passages were returned but none in the requested shape: a misread reply, not a silent recording.
+  if (rawSegments.length && !spoken.length) {
+    throw openRouterFailure('bad_reply', `OpenRouter's passages had no transcript text. ${NEXT_PROVIDER}`);
   }
 
-  return rawSegments
-    .filter(row => row && typeof row.text === 'string' && row.text.trim())
+  return spoken
     .map((row, index) => {
       const start = Number.isFinite(Number(row.start)) && Number(row.start) >= 0 ? Number(row.start) : 0;
       const end = Number.isFinite(Number(row.end)) && Number(row.end) >= start ? Number(row.end) : start;
@@ -136,7 +154,9 @@ export class OpenRouterFileSession {
       const base64 = bytesToBase64(buffer);
       const format = audioFormatFromMime(mimeType, upload.name);
 
-      const response = await importWait(fetch(OPENROUTER_CHAT_URL, {
+      let response;
+      try {
+        response = await importWait(fetch(OPENROUTER_CHAT_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -146,6 +166,8 @@ export class OpenRouterFileSession {
         body: JSON.stringify({
           model: this.model,
           temperature: 0,
+          // Only providers that do not keep or train on the audio, as for a personal key on the text path.
+          provider: { data_collection: 'deny' },
           messages: [
             {
               role: 'user',
@@ -157,7 +179,14 @@ export class OpenRouterFileSession {
           ],
         }),
         signal,
-      }), signal, 180_000);
+        }), signal, 180_000);
+      } catch (networkErr) {
+        // A cancel also lands here; the handler below reports it as a cancellation.
+        const err = new Error('Could not reach OpenRouter for audio transcription. Your original audio is preserved.');
+        err.canTryNext = true;
+        err.cause = networkErr;
+        throw err;
+      }
 
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (!response.ok) {
@@ -168,7 +197,15 @@ export class OpenRouterFileSession {
         throw err;
       }
 
-      const payload = await response.json();
+      let payload;
+      try {
+        payload = await importWait(response.json(), signal, REPLY_READ_MS);
+      } catch (readErr) {
+        throw openRouterFailure('bad_reply', readErr instanceof SyntaxError
+          ? `OpenRouter sent a reply that was not valid JSON. ${NEXT_PROVIDER}`
+          : `OpenRouter's reply did not finish arriving within ${REPLY_READ_MS / 1000} seconds, or the connection dropped while reading it. ${NEXT_PROVIDER}`,
+        readErr);
+      }
       const finalTokens = parseOpenRouterTranscriptPayload(payload);
       if (!finalTokens.length) {
         throw new Error('OpenRouter audio transcription returned no usable speech passages. Your original audio is preserved.');
