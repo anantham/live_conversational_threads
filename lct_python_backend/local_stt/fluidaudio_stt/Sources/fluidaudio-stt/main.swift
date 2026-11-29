@@ -3,6 +3,13 @@ import FluidAudio
 import Swifter
 import AVFoundation
 
+// fluidaudio-stt: an HTTP speech-to-text server (Parakeet ASR, optional speaker diarization).
+//
+// There is no authentication. Whoever can open a connection to the port can use every route, and an
+// Authorization header is accepted and ignored. What protects the service is where it listens (the tailnet)
+// and the limits below: an upload is only ever read as its own audio, and its size, its length and the time
+// spent converting it are bounded. See README.md, and check_upload_safety.py for the checks that prove them.
+
 // MARK: - Configuration
 
 /// Directory holding the Parakeet v3 CoreML models. FluidAudio resolves the
@@ -79,7 +86,9 @@ let maxRequestHeadBytes = 64 * 1024
 /// Where the server listens, for the log.
 let listenText = "\(bindSetting ?? "0.0.0.0"):\(port)\(bindSetting == nil ? " (every interface)" : "")"
 
-// MARK: - JSON response shapes (match the mlx-whisper server exactly)
+// MARK: - JSON response shapes
+// `text`, `segments` and `language` have the shape the mlx-whisper server (`local_stt/server.py`) returns.
+// `speaker_embeddings` does not: see where the reply is built.
 
 struct Segment {
     let id: Int
@@ -165,8 +174,10 @@ func assignSpeaker(to segment: Segment, from diarSegments: [TimedSpeakerSegment]
 
 /// Build the segments array for the response. When diarization results are
 /// present, each segment gets a `speaker` field: DiarizerManager's speaker ids
-/// ("1", "2", ...), which restart at "1" for every request (DiarizerService
-/// resets them). A segment no diarization interval overlaps has no `speaker`.
+/// ("1", "2", ...). Without a `session_id` they restart at "1" for every request.
+/// With one they continue across the requests of that recording, for as long as
+/// its tracker lives (the reply's `_session_tracking_epoch` changes when it does not).
+/// A segment no diarization interval overlaps has no `speaker`.
 func buildSegmentDicts(_ segments: [Segment], diarResult: DiarizationResult?) -> [[String: Any]] {
     let diarSegs = diarResult?.segments ?? []
     return segments.map { s in
@@ -370,6 +381,12 @@ actor DiarizerService {
 
         // Export vectors from this upload only. The tracking state can contain
         // vectors from earlier uploads that did not request embedding export.
+        // One vector per speaker: the WeSpeaker output for a single window of about 10 s, as the model gave
+        // it (not normalised, not averaged). Of a speaker's windows the one with the highest FluidAudio
+        // `qualityScore` is kept. That score is the vector's size (capped) times the frames the speaker is
+        // active in the whole window, divided by the frames of this one segment. The shorter the segment, the
+        // higher it comes out, so a fragment outscores long clean speech: it picks a vector, it does not
+        // measure how good one is.
         guard includeEmbeddings else { return (result, nil, epoch) }
         var candidates: [String: TimedSpeakerSegment] = [:]
         for segment in result.segments where
@@ -443,8 +460,9 @@ func jsonResponse(_ code: Int, _ reason: String, data: Data) -> HttpResponse {
 /// exact origins (scheme://host[:port]). A list that includes "*" allows any
 /// origin, as it does there. A trailing slash on an entry is ignored, since
 /// browsers never send one. An empty value allows no origin.
-/// This governs who may READ a reply. It is not access control: a page can
-/// still send a plain multipart POST that the server will run.
+/// This governs which web pages may READ a reply. It is not access control: any
+/// page can still send a plain multipart POST that the server will run, and a
+/// caller that is not a browser is not bound by it at all.
 let corsOriginsSetting = (environment["LOCAL_STT_CORS_ORIGINS"] ?? "*")
     .trimmingCharacters(in: .whitespaces)
 let corsAllowlist = Set(
@@ -672,6 +690,11 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             diarizationValue = NSNull()
         }
 
+        // Not the Python server's shape, although the key is the same: that one returns a flat
+        // {speaker: vector} of ECAPA means, this one {model_id, speakers: {speaker: vector}} of raw WeSpeaker
+        // vectors. "wespeaker-256" is this server's own label (256 values from FluidAudio's wespeaker_v2);
+        // it does not name a model version, and Package.swift accepts any FluidAudio from 0.15.4 up.
+        // `include_embeddings` does nothing without `diarize=true` (the Python server turns diarization on).
         let embeddingsValue: Any
         if let emb = speakerEmbMap, !emb.isEmpty {
             embeddingsValue = [
