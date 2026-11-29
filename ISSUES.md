@@ -3493,3 +3493,25 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
+
+## 2026-11-29 — Key lines: ranking limits left as they are (PR #280; the rule is the owner's)
+
+From a fresh reviewer's read of `4167a501`, relayed by the coordinating session. None is changed in #280.
+
+- **Scripts without spaces.** Words are split on spaces, so a Chinese, Japanese or Thai sentence counts as one word and is dropped as filler; a map in such a language shows no key lines. Reproduced with a Japanese sentence. Next step: `Intl.Segmenter` for counting and overlap, or a character threshold; the owner chooses.
+- **Spread beats salience.** The first pass skips any line within two turns of a chosen one, so two asides further away can take the places of two core lines next to the strongest. Reproduced. It follows from the approved rule (spread on the first pass, fill only when short). Next step: the owner decides whether spread should apply only among lines of equal salience.
+- **Weak line on the sample.** The second arc of `overlapping.threads` leads with "So, should I move to the next question or?". It has nine words, so it is not filler. Reproduced on the sample. Next step: owner, with the two above.
+
+## 2026-11-29 — Landscape model problems already on main (found in the review of PR #280)
+
+Measured on this branch with main's `buildSpatialLandscape` bundled on its own (Node 26, machine at load about 78). Blocker: no. Not changed in #280.
+
+- **Hostile utterance rows crash the viewer.** `utterances.map((u) => String(u.id))` throws on a `null` row and on an id whose string conversion throws (both reproduced). Same class as the 2026-11-27 entry on crafted `.threads` files, and the same next step: reject them in the validator.
+- **A long chain of uncited nodes is quadratic.** `descendantCitations` walks the whole chain again for every node: 2,500 nodes took 1.7 s, 5,000 took 7.3 s and 10,000 took 32.7 s, with only the last node citing anything. The reviewer measured 26.6 s at 20,000; mine was not run to the end. A chain whose every node cites takes 0.15 s at 20,000. Impact: a crafted or degenerate file freezes the tab. Next step: collect citations bottom-up once.
+- **`formatVisitClock(1e12)` gives `277777777:46:40`.** Reproduced. An absurd time in a file shows as an absurd clock. Next step: treat times beyond some limit (say 24 h) as no time, here or in the validator.
+
+## 2026-11-29 — Drilling into a landscape card drops keyboard focus (already on main)
+
+- **What:** pressing Enter on a card's title or "N inside" replaces the cards, so focus falls to the page body; Escape back up leaves it there too. Seen in the browser on #280's branch; `drillInto` and `stepUp` are unchanged there.
+- **Impact:** a keyboard or screen-reader user starts again from the top of the page after every step. Blocker: no.
+- **Next step:** after a drill, focus the first new card's title; after a step up, the card drilled from.
