@@ -37,6 +37,9 @@ const button = text => [...host.querySelectorAll('button')].find(node => node.te
 const consent = () => host.querySelector('label input[type="checkbox"]');
 const text = () => host.textContent.replace(/\s+/g, ' ');
 const calls = path => fetch.mock.calls.filter(([url]) => url === path);
+const NOTICE = /shared budget for this Site has been reached or is paused/;
+// The notice paragraph alone. The alert and the run log of a refused run carry their own sentences.
+const notice = () => [...host.querySelectorAll('p:not([role=alert])')].find(node => NOTICE.test(node.textContent))?.textContent || '';
 async function mount(runtime = siteOnly) {
   await act(async () => root.render(<SitesRuntimeContext.Provider value={runtime}><MemoryRouter>
     <MultiWindowPipelinePanel parsed={parsed} onBundleReady={() => {}} /></MemoryRouter></SitesRuntimeContext.Provider>));
@@ -103,9 +106,63 @@ describe('the transcript-import panel says why "Build map" is disabled', () => {
   });
 });
 
+// Test intent (review round 9): "Check again" is the only way out of a disabled "Build map" without a reload,
+// so it must be there whenever setup is unusable or could not be read, and it must not be pressable while it
+// could mislead: a second press while a check is on its way, or a check during the visitor's own run, which
+// the Worker would count as capacity in use.
+describe('"Check again" on the transcript-import panel', () => {
+  it('is offered when setup could not be read, and a good reply then enables the button', async () => {
+    let reply = () => json({ error: 'synthetic failure' }, 500);
+    replies['/api/cloud/map/status'] = () => reply();
+    await mount();
+    expect(text()).toMatch(/Could not check provider readiness\./);
+    expect(button('Build map').disabled).toBe(true);
+    reply = () => json(status({}));
+    await act(async () => button('Check again').click());
+    await flush();
+    expect(text()).not.toMatch(/Could not check provider readiness\./);
+    await act(async () => consent().click());
+    expect(button('Build map').disabled).toBe(false);
+    expect(button('Check again')).toBeUndefined();
+  });
+
+  it('cannot be pressed again while its check is on its way', async () => {
+    let answer;
+    replies['/api/cloud/map/status'] = () => json(status({ shared_budget_available: false }));
+    await mount();
+    replies['/api/cloud/map/status'] = () => new Promise(resolve => { answer = () => resolve(json(status({}))); });
+    await act(async () => button('Check again').click());
+    expect(button('Checking…').disabled).toBe(true);
+    await act(async () => button('Checking…').click());
+    await flush();
+    expect(calls('/api/cloud/map/status')).toHaveLength(2);
+    answer();
+    await flush();
+    expect(text()).not.toMatch(NOTICE);
+    expect(button('Checking…')).toBeUndefined();
+  });
+
+  it('cannot be pressed during the visitor\'s own run', async () => {
+    let finish;
+    replies['/api/cloud/map/status'] = () => json(status({}));
+    replies['/api/cloud/map/generate'] = () => new Promise(resolve => { finish = () => resolve(json({ error: 'server text', code: 'attempt_limit' }, 429)); });
+    await mount();
+    await act(async () => consent().click());
+    await act(async () => button('Build map').click());
+    await flush();
+    // Saved keys are read again during the run; the Worker counts the run itself as capacity in use.
+    replies['/api/cloud/map/status'] = () => json(status({ available: false }));
+    await mount({ ...siteOnly, preferences: { ...siteOnly.preferences } });
+    expect(button('Mapping…')).toBeDefined();
+    expect(button('Check again').disabled).toBe(true);
+    finish();
+    await flush(20);
+    expect(button('Check again').disabled).toBe(false);
+  });
+});
+
 describe('the transcript-import panel after a run is refused for the shared budget', () => {
   const alertText = () => [...host.querySelectorAll('[role=alert]')].map(node => node.textContent).join(' ');
-  const NOTICE = /shared budget for this Site has been reached or is paused/;
   async function refusedRun(refusal) {
     replies['/api/cloud/map/status'] = () => json(status({}));
     replies['/api/cloud/map/generate'] = () => json(...refusal);
@@ -120,7 +177,8 @@ describe('the transcript-import panel after a run is refused for the shared budg
     await refusedRun([{ error: 'server text', code: 'budget_limit', personal_keys: true }, 429]);
     expect(alertText()).toMatch(/shared budget for this Site has been reached, so nothing was sent/);
     expect(button('Build map').disabled).toBe(true);
-    expect(text()).toMatch(NOTICE);
+    // The notice keeps what setup said about personal keys; the alert's own sentence does not stand in for it.
+    expect(notice()).toBe('The shared budget for this Site has been reached or is paused, so the Site\'s own key cannot make this map. A personal API key in Settings is not affected by this limit.');
     await act(async () => button('Build map').click());
     await flush();
     expect(calls('/api/cloud/map/generate')).toHaveLength(1);

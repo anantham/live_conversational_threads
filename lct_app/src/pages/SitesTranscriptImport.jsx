@@ -337,6 +337,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
             : 'Shared generation capacity is unavailable. Check again before retrying; unresolved attempts may need owner review.'}
         </p>
       )}
+      {/* Not during the visitor's own run: the Worker would count that run as capacity in use. */}
       {(unavailable || statusError) && (
         <button type="button" className="text-sm underline underline-offset-4 disabled:opacity-50" disabled={checking || running}
           onClick={() => { setPipelineError(''); setReadinessChecks(count => count + 1); }}>

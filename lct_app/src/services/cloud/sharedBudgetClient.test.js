@@ -225,6 +225,15 @@ describe('a live-transcription session refused for the shared budget', () => {
     expect(error.message).not.toMatch(/has been reached|paused|server text/);
   });
 
+  // The Worker sends "budget_busy" with 429 only. The same word on another status is not that refusal, so it
+  // gets neither the sentence that promises it will clear nor permission to go on to the next provider.
+  it.each([503, 500, 403])('reads "budget_busy" only on the status the Worker sends it with (not %i)', async status => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_busy' }, status));
+    const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
+    expect(error.message).toBe('Recording authorization failed; check shared session limits and provider availability before retrying.');
+    expect(error.canTryNext).toBeUndefined();
+  });
+
   it('keeps the general text, and no fallback, for a refusal it does not know', async () => {
     fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'something_new' }, 429));
     const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);

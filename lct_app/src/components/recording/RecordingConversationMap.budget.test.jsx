@@ -37,6 +37,8 @@ const alertText = () => container.querySelector('[role=alert]')?.textContent || 
 const permission = () => [...container.querySelectorAll('label')].find(node => node.textContent.includes('I have permission')).querySelector('input');
 const generateCalls = path => fetch.mock.calls.filter(([url]) => url === path);
 const NOTICE = /shared budget for this Site has been reached or is paused/;
+// The notice paragraph alone. The alert of a refused request is a different paragraph with its own sentences.
+const notice = () => [...container.querySelectorAll('p:not([role=alert])')].find(node => NOTICE.test(node.textContent))?.textContent || '';
 const button = text => [...container.querySelectorAll('button')].find(node => node.textContent.includes(text));
 async function mount(runtime) {
   await act(async () => root.render(<SitesRuntimeContext.Provider value={runtime}><MemoryRouter>
@@ -61,6 +63,9 @@ describe('the map panel says why a set-up route is unavailable', () => {
     expect(sentences()).toMatch(/personal API key in Settings is not affected/);
     expect(sentences()).not.toMatch(/unresolved attempts|capacity is unavailable/);
     expect(button('Generate conversation map').disabled).toBe(true);
+    // The whole notice, with the way out of it: the button it names is on the panel and can be pressed.
+    expect(notice()).toBe('The shared budget for this Site has been reached or is paused, so the Site\'s own key cannot make this map. A personal API key in Settings is not affected by this limit. Use “Retry generation setup” to check again.');
+    expect(button('Retry generation setup').disabled).toBe(false);
   });
 
   it('leaves the personal key out when the Site does not accept personal keys', async () => {
@@ -117,8 +122,9 @@ describe('the map panel after a request is refused for the shared budget', () =>
       [{ error: 'server text', code: 'budget_limit', personal_keys: true }, 429]);
     expect(alertText()).toMatch(/shared budget for this Site has been reached, so nothing was sent/);
     expect(button('Generate conversation map').disabled).toBe(true);
-    expect(sentences()).toMatch(NOTICE);
-    expect(sentences()).toMatch(/personal API key in Settings is not affected/);
+    // The notice keeps what setup said about personal keys; the alert's own sentence does not stand in for it.
+    expect(notice()).toMatch(/personal API key in Settings is not affected/);
+    expect(notice()).toMatch(/Use “Retry generation setup” to check again\./);
     // A disabled button sends nothing: one request in all.
     await act(async () => button('Generate conversation map').click());
     await flush();
@@ -187,6 +193,19 @@ describe('the panel\'s own count of attempts', () => {
     expect(generateCalls('/api/cloud/map/generate')).toHaveLength(6);
     expect(sentences()).not.toMatch(/attempts used|Automatic updates have reached their limit/);
     expect(automatic().disabled).toBe(false);
+  });
+
+  // The Worker's admission refusal (a 429 without a budget code) covers its attempt limit, where the attempt
+  // may be counted, so the panel keeps counting it. Only the two shared-budget refusals are taken back.
+  it('still counts a click the Worker\'s admission refused', async () => {
+    await start([{ error: 'server text', code: 'attempt_limit' }, 429]);
+    await clickGenerate();
+    expect(alertText()).toMatch(/shared generation limit is reached or another attempt is starting/);
+    expect(sentences()).toMatch(/1 attempts used\./);
+    for (let click = 0; click < 5; click++) await clickGenerate();
+    expect(generateCalls('/api/cloud/map/generate')).toHaveLength(6);
+    expect(sentences()).toMatch(/Automatic updates have reached their limit/);
+    expect(automatic().disabled).toBe(true);
   });
 
   it('still counts a failure the Worker counted', async () => {
