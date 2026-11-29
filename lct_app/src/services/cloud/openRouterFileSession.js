@@ -14,6 +14,8 @@
 // - Each failure to get a transcript from OpenRouter names its reason for the cost ledger (no_key, network,
 //   timeout, http, bad_reply, no_speech) instead of all being recorded as 'stt_failed'. A request left
 //   unanswered for 180 s is a timeout that names OpenRouter, not "could not reach".
+// - One 180 s deadline covers the request and its reply. A reply that is slow to arrive is still read within
+//   it (it is not thrown away after a shorter limit of its own, once OpenRouter has done the work).
 // - Only a failure of the request itself is a network failure. A fault raised after a good reply (in the caller's
 //   onTranscript, say) is reported as it is and never hands the file to another provider.
 // - Asks OpenRouter to route only to providers that do not keep or train on the data
@@ -27,8 +29,8 @@ import { OPENROUTER_SPEECH_MODEL } from './sitesProviderPreferences.js';
 export const DEFAULT_OPENROUTER_STT_MODEL = OPENROUTER_SPEECH_MODEL.id;
 export const OPENROUTER_AUDIO_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const MAX_INLINE_BYTES = 20 * 1024 * 1024;
+// For the whole exchange: sending the audio, the model's work, and reading the reply.
 const REQUEST_MS = 180_000;
-const REPLY_READ_MS = 60_000;
 const NEXT_PROVIDER = 'The next provider in your order will be tried, if there is one. Your original audio is preserved.';
 // recordingTranscript.js refuses a longer speaker label, and the page then cannot prepare the transcript file.
 const MAX_SPEAKER_LABEL = 128;
@@ -190,13 +192,7 @@ export class OpenRouterFileSession {
       const base64 = bytesToBase64(buffer);
       const format = audioFormatFromMime(mimeType, upload.name);
 
-      let response;
-      // Started before the wait below starts its own timer of the same length, and timers of equal length fire in
-      // the order they were started: when that wait gives up, this has already recorded that the time ran out.
-      let timedOut = false;
-      const requestTimer = setTimeout(() => { timedOut = true; }, REQUEST_MS);
-      try {
-        response = await importWait(fetch(OPENROUTER_AUDIO_URL, {
+      const request = {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -219,35 +215,32 @@ export class OpenRouterFileSession {
           ],
         }),
         signal,
-        }), signal, REQUEST_MS);
-      } catch (requestErr) {
-        // A cancel also lands here; the handler below reports it as a cancellation.
-        throw timedOut
-          ? openRouterFailure('timeout', `OpenRouter did not answer within ${REQUEST_MS / 1000} seconds, so the request was stopped. OpenRouter may still bill it. ${NEXT_PROVIDER}`, requestErr)
-          : openRouterFailure('network', 'Could not reach OpenRouter for audio transcription. Your original audio is preserved.', requestErr);
-      } finally {
-        clearTimeout(requestTimer);
-      }
-
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (!response.ok) {
-        const err = new Error(`OpenRouter audio transcription returned HTTP ${response.status}. Your original audio is preserved.`);
-        err.reason = 'http';
-        if (response.status >= 500 || [401, 402, 403, 408, 413, 422, 429].includes(response.status)) {
-          err.canTryNext = true;
-        }
-        throw err;
-      }
-
+      };
       let payload;
       try {
-        payload = await importWait(response.json(), signal, REPLY_READ_MS);
-      } catch (readErr) {
-        throw openRouterFailure('bad_reply', readErr instanceof SyntaxError
-          ? `OpenRouter sent a reply that was not valid JSON. ${NEXT_PROVIDER}`
-          : `OpenRouter's reply did not finish arriving within ${REPLY_READ_MS / 1000} seconds, or the connection dropped while reading it. ${NEXT_PROVIDER}`,
-        readErr);
+        // A cancel also ends this wait; the handler at the bottom reports it as a cancellation.
+        payload = await importWait((async () => {
+          let response;
+          try { response = await fetch(OPENROUTER_AUDIO_URL, request); } catch (cause) {
+            throw openRouterFailure('network', 'Could not reach OpenRouter for audio transcription. Your original audio is preserved.', cause);
+          }
+          if (!response.ok) {
+            const err = new Error(`OpenRouter audio transcription returned HTTP ${response.status}. Your original audio is preserved.`);
+            err.reason = 'http';
+            if (response.status >= 500 || [401, 402, 403, 408, 413, 422, 429].includes(response.status)) err.canTryNext = true;
+            throw err;
+          }
+          try { return await response.json(); } catch (cause) {
+            throw openRouterFailure('bad_reply', cause instanceof SyntaxError
+              ? `OpenRouter sent a reply that was not valid JSON. ${NEXT_PROVIDER}`
+              : `The connection to OpenRouter dropped while its reply was being read. ${NEXT_PROVIDER}`, cause);
+          }
+        })(), signal, REQUEST_MS);
+      } catch (error) {
+        if (!error?.timedOut) throw error;
+        throw openRouterFailure('timeout', `OpenRouter did not answer within ${REQUEST_MS / 1000} seconds, so the request was stopped. OpenRouter may still bill it. ${NEXT_PROVIDER}`, error);
       }
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       const finalTokens = parseOpenRouterTranscriptPayload(payload);
       if (!finalTokens.length) {
         const err = new Error('OpenRouter audio transcription returned no usable speech passages. Your original audio is preserved.');

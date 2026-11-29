@@ -187,6 +187,47 @@ describe('openRouterFileSession', () => {
     }
   });
 
+  // The reply body had its own 60 s limit. A transcription that needs longer than that after the reply has
+  // started was thrown away as "bad reply" and sent to the next provider, although OpenRouter had done the
+  // work and may bill it. One deadline now covers the request and its reply.
+  it('reads a reply that takes more than a minute to arrive, within the same 180 seconds', async () => {
+    vi.useFakeTimers();
+    const body = { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ segments: [{ start: 0, end: 2, speaker: 'A', text: 'A slow synthetic reply.' }] }) } }] };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200,
+      json: () => new Promise(resolve => setTimeout(() => resolve(body), 150_000)) })));
+    try {
+      let result, caught;
+      void new OpenRouterFileSession({ key: 'or-synthetic-key' }).start({ file: new File([new Uint8Array([1, 2, 3])], 'synthetic.wav', { type: 'audio/wav' }) })
+        .then(value => { result = value; }, error => { caught = error; });
+      await vi.advanceTimersByTimeAsync(149_000);
+      expect(caught).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(caught).toBeUndefined();
+      expect(result.finalText).toBe('A slow synthetic reply.');
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('calls a reply that has not finished arriving after 180 seconds a timeout, and hands over', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) })));
+    try {
+      let caught;
+      void failureOf(new OpenRouterFileSession({ key: 'or-synthetic-key' })).then(error => { caught = error; });
+      await vi.advanceTimersByTimeAsync(179_000);
+      expect(caught).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(caught).toMatchObject({ reason: 'timeout', canTryNext: true });
+      expect(caught.message).toContain('within 180 seconds');
+      expect(caught.message).toContain('may still bill');
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('hands over when OpenRouter cannot be reached, and when its reply body is not JSON', async () => {
     try {
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
