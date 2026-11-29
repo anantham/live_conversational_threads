@@ -6,6 +6,7 @@ import { audioCacheKey, hashAudioFile, isAudioCacheAvailable } from '../services
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
 import { GeminiFileSession } from '../services/cloud/geminiFileSession.js';
+import { OpenRouterFileSession } from '../services/cloud/openRouterFileSession.js';
 import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
 import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
 import { readEdgeConfig } from '../components/audio/edgeConfig.js';
@@ -47,7 +48,7 @@ export function useAudioImport() {
   const edgeConfig = readEdgeConfig(location.search);
   const configuredSpeech = runtime ? runtime.preferences.speech.filter(id => id === 'soniox'
     ? runtime.keys.soniox ? capability?.personal_enabled : capability?.enabled
-    : id === 'm5_tailnet' ? true : id === 'gemini' ? runtime.keys.gemini : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
+    : id === 'm5_tailnet' ? true : id === 'gemini' ? runtime.keys.gemini : id === 'openrouter' ? runtime.keys.openrouter : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
   const speechProviders = runtime?.credentialsReady === false
     ? []
     : edgeConfig.enabled && !configuredSpeech.includes('m5_tailnet')
@@ -186,15 +187,20 @@ export function useAudioImport() {
             ? new OpenAIFileSession({ ...callbacks, key })
             : provider === 'gemini'
               ? new GeminiFileSession({ ...callbacks, key })
-              : new AudioImportSession({ ...callbacks,
+              : provider === 'openrouter'
+                ? new OpenRouterFileSession({ ...callbacks, key })
+                : new AudioImportSession({ ...callbacks,
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
+        // OpenRouter is a router, so its ledger row names the model that received the audio. The other speech
+        // providers' rows keep the provider's own name.
+        const sttModel = provider === 'openrouter' ? session.model : provider;
         setNextSpeech(speechProviders[index + 1] || null);
         const sttStart = Date.now();
         try {
           words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
           recordSitesCostEntry({
-            provider, model: provider, kind: 'stt', conversationId: id,
+            provider, model: sttModel, kind: 'stt', conversationId: id,
             durationMs: Date.now() - sttStart, outcome: 'ok',
             audioSeconds: transcriptAudioSeconds(words),
           });
@@ -206,7 +212,7 @@ export function useAudioImport() {
         } catch (error) {
           if (error?.name !== 'AbortError') {
             recordSitesCostEntry({
-              provider, model: provider, kind: 'stt', conversationId: id,
+              provider, model: sttModel, kind: 'stt', conversationId: id,
               durationMs: Date.now() - sttStart, outcome: 'error', errorCode: error?.reason || 'stt_failed',
             });
           }
