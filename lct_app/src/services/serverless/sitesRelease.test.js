@@ -93,7 +93,9 @@ describe('preview exports', () => {
 
 // Real git, throwaway repositories: the reviewers' bypasses (a decoy ref, files git does not track,
 // a remote main that moved after the last fetch) must not reach a production export.
-describe('release facts and commit export against real git', () => {
+// Each test here runs up to twenty real git processes (2.4 s for the slowest on an idle machine), so the
+// default 5 s limit times out on a busy one. The assertions are unchanged; only the wait is longer.
+describe('release facts and commit export against real git', { timeout: 30_000 }, () => {
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.test', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   function repos() {
     const root = mkdtempSync(join(tmpdir(), 'lct-release-git-'));
