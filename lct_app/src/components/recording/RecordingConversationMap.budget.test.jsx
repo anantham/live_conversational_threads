@@ -7,6 +7,10 @@
 // a request the budget then refuses. After such a refusal the panel stops inviting the same call (button
 // disabled, budget sentence shown) until setup is checked again. A "budget_busy" refusal and an admission
 // refusal clear by themselves, so they must not latch.
+// Count (review round 8, REFUSAL-CONTEXT b): a click the shared budget refuses, for good or because other
+// requests hold it, sent nothing and the Worker counted no attempt. The panel's own count of attempts must
+// agree, or the alert says "no attempt was counted" beside "3 attempts used" and six refused clicks lock
+// "Update map while I speak". A failure the Worker did count still counts here.
 // Synthetic words and settings only; the Worker is a fetch stub that answers with the documented status shapes.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -151,5 +155,47 @@ describe('the map panel after a request is refused for the shared budget', () =>
     expect(alertText()).toMatch(sentence);
     expect(button('Generate conversation map').disabled).toBe(false);
     expect(sentences()).not.toMatch(NOTICE);
+  });
+});
+
+describe('the panel\'s own count of attempts', () => {
+  const automatic = () => container.querySelector('input[aria-label="Update map while I speak"]');
+  async function start(refusal) {
+    replies['/api/cloud/map/status'] = () => json(orderedStatus({}));
+    replies['/api/cloud/map/generate'] = () => json(...refusal);
+    await mount(siteOnly);
+    await act(async () => permission().click());
+  }
+  const clickGenerate = async () => { await act(async () => button('Generate conversation map').click()); await flush(); };
+
+  it('does not count clicks refused because other shared requests hold the budget', async () => {
+    await start([{ error: 'server text', code: 'budget_busy' }, 429]);
+    for (let click = 0; click < 6; click++) await clickGenerate();
+    expect(generateCalls('/api/cloud/map/generate')).toHaveLength(6);
+    expect(sentences()).not.toMatch(/attempts used|Automatic updates have reached their limit/);
+    expect(automatic().disabled).toBe(false);
+  });
+
+  it('does not count clicks refused for a used-up budget, even over six setup checks', async () => {
+    await start([{ error: 'server text', code: 'budget_limit' }, 429]);
+    for (let click = 0; click < 6; click++) {
+      await clickGenerate();
+      // The refusal latches; checking setup again (which still says yes) invites the next click.
+      await act(async () => button('Retry generation setup').click());
+      await flush();
+    }
+    expect(generateCalls('/api/cloud/map/generate')).toHaveLength(6);
+    expect(sentences()).not.toMatch(/attempts used|Automatic updates have reached their limit/);
+    expect(automatic().disabled).toBe(false);
+  });
+
+  it('still counts a failure the Worker counted', async () => {
+    await start([{ error: 'server text', code: 'provider_refused', upstream_status: 500 }, 502]);
+    await clickGenerate();
+    expect(alertText()).toMatch(/the attempt remains counted/);
+    expect(sentences()).toMatch(/1 attempts used\./);
+    for (let click = 0; click < 5; click++) await clickGenerate();
+    expect(sentences()).toMatch(/Automatic updates have reached their limit/);
+    expect(automatic().disabled).toBe(true);
   });
 });

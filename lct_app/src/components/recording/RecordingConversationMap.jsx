@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import PropTypes from 'prop-types';
-import { describeModelRoute, getRecordingMapStatus, generateRecordingMap, getOrderedMapStatus, generateOrderedRecordingMap, configuredMapRoutes, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetRefusal, MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
+import { describeModelRoute, getRecordingMapStatus, generateRecordingMap, getOrderedMapStatus, generateOrderedRecordingMap, configuredMapRoutes, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetBusy, isSharedBudgetRefusal, MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
 import { useCloudTask } from '../../hooks/useCloudTask.js';
 import PublicTaskStatus from '../PublicTaskStatus.jsx';
@@ -142,6 +142,12 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     else {
       // Nothing was mapped, so a later retry or the final update on Stop must still see these words as new.
       lastText.current = mappedText.current;
+      // A request the shared budget refused (for good, or while other requests hold it) sent nothing and the
+      // Worker counted no attempt, so it is taken back out of this conversation's count as well.
+      if (isSharedBudgetRefusal(response.error) || isSharedBudgetBusy(response.error)) {
+        attempts.current = Math.max(0, attempts.current - 1);
+        setAttemptCount(attempts.current);
+      }
       // Status tests the smallest request, so it can say yes for a request the shared budget then refuses.
       // Stop inviting the same call until setup is checked again. A refusal that clears by itself (other
       // requests holding the budget, admission) does not do this.
