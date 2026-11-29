@@ -393,7 +393,13 @@ function extractResponseUsage(completion, anthropic) {
   if (!raw || typeof raw !== 'object') return null;
   const { inputTokens = 0, outputTokens = 0 } = usageOf(completion, anthropic);
   const totalTokens = Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0 ? raw.total_tokens : inputTokens + outputTokens;
-  const costUsd = Number.isFinite(raw.cost) && raw.cost >= 0 ? raw.cost : null;
+  // OpenRouter's `cost` is what it charged the account. On an account that routes through the owner's own
+  // provider key that is only OpenRouter's fee, and the provider's charge is reported beside it; both are
+  // what the reply cost. (The field is absent or zero on other accounts, per OpenRouter's usage accounting
+  // documentation, read 2026-11-29; not checked against a real reply.)
+  const upstream = raw.cost_details?.upstream_inference_cost;
+  const costUsd = Number.isFinite(raw.cost) && raw.cost >= 0
+    ? raw.cost + (Number.isFinite(upstream) && upstream > 0 ? upstream : 0) : null;
   const cacheReadTokens = anthropic ? raw.cache_read_input_tokens : raw.prompt_tokens_details?.cached_tokens;
   const cacheWriteTokens = raw.cache_creation_input_tokens;
   if (!inputTokens && !outputTokens && !totalTokens && costUsd == null) return null;

@@ -127,12 +127,18 @@ export async function reserveSharedBudget(env, { id, kind, provider, reservedUsd
        RETURNING id`,
     ).bind(id, kind, String(provider || 'unknown').slice(0, 64), now, reserve, since, reserve, policy.limitUsd).first();
   } catch (error) {
-    if (missingLedger(error)) return { admitted: false, unavailable: true };
-    throw error;
+    // Any storage fault refuses the call: an error never switches the cap off, and never reaches the caller as
+    // an unexplained failure. A missing table is the expected one (migration 0021 not applied yet).
+    if (!missingLedger(error)) logBudget('a reservation could not be written, so the shared call is refused', error);
+    return { admitted: false, unavailable: true };
   }
   if (row) return { admitted: true, limitUsd: policy.limitUsd, reservedUsd: reserve };
-  // Only the wording and the caller's retry depend on this second read; the refusal above already stands.
-  const busy = heldOnly(await readLedger(env, policy, now), reserve, policy.limitUsd);
+  // Only the wording and the caller's retry depend on this second read; the refusal above already stands,
+  // also when the read fails.
+  let busy = false;
+  try { busy = heldOnly(await readLedger(env, policy, now), reserve, policy.limitUsd); } catch (error) {
+    logBudget('a refusal could not be told apart as busy or reached, and is reported as reached', error);
+  }
   return { admitted: false, limitUsd: policy.limitUsd, reservedUsd: reserve, ...(busy ? { busy: true } : {}) };
 }
 
@@ -146,7 +152,7 @@ export function budgetRefusal(check, { personalKeys = false } = {}) {
     return { status: 503, code: 'budget_invalid', message: 'The shared budget setting is not valid (LCT_SHARED_BUDGET_USD, LCT_SHARED_BUDGET_WINDOW_HOURS), so shared calls are refused until it is corrected. No provider request was made.' };
   }
   if (check.unavailable) {
-    return { status: 503, code: 'budget_unavailable', message: 'The shared budget is switched on but its storage does not exist yet (apply migration 0021). No provider request was made.' };
+    return { status: 503, code: 'budget_unavailable', message: 'The shared budget is switched on but its storage could not be used (if migration 0021 has not been applied, apply it). No provider request was made.' };
   }
   if (check.busy) return { status: 429, code: 'budget_busy', message: BUDGET_BUSY_MESSAGE + ' No provider request was made. Try again in a minute or two.' };
   return { status: 429, code: 'budget_limit', message: budgetLimitMessage(check.limitUsd, personalKeys) };

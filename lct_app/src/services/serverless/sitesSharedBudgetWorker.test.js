@@ -663,16 +663,19 @@ describe('status and health agree with what a shared call would get', () => {
 });
 
 describe('a storage failure around the shared ledger', () => {
-  // Any failure of the reserving statement other than the missing table, which has its own message above.
+  // Any failure of the reserving statement, not only the missing table: the call is refused with the budget
+  // named as the reason, and the fault is logged (it was an unexplained "could not finish" before).
   it('refuses a map call and a session, counting nothing, when the reservation cannot be written', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     failing = /INSERT INTO lct_shared_budget_ledger/;
     const settings = env('5');
     const map = await generate(settings);
     expect(map.status).toBe(503);
-    expect(await map.json()).toMatchObject({ code: 'generation_failed' });
+    expect(await map.json()).toMatchObject({ code: 'budget_unavailable' });
     const stt = await session(settings);
     expect(stt.status).toBe(503);
-    expect(await stt.json()).toMatchObject({ code: 'session_failed' });
+    expect(await stt.json()).toMatchObject({ code: 'budget_unavailable' });
+    expect(logged.mock.calls.filter(([line]) => String(line).startsWith('[shared-budget]'))).toHaveLength(2);
     expect(attempts()).toBe(0);
     expect(sessions()).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();

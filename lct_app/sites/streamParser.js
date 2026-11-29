@@ -85,6 +85,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
   let outputTokens = null;
   let totalTokens = null;
   let costUsd = null;
+  let upstreamCostUsd = null;
   // Prompt-cache counts, kept under the provider's own names so the reassembled envelope matches a
   // non-streamed reply. Anthropic's input_tokens leaves cached prompt tokens out; without these the
   // browser cannot count a streamed Anthropic call's whole prompt.
@@ -158,6 +159,8 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
       if (typeof event.usage.completion_tokens === 'number') outputTokens = event.usage.completion_tokens;
       if (typeof event.usage.total_tokens === 'number') totalTokens = event.usage.total_tokens;
       if (typeof event.usage.cost === 'number') costUsd = event.usage.cost;
+      // The provider's own charge, reported beside OpenRouter's fee on an account that uses the owner's provider key.
+      if (typeof event.usage.cost_details?.upstream_inference_cost === 'number') upstreamCostUsd = event.usage.cost_details.upstream_inference_cost;
       if (typeof event.usage.prompt_tokens_details?.cached_tokens === 'number') cachedPromptTokens = event.usage.prompt_tokens_details.cached_tokens;
     }
   };
@@ -214,6 +217,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
         ...(outputTokens != null ? { completion_tokens: outputTokens } : {}),
         ...(totalTokens != null ? { total_tokens: totalTokens } : {}),
         ...(costUsd != null ? { cost: costUsd } : {}),
+        ...(upstreamCostUsd != null ? { cost_details: { upstream_inference_cost: upstreamCostUsd } } : {}),
         ...(cachedPromptTokens != null ? { prompt_tokens_details: { cached_tokens: cachedPromptTokens } } : {}),
       },
     } : {}),
