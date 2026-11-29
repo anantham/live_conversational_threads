@@ -71,8 +71,23 @@ it('tells a visitor what they can do and keeps the provider check under Details'
   expect(shown('soniox')).not.toContain('Soniox models');
   expect(popover('soniox').querySelector('details').textContent).toContain('This key cannot list Soniox models');
   await act(async () => map.focus());
-  expect(shown('openrouter')).toContain('Map making has reached its shared limit. Recording and the transcript still work.');
+  expect(shown('openrouter')).toContain('Map making has reached its shared limit. You can still record audio.');
   expect(shown('openrouter')).not.toContain('attempt limit');
+});
+
+// Test intent (review round 9): the map indicator knows only about map making. One shared budget covers maps
+// and live transcription, so when it is used up or paused both shared services close together, and a map
+// sentence that added "the transcript still works" was untrue on the same page that said live transcription
+// was closed. The map sentence promises only what holds whatever the other service is doing.
+it('does not promise a transcript from the map indicator when a used-up shared budget has closed both services', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify({ service: path.split('/').at(-1), enabled: true, available: false, reachable: false,
+    allowance: 'unknown', capacity: 'exhausted', detail: 'The shared budget ($10.00) has been reached.', checked_at: Date.now() })));
+  await render();
+  await act(async () => host.querySelector('button[aria-label^="Live transcription"]').focus());
+  expect(shown('soniox')).toContain('Live transcription has reached its shared limit. You can still record audio.');
+  await act(async () => host.querySelector('button[aria-label^="Map making"]').focus());
+  expect(shown('openrouter')).toBe('Map making: Not available right now Map making has reached its shared limit. You can still record audio.');
+  expect(host.textContent).not.toMatch(/transcript still work/);
 });
 
 it('still reports a key that fails authentication as not reachable', async () => {
@@ -140,8 +155,9 @@ it('says shared calls are paused, not that the check could not reach the service
   expect(shown('soniox')).toContain('Shared live transcription is paused on this Site. You can still record audio.');
   expect(popover('soniox').querySelector('details').textContent).toContain('Shared calls are paused: the shared budget setting is not valid.');
   await act(async () => map.focus());
-  expect(shown('openrouter')).toContain('Shared map making is paused on this Site. Recording and the transcript still work.');
-  expect(host.textContent).not.toMatch(/could not reach|Not reachable|shared limit|Credit balance/);
+  // The same pause has closed live transcription, so the map sentence must not say the transcript works.
+  expect(shown('openrouter')).toBe('Map making: Paused Shared map making is paused on this Site. You can still record audio.');
+  expect(host.textContent).not.toMatch(/could not reach|Not reachable|shared limit|Credit balance|transcript still work/);
   // The page records audio only while this lasts.
   expect(onVoiceState).toHaveBeenLastCalledWith('paused');
 });

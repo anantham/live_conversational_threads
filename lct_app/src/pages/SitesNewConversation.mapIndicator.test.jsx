@@ -26,7 +26,7 @@ const mapStatus = extra => ({ available: true, personal: true, audience: 'public
   openrouter: { enabled: true, model: 'fixture/model', provider: 'Fixture', fallback_models: [] },
   anthropic: { enabled: true, model: 'claude-site', provider: 'Anthropic', fallback_models: [] } }, ...extra });
 
-let root, host, health, status;
+let root, host, health, otherHealth, status;
 const flush = async (times = 12) => { for (let i = 0; i < times; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 2)); }); };
 const indicator = () => host.querySelector('button[aria-label^="Map making"]');
 const calls = path => fetch.mock.calls.filter(([url]) => url === path);
@@ -44,17 +44,26 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } }); vi.stubGlobal('MediaRecorder', class {});
   health = () => json(exhausted('The shared budget ($10.00) has been reached.'));
   status = () => json(mapStatus({ shared_budget_available: false }));
+  otherHealth = service => json(healthy(service));
   vi.stubGlobal('fetch', vi.fn(async path => {
     if (path === '/api/cloud/health/openrouter') return health();
     if (path === '/api/cloud/map/status') return status();
-    if (path.startsWith('/api/cloud/health/')) return json(healthy(path.split('/').at(-1)));
+    if (path.startsWith('/api/cloud/health/')) return otherHealth(path.split('/').at(-1));
     if (path === '/api/cloud/soniox/status') return json({ enabled: true, audience: 'public', max_session_seconds: 300 });
     if (path === '/api/cloud/files/status') return json({ enabled: true, configured: true, synthetic_only: true });
     return json({}, 404);
   }));
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+// jsdom has no dialog methods. They are put back only after the page is gone, because closing an open dialog uses them.
+const dialogMethods = Object.fromEntries(['showModal', 'close'].map(name => [name, Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name)]));
+afterEach(async () => {
+  await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks();
+  for (const [name, descriptor] of Object.entries(dialogMethods)) {
+    if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, name, descriptor);
+    else delete HTMLDialogElement.prototype[name];
+  }
+});
 
 describe('the map indicator with the Site key first and the visitor\'s own key later', () => {
   it('does not say map making is unavailable when the shared budget is used up and their key would serve', async () => {
@@ -106,5 +115,33 @@ describe('the map indicator with only the Site key in the order', () => {
     await mount(siteOnly);
     expect(indicator().getAttribute('aria-label')).toBe('Map making: Not available right now');
     expect(calls('/api/cloud/map/status')).toHaveLength(0);
+  });
+});
+
+// Test intent (review round 9): one shared budget covers maps and live transcription. When it cannot be read
+// the Site pauses both, so a visitor with no key of their own is told live transcription is closed and is
+// offered audio only. The map indicator on that same page must not then say the transcript still works.
+describe('the page while a paused shared budget has closed both shared services', () => {
+  const paused = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'paused',
+    detail: 'Shared calls are paused: the shared budget setting is not valid.', checked_at: Date.now() });
+  beforeEach(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function () { this.open = true; } });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function () { this.open = false; } });
+    vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
+    health = () => json(paused('openrouter'));
+    otherHealth = service => json(paused(service));
+  });
+
+  it('says nothing on the map indicator that the page contradicts', async () => {
+    await mount(null);
+    const page = host.textContent.replace(/\s+/g, ' ');
+    expect(page).toContain('Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.');
+    expect(indicator().getAttribute('aria-label')).toBe('Map making: Paused');
+    expect(await popover()).toBe('Map making: Paused Shared map making is paused on this Site. You can still record audio.');
+    expect(host.textContent).not.toMatch(/transcript still work/);
+    // What the page offers agrees with both sentences: audio only.
+    await act(async () => [...host.querySelectorAll('button')].find(node => (node.getAttribute('aria-label') || node.textContent) === 'Start session').click());
+    await flush(4);
+    expect(host.querySelector('dialog').textContent).toContain('Record audio locally');
   });
 });

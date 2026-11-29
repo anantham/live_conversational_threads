@@ -15,11 +15,13 @@ const accountBalanceText = {
 const colors = { checking: 'bg-slate-300', ready: 'bg-emerald-500', idle: 'bg-white ring-1 ring-inset ring-slate-500', ownKey: 'bg-white ring-1 ring-inset ring-slate-500', uncertain: 'bg-amber-500', limited: 'bg-amber-500', paused: 'bg-amber-500', error: 'bg-rose-500', off: 'bg-slate-400' };
 const headlines = { checking: 'Checking', ready: 'Working', idle: 'Available', ownKey: 'Available with your key', off: 'Switched off', limited: 'Not available right now', paused: 'Paused', error: 'Not reachable' };
 // What a visitor can do, in plain words. The provider's own check stays under Details.
+// One shared budget covers maps and live transcription, so a used-up or paused budget closes both together.
+// The map sentences for those states therefore promise only audio recording, never a transcript.
 const plain = {
   soniox: { checking: 'Checking live transcription.', idle: 'Live transcription is ready. It is confirmed once your first words arrive.', off: 'Live transcription is switched off on this site. You can still record audio.',
     limited: 'Live transcription has reached its shared limit. You can still record audio.', paused: 'Shared live transcription is paused on this Site. You can still record audio.', busy: 'Live transcription is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach live transcription. You can still record audio.' },
   map: { checking: 'Checking map making.', idle: 'Maps can be made from your transcript.', ownKey: 'The Site\'s own key has reached its shared limit. A map request will use your own key, which is also in your provider order.', off: 'Map making is switched off on this site.',
-    limited: 'Map making has reached its shared limit. Recording and the transcript still work.', paused: 'Shared map making is paused on this Site. Recording and the transcript still work.', busy: 'Map making is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach map making. Recording and the transcript still work.' },
+    limited: 'Map making has reached its shared limit. You can still record audio.', paused: 'Shared map making is paused on this Site. You can still record audio.', busy: 'Map making is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach map making. Recording and the transcript still work.' },
 };
 // The Site's own key is at a shared limit. The shared budget does not apply to a route on the visitor's own
 // key, so the order's own status says whether a map request would still be served (it would not at the
