@@ -1,3 +1,12 @@
+## 2026-11-30 00:25 IST — Quiet-machine repeat on the installed M5 build (Claude Code)
+
+- The build installed at 21:49 IST on 29 Nov (`b77a21a8…`) was replaced at 22:47 by another session with one that also closes the playlist hole (SHA-256 `1743c2ab906fee71…`, source tarball in `~/Documents/archive/fluidaudio-stt-20261129-pre-hole-fix/`). It hung at start, by that session's diagnosis on macOS's privacy check for `~/Documents`, and came up at 00:15:44 IST. A repeat queued by this session ran at 22:53, in that outage, and measured nothing.
+- Evidence [instrument], all synthetic audio, load about 5, the running service: 79 slices over the tailnet, marked: 1,098/1,201 words (91%), 0 of 79 empty, 79 of 79 from Whisper, median 0.71 s, max 1.11 s. Unmarked: 904/1,201 (75%), 6 of 79 empty. Ordinary uploads, the six recordings as wav and m4a (12 files): text, segment times and speaker labels equal to the pre-live-text build. Browser-recorded webm slices decode.
+- Playlist hole: an mp3 named in an `.m3u8` gives 200 and that file's words on the previous build (control), 415 on the running one, marked or not. Relative ffconcat scripts and other formats were not tried here. My first two controls did not leak, so their 415s proved nothing.
+- #294 is merged into `main`; #291 conflicts with it in `main.swift` and `m5TailnetLiveSession.js` (plus docs). This branch's live-text commit is on no other branch, so a rebuild from `main` would drop it.
+- `~/Documents/archive/fluidaudio-stt-20261129-pre-live-text/rollback.sh` now refuses to run: it would restore a build without the fix. Attention items for the hole and the outage on `:5096` cleared; those for `:5095` and `:5099` are open.
+- Not verified: real voices; behaviour under load (77% and 5 empty at load 135 to 226 stands); whether the privacy check returns at the next binary replacement or login.
+
 ## 2026-11-29 22:31 IST — Live text and request priority installed on the M5 (Claude Code)
 
 - Owner: "Yes, install it". LaunchAgent `com.aditya.fluidaudio-stt` now runs a build of #291 (`b70d906b`) merged with #292 (`1549f88b`): tree `72b883bc`, binary SHA-256 `b77a21a84769c9e8…`, installed 21:49 IST, healthy after 8 s on localhost and the tailnet, `live_text: configured`. One plist change: `FLUIDAUDIO_STT_LIVE_TEXT_URL=http://127.0.0.1:5095/v1/audio/transcriptions`. The binary does not match the main checkout's source. Previous binary and plist, the installed binary, its source and `rollback.sh` (not exercised): `~/Documents/archive/fluidaudio-stt-20261129-pre-live-text/`.
