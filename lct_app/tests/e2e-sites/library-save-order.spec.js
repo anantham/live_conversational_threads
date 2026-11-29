@@ -1,0 +1,195 @@
+// Test intent: tests/intent/library-save-order.md
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
+import { test, expect } from '@playwright/test';
+
+const entry = fileURLToPath(new URL('../../src/services/threadsLibraryStore.js', import.meta.url));
+let script;
+
+test.beforeAll(async () => {
+  const [bundle] = [await build({
+    configFile: false, logLevel: 'error',
+    build: { write: false, minify: false, lib: { entry, name: 'library', formats: ['iife'] } },
+  })].flat();
+  script = bundle.output[0].code;
+});
+
+/** A page of the Site's origin that holds nothing but the real library module. */
+async function openLibrary(context, baseURL) {
+  const page = await context.newPage();
+  await page.route(`${baseURL}/**`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>library</title>' }));
+  await page.goto(`${baseURL}/library-store-test`);
+  await page.addScriptTag({ content: `${script}
+    window.library = library;
+    window.map = (edit, more = {}) => ({ format: 'lct.threads', format_version: 2, conversation_id: 'map-1', conversation_title: 'A map',
+      graph_data: [[{ id: 'n1', node_name: 'Node', summary: 'Summary' }]], utterances: [], edges: [],
+      edge_schema: { version: 1, directed: true, endpoint_space: 'graph_data.id' }, edit, ...more });
+    // Makes the browser take delays[n] ms longer over the nth time the library is opened; 0 once they run out.
+    window.opened = 0;
+    window.slowOpens = delays => {
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (...args) {
+        const request = {};
+        setTimeout(() => {
+          const real = open.apply(this, args);
+          real.onupgradeneeded = event => { request.result = real.result; request.onupgradeneeded?.(event); };
+          real.onsuccess = event => { request.result = real.result; request.onsuccess?.(event); };
+          real.onerror = event => { request.error = real.error; request.onerror?.(event); };
+        }, delays[window.opened++] || 0);
+        return request;
+      };
+    };` });
+  return page;
+}
+
+const stored = page => page.evaluate(() => window.library.getThreadsLibraryRecord('map-1'));
+
+for (const [name, delays] of [
+  // A save that opens the library twice (to read, then to write) is held before its write.
+  ['the older save is held up part way', [0, 400]],
+  // The earlier a save asks, the longer it waits.
+  ['the older save is held up from the start', [400, 200, 0, 0]],
+]) {
+  test(`keeps the newer of two overlapping saves when ${name}`, async ({ context, baseURL }) => {
+    const page = await openLibrary(context, baseURL);
+    const done = await page.evaluate(async delays => {
+      window.slowOpens(delays);
+      const finished = [];
+      const older = window.library.rememberThreadsArtifact(window.map('older')).then(record => finished.push(record.bundle.edit));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const newer = window.library.rememberThreadsArtifact(window.map('newer')).then(record => finished.push(record.bundle.edit));
+      await Promise.all([older, newer]);
+      return finished;
+    }, delays);
+    expect(done).toEqual(['older', 'newer']);
+    expect((await stored(page)).bundle.edit).toBe('newer');
+  });
+}
+
+test('keeps the newest of many saves asked for at once', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  await page.evaluate(async () => {
+    window.slowOpens([300, 250, 200, 150, 100, 50]);
+    await Promise.all([1, 2, 3, 4, 5].map(edit => window.library.rememberThreadsArtifact(window.map(edit))));
+  });
+  expect((await stored(page)).bundle.edit).toBe(5);
+});
+
+test('a map removed while a save of it was under way stays removed', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  await page.evaluate(async () => {
+    window.slowOpens([300, 0, 0]);
+    const save = window.library.rememberThreadsArtifact(window.map('older'));
+    await window.library.removeThreadsLibraryRecord('map-1');
+    await save;
+  });
+  expect(await stored(page)).toBeNull();
+});
+
+test('a map saved again after it was removed is kept', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  await page.evaluate(async () => {
+    await window.library.rememberThreadsArtifact(window.map('older'));
+    window.slowOpens([300, 0, 0]);
+    const removed = window.library.removeThreadsLibraryRecord('map-1');
+    await window.library.rememberThreadsArtifact(window.map('newer'));
+    await removed;
+  });
+  expect((await stored(page)).bundle.edit).toBe('newer');
+});
+
+test('a failed save reports its own error, leaves the stored map and does not stop the next one', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  const { errors, between } = await page.evaluate(async () => {
+    const error = promise => promise.then(() => 'saved', cause => `${cause.name}: ${cause.message}`);
+    await window.library.rememberThreadsArtifact(window.map('kept'));
+    // A function cannot be stored: the browser refuses the write itself.
+    const unstorable = error(window.library.rememberThreadsArtifact(window.map('bad', { extra: () => {} })));
+    const invalid = error(window.library.rememberThreadsArtifact({ ...window.map('bad'), format: 'other' }));
+    const unopened = (async () => { await unstorable; const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = () => { throw new Error('storage is off'); };
+      try { return await error(window.library.rememberThreadsArtifact(window.map('bad'))); } finally { IDBFactory.prototype.open = open; } })();
+    const errors = [await unstorable, await invalid, await unopened];
+    const between = (await window.library.getThreadsLibraryRecord('map-1')).bundle.edit;
+    await window.library.rememberThreadsArtifact(window.map('next'));
+    return { errors, between };
+  });
+  expect(errors[0]).toMatch(/^DataCloneError: /);
+  expect(errors[1]).toBe('Error: This file is not a .threads artifact.');
+  expect(errors[2]).toBe('Error: storage is off');
+  expect(between).toBe('kept');
+  expect((await stored(page)).bundle.edit).toBe('next');
+});
+
+test('a save waiting behind one that fails still runs', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  const outcomes = await page.evaluate(async () => (await Promise.allSettled([
+    window.library.rememberThreadsArtifact(window.map('bad', { extra: () => {} })),
+    window.library.rememberThreadsArtifact(window.map('newer')),
+  ])).map(item => item.status));
+  expect(outcomes).toEqual(['rejected', 'fulfilled']);
+  expect((await stored(page)).bundle.edit).toBe('newer');
+});
+
+test('a later save keeps the first opening, the file name and the Drive link', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  const [first, second] = await page.evaluate(async () => {
+    const first = await window.library.rememberThreadsArtifact(window.map('a'), { sourceName: 'talk.threads', driveFileId: 'drive-1' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return [first, await window.library.rememberThreadsArtifact(window.map('b'))];
+  });
+  expect(second).toMatchObject({ sourceName: 'talk.threads', driveFileId: 'drive-1', firstOpenedAt: first.firstOpenedAt });
+  expect(second.lastOpenedAt > first.lastOpenedAt).toBe(true);
+  expect(await stored(page)).toEqual(second);
+});
+
+test('a save never lands inside another tab\'s save', async ({ context, baseURL }) => {
+  const [one, two] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  await one.evaluate(() => {
+    window.slowOpens([0, 600]);
+    window.saving = window.library.rememberThreadsArtifact(window.map('tab one'));
+  });
+  await one.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+  await two.evaluate(() => window.library.rememberThreadsArtifact(window.map('tab two'), { sourceName: 'talk.threads', driveFileId: 'drive-1' }));
+  await one.evaluate(() => window.saving.then(() => undefined));
+  // Tab two asked later, so its whole save is the one kept.
+  expect(await stored(one)).toMatchObject({ bundle: { edit: 'tab two' }, sourceName: 'talk.threads', driveFileId: 'drive-1' });
+});
+
+test('two tabs saving many times each leave whole, ordered saves', async ({ context, baseURL }) => {
+  const tabs = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  await tabs[0].evaluate(() => window.library.rememberThreadsArtifact(window.map('start'), { sourceName: 'talk.threads', driveFileId: 'drive-1' }));
+  await Promise.all(tabs.map((tab, index) => tab.evaluate(async index => {
+    await Promise.all(Array.from({ length: 25 }, (_, n) => window.library.rememberThreadsArtifact(window.map(`${index}:${n}`))));
+  }, index)));
+  const last = await stored(tabs[0]);
+  expect(['0:24', '1:24']).toContain(last.bundle.edit);
+  expect(last).toMatchObject({ sourceName: 'talk.threads', driveFileId: 'drive-1' });
+});
+
+test('a stored copy that cannot be read is refused, not overwritten', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  const raw = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('lct_threads_library');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, get = db.transaction('artifacts').objectStore('artifacts').get('map-1');
+      get.onsuccess = () => { db.close(); resolve(get.result.bundle.format); };
+    };
+  }));
+  const outcome = await page.evaluate(async () => {
+    await window.library.rememberThreadsArtifact(window.map('a'));
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('lct_threads_library');
+      open.onsuccess = () => {
+        const db = open.result, tx = db.transaction('artifacts', 'readwrite'), store = tx.objectStore('artifacts');
+        store.get('map-1').onsuccess = event => store.put({ ...event.target.result, bundle: { format: 'unreadable' } });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => reject(tx.error);
+      };
+    });
+    return window.library.rememberThreadsArtifact(window.map('b')).then(() => 'saved', cause => cause.message);
+  });
+  expect(outcome).toBe('This file is not a .threads artifact.');
+  expect(await raw()).toBe('unreadable');
+});

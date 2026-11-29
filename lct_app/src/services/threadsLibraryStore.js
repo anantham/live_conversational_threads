@@ -75,6 +75,24 @@ async function withStore(mode, operation) {
   });
 }
 
+// Saves and removals run one at a time, in the order they were asked for. Each save holds the whole map, so
+// one that landed after a newer one would drop the newer edit, and one that landed after a removal would
+// bring the map back.
+let lastWrite = Promise.resolve();
+
+function writeInOrder(operation) {
+  const write = lastWrite.then(() => withStore("readwrite", operation));
+  lastWrite = write.catch(() => {});
+  return write;
+}
+
+async function readRecord(store, id) {
+  const record = await requestToPromise(store.get(id));
+  if (!record?.bundle) return null;
+  validateThreadsArtifact(record.bundle);
+  return record;
+}
+
 async function requestPersistentStorage() {
   try {
     if (typeof navigator !== "undefined" && navigator.storage?.persist) {
@@ -87,10 +105,7 @@ async function requestPersistentStorage() {
 
 export async function getThreadsLibraryRecord(id) {
   if (!id) return null;
-  const record = await withStore("readonly", (store) => requestToPromise(store.get(id)));
-  if (!record?.bundle) return null;
-  validateThreadsArtifact(record.bundle);
-  return record;
+  return withStore("readonly", (store) => readRecord(store, id));
 }
 
 export async function listThreadsLibraryRecords() {
@@ -113,15 +128,18 @@ export async function getThreadsLibraryRecordByDriveFileId(fileId) {
 export async function rememberThreadsArtifact(bundle, options = {}) {
   const validated = validateThreadsArtifact(bundle);
   const provisional = buildThreadsLibraryRecord(validated, options);
-  const existing = await getThreadsLibraryRecord(provisional.id);
-  const record = buildThreadsLibraryRecord(validated, { ...options, existing });
-
-  await withStore("readwrite", (store) => requestToPromise(store.put(record)));
+  // Read and written in one transaction, so a save in another tab is wholly before this one or wholly after.
+  const record = await writeInOrder(async (store) => {
+    const existing = await readRecord(store, provisional.id);
+    const next = buildThreadsLibraryRecord(validated, { ...options, existing });
+    await requestToPromise(store.put(next));
+    return next;
+  });
   void requestPersistentStorage();
   return record;
 }
 
 export async function removeThreadsLibraryRecord(id) {
   if (!id) return;
-  await withStore("readwrite", (store) => requestToPromise(store.delete(id)));
+  await writeInOrder((store) => requestToPromise(store.delete(id)));
 }
