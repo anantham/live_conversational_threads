@@ -17,6 +17,8 @@ The design never separated "map finely" from the 60-word split. Windows + merge 
 
 This first part measures `main`'s single-call code path, from a local harness.
 
+**Update, 29 Nov:** `integ/sites-combined` was merged into `main` (#283; #261 is also closed as merged). "The live branch" and "`main`'s single-call path" below describe 27 Nov. The glance-detail numbers are for e5f2c74c. `glanceDetailPipeline.js` has changed on `main` since (checked at 5b9a7f1e), and the measurements were not repeated.
+
 **Follow-up (same day, see "Follow-up: the live pipeline and the missing cells"):**
 
 - **In these runs, the live branch's pipeline gave more chunks than one call at a lower billed cost.** That pipeline is ADR-073 glance → detail, from `integ/sites-combined`, run locally with only the transport replaced and no harness repairs. At its defaults it gave 20, 17 and 12 chunks (16, 14 and 11 without filler chunks), against 11 and 7 from one call, for $0.010–0.012 per map. The deployed build, Worker retries and production reliability were not tested.
@@ -24,7 +26,7 @@ This first part measures `main`'s single-call code path, from a local harness.
 - **The two missing cells were filled.** Without "map finely", windows + merge at 60 words gave 15 and 13 chunks. With it at today's split it gave 13–18. Of the 150- and 60-word cells, only the combination passed 18 (21 and 22). In a single call, "map finely" gave 9, 10 and then a degenerate one-chunk-per-utterance map.
 - **The glance often writes more than one arc:** 2 or 5 arcs in 5 of 11 glance-detail maps in the follow-up (all four valid detail-prompt maps had one, so 5 of 15 overall). The skeleton prompt permits several root arcs, so whether that is a defect is a product question.
 
-A detail-prompt test that followed made maps somewhat finer (15–26 non-filler chunks against 11–16 at the defaults) but did not fix the filler chunks, and two maps called the guest "the speaker" in some summaries (3 and 1; none at the defaults). The revised proposal keeps glance → detail and leaves the next lever to the owner. The options are a narrower fold-rule prompt, a deterministic fold of acknowledgement chunks, or the defaults, plus two glance fixes.
+A detail-prompt test that followed made maps somewhat finer (15–26 non-filler chunks against 11–16 at the defaults) but did not fix the filler chunks, and two maps called the guest "the speaker" in some summaries (3 and 1; none at the defaults). The revised proposal keeps glance → detail. Of the three options for the filler chunks (a narrower fold-rule prompt, a deterministic fold of acknowledgement chunks, or the defaults), the owner chose the defaults on 27 Nov. Two glance fixes remain proposed; #281 implements them and is not merged.
 
 ## Method
 
@@ -101,7 +103,7 @@ Total billed for this first part: **about $0.47**, an estimate. The itemised cal
 
 ## How this relates to ADR-073 (glance, then detail)
 
-`integ/sites-combined` is open into `main` as #261. The 2026-11-26 WORKLOG says the live Site is built from it. It carries ADR-073 and `lct_app/src/services/cloud/glanceDetailPipeline.js`. The ADR's own status line still reads "proposed … awaiting live run and review". Whether the deployed Site build includes the pipeline was not checked here. The design:
+On 27 Nov `integ/sites-combined` was open into `main` as #261 (merged on 29 Nov through #283). The 2026-11-26 WORKLOG says the live Site is built from it. It carries ADR-073 and `lct_app/src/services/cloud/glanceDetailPipeline.js`. The ADR's own status line still reads "proposed … awaiting live run and review". Whether the deployed Site build includes the pipeline was not checked here. The design:
 
 1. A **glance** call reads the whole transcript and writes arcs, themes and topics, with each topic citing utterance ranges.
 2. **Detail** calls fill in ideas and chunks. Each segment holds whole topics up to 2,800 words (`DEFAULT_SEGMENT_MAX_WORDS`); a larger topic is split across segments by turns.
@@ -187,7 +189,7 @@ Billed for this test: $0.055. Study total: about $0.76.
 
 Keep ADR-073 glance → detail; build neither windows plus merge nor a different utterance split now. This rests on one benchmark. At today's split, glance → detail gave chunk counts overlapping those of windows + merge (12–20 against 10–18) at about half the billed cost, without harness assembly. The two 60-word "map finely" windows + merge maps had more (21 and 22). None of this establishes a general quality advantage.
 
-1. **Do not ship the detail-prompt passage as tested.** It made maps somewhat finer but did not fix filler chunks, and two maps used "the speaker" in some summaries. Choosing the next lever is the owner's call:
+1. **Do not ship the detail-prompt passage as tested.** It made maps somewhat finer but did not fix filler chunks, and two maps used "the speaker" in some summaries. The options put to the owner were:
    - a narrower prompt change aimed only at the fold rule;
    - a deterministic post-step that folds acknowledgement-only chunks into a neighbour. It would need a definition of "acknowledgement-only" that spares short turns with content (the prompt keeps short consequential turns on purpose), and it must carry the folded chunk's evidence, parent links and thread references. It also edits a model reply after validation, whereas the pipeline's retry rule re-asks a refused segment rather than repairing it;
    - or accepting the defaults.
@@ -216,7 +218,7 @@ An earlier reading in this study said a map had misread the guest as struggling 
 
 ## Review
 
-Gemini 4 Argon (High) via Antigravity (`agy --mode plan --model gemini-4-argon-high`), packet on stdin: this note, the measurement log, per-map granularity counts, the harness and code excerpts. Round 1 (packet sha256 fb6fd192…): NO-GO. This version adopts its findings:
+Gemini 4 Argon (High) via Antigravity (`agy --mode plan --model gemini-4-argon-high`), packet on stdin: this note, the measurement log, per-map granularity counts, the harness and code excerpts. "Gemini 4 Argon (High)" is the model requested. Which model answered, and what else agy loaded, were not verified for rounds 1–3: `--model` selects a model, and the runs kept no record beyond the reply. Round 1 (packet sha256 fb6fd192…): NO-GO. This version adopts its findings:
 
 - disclosed the harness repairs and the "map finely" confound;
 - corrected the idea-tier, arc and topic-tier counts;
@@ -236,7 +238,7 @@ Round 3 (packet sha256 3b4971fe…), on the added follow-up: NO-GO, all findings
 - placeholder topic vs placeholder chunks;
 - the chunk range without filler chunks.
 
-Round 4 (packet sha256 1f428aa9…), on the follow-up and the detail-prompt test. Antigravity's quota was exhausted and Grok returned 402, so this round used OpenAI Codex (`codex exec -s read-only --ephemeral`, model gpt-6.2-sol), packet on stdin from an empty directory. Not an isolated review: `--ephemeral` only stops Codex saving session files, and `--ignore-user-config` was not passed. Codex's normal configuration applied, with memories on, a SessionStart hook, and MCP servers configured (including Beeper). The logs of rounds 4–10 show no tool calls, but they do not show the full outgoing context, so Codex's memory summary may have been sent with each request. The read-only sandbox blocks writes and does not limit reads to the working folder. NO-GO. It judged round-3 findings 2, 4 and 5 fixed and 1 and 3 partly fixed, and raised further findings. All were adopted. Costs, pacing, reference repairs, merge inputs, evidence handling and thread steps were checked directly against logs, saved maps or code before adoption, and topic counts on 29 Nov (3–7, median 4, over the 11 maps). The other wording and scope findings were adopted without a separate check:
+Round 4 (packet sha256 1f428aa9…), on the follow-up and the detail-prompt test. Antigravity's quota was exhausted and Grok returned 402, so this round used OpenAI Codex (`codex exec -s read-only --ephemeral`, model gpt-6.2-sol), packet on stdin from an empty directory. Not an isolated review: `--ephemeral` only stops Codex saving session files, and `--ignore-user-config` was not passed. The empty directory (`-C`, with `--skip-git-repo-check`) was inside this worktree. The logs of rounds 4–10 show a SessionStart hook and no tool calls, but not the full outgoing context. That memories were on and MCP servers (including Beeper) configured on 27 Nov is inferred: the config file read on 29 Nov says so, but it was last edited on 28 Nov; a 5 Nov backup has the same settings. So Codex's memory summary may have been sent with each request; nothing shows whether it was. The read-only sandbox blocks writes and does not limit reads to the working folder. NO-GO. It judged round-3 findings 2, 4 and 5 fixed and 1 and 3 partly fixed, and raised further findings. All were adopted. Costs, pacing, reference repairs, merge inputs, evidence handling and thread steps were checked directly against logs, saved maps or code before adoption, and topic counts on 29 Nov (3–7, median 4, over the 11 maps). The other wording and scope findings were adopted without a separate check:
 - the Answer still credited smaller segments with removing the missing introduction, and its "finest" and "needed both" wording outran the data;
 - the follow-up cost was $0.235 by the logged calls, not $0.25 (study total about $0.76, not $0.78);
 - the server-key pacing estimate was restated from `runSegments`;
@@ -258,5 +260,7 @@ Round 8 (Codex, same model, packet sha256 d2424a15…): NO-GO on one point, addr
 Round 9 (Codex, same model, packet sha256 cf8ac97c…): all round-8 points fixed; NO-GO on one phrase, addressed: "a late start does not push back the next one" overstated it, since a busy worker can shift later reservations.
 
 Round 10 (Codex, same model, packet sha256 a4c63408…): **GO**. It confirmed the round-9 fix and that the earlier fixes still hold, rechecked the pacing figures against `runSegments`, and found no new errors.
+
+Round 11 (29 Nov; agy, Gemini 4 Argon (High) selected, packet sha256 0e54381c…), on head 5ff8dc83: the note's changes since round 10, the WORKLOG entries (in no earlier packet) and the PR description. NO-GO. It ran from an empty folder outside the repository; the event stream shows one reply and no tool steps, with 60 tools offered, and does not show everything agy sent. Addressed: the missing limits on rounds 1–3, where Codex's directory was, the stale #261 and "next lever" text, the inferred Codex configuration, and, in the WORKLOG and PR description, uncorrected overstatements, one entry edited in place, "one sentence", round 3's status and the multiple-arcs label. Not accepted: that the 01:51 WORKLOG entry holds counts added after round 4 (they are in its original commit, 91049a1a). The packet had no log for the detail-prompt test, so round 11 could not check those numbers.
 
 Also fixed: two counts from the first draft (13 of 18 chunks, not 15; "the speaker" in 3 and 5 summaries per plain-window run, not up to 10; a looser count that also matched "the speakers" gave 3 and 6).
