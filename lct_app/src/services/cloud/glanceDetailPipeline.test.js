@@ -470,6 +470,7 @@ describe('lower-tier review findings (2026-11-27)', () => {
       const out = await runGlanceDetailPipeline({ source, routes: [], generate: fakeModel(), intervalMs: 0, concurrency: 1,
         maxSegmentWords: 6, signal: controller.signal, onProgress }).catch(e => e);
       expect({ hops, scheduled, name: out.name }).toEqual({ hops, scheduled: true, name: 'AbortError' });
+      expect(out.partialBundle.graph_data.some(n => n.semantic_level === 1)).toBe(true); // finished detail is kept
     }
   });
 
