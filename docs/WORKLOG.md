@@ -1,3 +1,15 @@
+## 2026-11-29 16:15 IST — The first overview is shown before its coverage re-ask (PR #281)
+
+Owner approved ("Yes, fix it", then "Yes, include both" for the page change and the consent line, relayed by the session that started this work). At `e8488cc9` an accepted first overview was shown only after the coverage re-ask settled (with the Worker refusing admission, at least 300 s) and was lost on cancel, while the page said it was preserved.
+
+- `lct_app/src/services/cloud/glanceDetailPipeline.js`: the first accepted overview is emitted as `phase: 'skeleton'` (`reasking: true`) before the re-ask; a kept second one as `skeleton` with `replaces: true`; a kept first one as `overview_kept`, with no second skeleton. A cancel from then on rejects with `partialBundle`, like `runSegments`. A reply that arrives after the cancel is not used.
+- `lct_app/src/pages/SitesTranscriptImport.jsx` (the only consumer of the skeleton phase): the Landscape canvas kept the drilled-in node id across a replaced overview and showed "No nodes at this level yet", so `LiveConversationGraph` gets a key that changes only on a replacement (it returns to the Landscape top level). Status, percentage and stop text now match the re-ask; names streamed by another reply are dropped.
+- Consent line: "the whole transcript once for the overview" became "the whole transcript for the overview, and a second time if the first reply is refused or leaves turns out" (owner's wording). The old line was already untrue from the first commit of this PR.
+- `docs/adr/ADR-073-glance-detail-laminar-maps.md`: addendum (refusal re-ask, coverage re-ask, early display, privacy, cost). Its 2026-11-27 line that overview refusals end the run "unchanged by design" was untrue under this PR.
+- Tests: 9 pipeline cases and 8 page cases (`SitesTranscriptImport.overviewReask.test.jsx`, real pipeline and canvas). On `e8488cc9`, 8 of the 9 and all 8 fail on behaviour; the ninth (one skeleton only) already held. 15 pipeline and 11 page mutations each fail a test.
+- Reported, not changed: a provider that refuses a request has already been sent the transcript when the Worker tries the next route, so within one ask more than one provider can receive it (the consent line does not say so and did not before); the import page's intro says "One overview call reads the whole conversation"; regenerating replaces the earlier finished map as soon as the new first overview arrives; a copy saved during the re-ask stays the first overview until saved again; #286's entry says no caller passes 0 to `sleep`, and the glance now can (it checks for a cancel straight after).
+- No independent review of this change, of `e8488cc9`, or of anything after `2c59b936`. No paid calls.
+
 ## 2026-11-29 15:28 IST — Corrections to the glance re-ask records (PR #281)
 
 Docs only; owner approved ("Yes, correct them", relayed by the session that started this work). The four 2026-11-27 glance re-ask entries and the PR description held wrong records, corrected in place. No code or test change and no new review.

@@ -71,3 +71,25 @@ Compare audit recall (represented / independent points) and boundary-shift rates
   before, five linear retries gave up after 30 s.
 - **Merging.** A detail result that cannot be merged fails its own segment and is left out; other
   segments' details, including calls still in flight, stay in the partial map.
+
+## Addendum — 2026-11-29: the overview is re-asked once, and a usable first overview is shown before that (PR #281)
+The text above is left as written. Where this addendum differs, it replaces it.
+- **Refused overview.** The 2026-11-27 addendum says other overview refusals still end the run, unchanged by
+  design. That no longer holds: a structural refusal is asked once more with the refused rule named. A second
+  refusal, a truncated reply or a provider failure still ends the run.
+- **Overview that leaves turns out.** When the first reply is accepted but its topics leave turns uncovered, it
+  is asked once more with those turns named. The reply that leaves fewer turns out is kept, the first on a tie;
+  what is still uncovered stays under the placeholder (decision 3). A failed second reply keeps the first.
+  There is at most one re-ask per overview, so an overview accepted after a refusal is not asked again.
+- **Early display.** The first accepted overview is sent to the page before its coverage re-ask, which can wait
+  for pacing and, when the Worker keeps refusing admission, at least 300 s. A cancel from then on rejects with an
+  AbortError carrying that overview, and the page keeps it, as it keeps a cancelled detail run's partial map.
+  Detail starts only when the re-ask has settled, on the kept overview. A second overview replaces the first
+  whole; the live canvas restarts at its top level then, because node ids of the two overviews are unrelated.
+- **Privacy.** "The glance sends the whole transcript once to the map provider" no longer holds. Each overview
+  ask sends the whole transcript: once, or twice when there is a re-ask. Within one ask the Worker may offer it
+  to the next configured route or model when a provider refuses the request (as before this addendum), so more
+  than one configured provider can receive it. A call the Worker refuses at admission (429) reaches no provider.
+  The import page's consent line now says the transcript may go a second time.
+- **Cost.** "The transcript is read about twice (glance + detail)" is now up to three times, counting the
+  re-ask, before the epistemic pass. How often a re-ask fires or helps on real models has not been measured.
