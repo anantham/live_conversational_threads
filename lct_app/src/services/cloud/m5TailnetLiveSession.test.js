@@ -1,0 +1,611 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { M5_FINALIZE_MS, M5TailnetLiveSession } from './m5TailnetLiveSession.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
+
+class FakeMediaRecorder {
+  constructor(_stream, opts = {}) {
+    this.mimeType = opts.mimeType || 'audio/webm';
+    this.state = 'inactive';
+  }
+  start() { this.state = 'recording'; }
+  stop() {
+    if (this.state === 'inactive') return;
+    this.state = 'inactive';
+    this.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3, 4])], { type: this.mimeType }) });
+    this.onstop?.();
+  }
+}
+FakeMediaRecorder.isTypeSupported = () => true;
+
+describe('M5TailnetLiveSession', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('uploads recorded audio slices to M5 Tailnet STT and emits transcript + live telemetry', async () => {
+    const trackStop = vi.fn();
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: trackStop }] }) },
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' }))
+      .mockResolvedValueOnce(Response.json({
+        segments: [{ start: 0.2, end: 1.5, speaker: 'SPEAKER_00', text: 'Hello from M5 live.' }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transcripts = [];
+    const metrics = [];
+    const stages = [];
+    const session = new M5TailnetLiveSession({
+      sliceMs: 60_000,
+      onStage: s => stages.push(s.stage),
+      onTranscript: t => transcripts.push(t),
+      onMetrics: m => metrics.push(m),
+      onAudio: vi.fn(),
+      onFailure: vi.fn(),
+    });
+
+    await session.start();
+    await session.stop();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(transcripts.at(-1)?.finalText).toBe('Hello from M5 live.');
+    expect(metrics.at(-1)).toMatchObject({
+      provider: 'm5_tailnet',
+      chunksCompleted: 1,
+      costUsd: 0,
+    });
+    expect(typeof metrics.at(-1)?.ttftMs).toBe('number');
+    expect(typeof metrics.at(-1)?.lastLatencyMs).toBe('number');
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(stages).toContain('stopped');
+  });
+
+  it('fails fast on /health without opening the microphone when M5 is unreachable', async () => {
+    const getUserMedia = vi.fn();
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')));
+    const onFailure = vi.fn();
+    const session = new M5TailnetLiveSession({ onFailure });
+    await expect(session.start()).rejects.toThrow(/CORS|Tailscale|reach/i);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(onFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the microphone on pause and reopens it on resume', async () => {
+    const trackStop = vi.fn();
+    const stream = { getTracks: () => [{ stop: trackStop }] };
+    const getUserMedia = vi.fn().mockResolvedValue(stream);
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(Response.json({ status: 'healthy', segments: [] }))));
+    const opened = [];
+    const session = new M5TailnetLiveSession({ sliceMs: 60_000, onMicStream: value => opened.push(value) });
+    await session.start();
+    expect(opened).toEqual([stream]);
+    await session.pause();
+    expect(trackStop).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual([stream, null]);
+    await session.resume();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual([stream, null, stream]);
+    await session.stop();
+    expect(opened).toEqual([stream, null, stream, null]);
+  });
+
+  it('reports the open microphone for a level display, and reports it closed on stop and on cancel', async () => {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    const stream = { getTracks: () => [{ stop: vi.fn() }] };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockResolvedValue(stream) } });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(Response.json({ status: 'healthy', segments: [] }))));
+    const opened = [];
+    const session = new M5TailnetLiveSession({ sliceMs: 60_000, onMicStream: value => opened.push(value) });
+    await session.start();
+    expect(opened).toEqual([stream]);
+    await session.stop();
+    expect(opened).toEqual([stream, null]);
+
+    const cancelled = [];
+    const second = new M5TailnetLiveSession({ sliceMs: 60_000, onMicStream: value => cancelled.push(value) });
+    await second.start();
+    second.cancel();
+    expect(cancelled).toEqual([stream, null]);
+  });
+
+  // Test intent: repeat a provider speaker ID across slices, then reset the provider tracker.
+  // Verify the recording ID survives pause/resume and the reused speaker ID stays distinct.
+  it('keeps speaker labels across slices and isolates labels after the server tracker resets', async () => {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) },
+    });
+    const tracked = (epoch, text, start) => Response.json({
+      _session_tracked: true,
+      _session_tracking_epoch: epoch,
+      segments: [{ start, end: start + 1, speaker: '1', text }],
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' }))
+      .mockResolvedValueOnce(tracked('original', 'First slice.', 0.1))
+      .mockResolvedValueOnce(tracked('original', 'Same tracker.', 0.2))
+      .mockResolvedValueOnce(tracked('reset', 'Different tracker.', 0.3));
+    vi.stubGlobal('fetch', fetchMock);
+    const transcripts = [];
+    const session = new M5TailnetLiveSession({
+      sliceMs: 60_000,
+      onTranscript: t => transcripts.push(t),
+    });
+    await session.start();
+    await session.pause();
+    await session.resume();
+    await session.pause();
+    await session.resume();
+    await session.stop();
+
+    const sessionIds = fetchMock.mock.calls.slice(1).map(([, options]) => options.body.get('session_id'));
+    expect(sessionIds[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(sessionIds).toEqual([sessionIds[0], sessionIds[0], sessionIds[0]]);
+    expect(transcripts.at(-1)?.finalTokens.map(token => token.speaker)).toEqual(['1', '1', 'tracker-1:1']);
+  });
+});
+
+// Review fixes, 2026-11-27 (two Claude Opus reviews of 1f900d2e). Synthetic audio and a fake recorder only.
+describe('M5TailnetLiveSession: endings, races and failures', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+  const healthy = () => Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' });
+  const track = () => ({ stop: vi.fn(), addEventListener: vi.fn() });
+  const streamOf = t => ({ getTracks: () => [t], getAudioTracks: () => [t] });
+  function setup({ fetchImpl, getUserMedia, url, sliceMs = 60_000, sliceTimeoutMs = 1000 } = {}) {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    const tracks = [];
+    const gum = getUserMedia || vi.fn(async () => { const t = track(); tracks.push(t); return streamOf(t); });
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: gum } });
+    const fetchMock = vi.fn(fetchImpl || (async u => String(u).endsWith('/health') ? healthy() : Response.json({ segments: [] })));
+    vi.stubGlobal('fetch', fetchMock);
+    const events = { stages: [], chunks: [], failures: [], transcripts: [], audio: [] };
+    const session = new M5TailnetLiveSession({ url, sliceMs, sliceTimeoutMs,
+      onStage: s => events.stages.push(s.stage), onAudioChunk: c => events.chunks.push(c), onFailure: f => events.failures.push(f.message),
+      onTranscript: t => events.transcripts.push(t), onAudio: a => events.audio.push(a) });
+    return { session, events, fetchMock, gum, tracks };
+  }
+
+  it('ends with an error stage when the server cannot be reached, so the page is not left recording', async () => {
+    const { session, events, gum } = setup({ fetchImpl: async () => { throw new TypeError('Failed to fetch'); } });
+    await expect(session.start()).rejects.toMatchObject({ canTryNext: true, reason: 'health' });
+    expect(events.stages).toEqual(['connecting', 'error']);
+    expect(gum).not.toHaveBeenCalled();
+    await session.stop(); session.cancel();
+    expect(events.stages).toEqual(['connecting', 'error']);
+  });
+
+  it('ends with an error stage when the microphone is refused, and does not offer the next provider', async () => {
+    const { session, events } = setup({ getUserMedia: vi.fn(async () => { throw new Error('Permission denied'); }) });
+    const failure = await session.start().catch(error => error);
+    expect(failure).toMatchObject({ reason: 'microphone' });
+    expect(failure.canTryNext).toBeUndefined();
+    expect(events.stages).toEqual(['connecting', 'microphone', 'error']);
+  });
+
+  it('never opens the microphone after Stop during the health check', async () => {
+    let release;
+    const { session, events, gum } = setup({ fetchImpl: () => new Promise(resolve => { release = () => resolve(healthy()); }) });
+    const starting = session.start();
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await session.stop(); release(); await starting;
+    expect(gum).not.toHaveBeenCalled();
+    expect(events.stages).toEqual(['connecting', 'cancelled']);
+  });
+
+  it('closes a microphone granted after Stop, and never claims to be recording', async () => {
+    let grant;
+    const { session, events } = setup({ getUserMedia: vi.fn(() => new Promise(resolve => { grant = resolve; })) });
+    const starting = session.start();
+    await vi.waitFor(() => expect(grant).toBeTypeOf('function'));
+    await session.stop();
+    const late = track(); grant(streamOf(late)); await starting;
+    expect(late.stop).toHaveBeenCalled();
+    expect(events.stages).not.toContain('recording');
+  });
+
+  it('opens one microphone when Resume is pressed twice', async () => {
+    const { session, gum, tracks } = setup();
+    await session.start(); await session.pause();
+    await Promise.all([session.resume(), session.resume()]);
+    expect(gum).toHaveBeenCalledTimes(2);
+    await session.stop();
+    expect(tracks.every(t => t.stop.mock.calls.length > 0)).toBe(true);
+  });
+
+  it('hands each chunk over with its slice number and index, as the browser store requires', async () => {
+    const { session, events } = setup();
+    await session.start(); await session.stop();
+    expect(events.chunks[0]).toMatchObject({ segment: 1, index: 0, mimeType: expect.any(String) });
+    expect(events.chunks[0].blob).toBeInstanceOf(Blob);
+  });
+
+  it('gives up on a stalled slice, keeps going, and retries it at Stop', async () => {
+    let transcriptionCalls = 0;
+    const { session, events } = setup({ sliceTimeoutMs: 30, fetchImpl: (u, init) => {
+      if (String(u).endsWith('/health')) return Promise.resolve(healthy());
+      transcriptionCalls += 1;
+      if (transcriptionCalls === 1) return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
+      return Promise.resolve(Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Recovered.' }] }));
+    } });
+    await session.start(); await session.stop();
+    expect(events.failures[0]).toMatch(/did not answer within/);
+    expect(events.transcripts.at(-1).finalText).toBe('Recovered.');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.stages.at(-1)).toBe('stopped');
+  });
+
+  it('reports a part that still fails at Stop as a gap in the transcript', async () => {
+    const { session, events } = setup({ fetchImpl: async u => String(u).endsWith('/health') ? healthy() : new Response('busy', { status: 503 }) });
+    await session.start(); await session.stop();
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures.at(-1)).toMatch(/could not be transcribed/);
+  });
+
+  it('refuses an address that is not allowed instead of using the default host', async () => {
+    const { session, fetchMock } = setup({ url: 'http://node.tailnet.ts.net:5443/v1/audio/transcriptions' });
+    await expect(session.start()).rejects.toMatchObject({ reason: 'health' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('places each slice at its position in the recording and keeps speaker labels to their slice', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    let call = 0;
+    const replies = [
+      { segments: [{ start: 0.5, end: 1, speaker: 'SPEAKER_00', text: 'First.' }] },
+      { segments: [{ start: 0.2, end: 0.8, speaker: 'SPEAKER_00', text: 'Second.' }] },
+    ];
+    const { session, events } = setup({ sliceMs: 6000, fetchImpl: async u => String(u).endsWith('/health') ? healthy() : Response.json(replies[call++]) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000);
+    await session.stop();
+    expect(events.transcripts.at(-1).finalTokens.map(({ text, speaker, startMs }) => ({ text, speaker, startMs }))).toEqual([
+      { text: 'First.', speaker: 'segment-1:SPEAKER_00', startMs: 500 },
+      { text: '\nSecond.', speaker: 'segment-2:SPEAKER_00', startMs: 6200 },
+    ]);
+  });
+
+  it('leaves a finished recording finished when cancel arrives afterwards', async () => {
+    const { session, events } = setup();
+    await session.start(); await session.stop(); session.cancel();
+    expect(events.stages.at(-1)).toBe('stopped');
+  });
+
+  it('ignores a recorder that stops only after the recording has finished, and starts no second recorder', async () => {
+    vi.useFakeTimers({ now: 2_000_000 });
+    const started = [];
+    class LateRecorder {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; started.push(this); }
+      start() { this.state = 'recording'; }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        // The data arrives at once; the stop event only seven seconds later.
+        this.ondataavailable?.({ data: new Blob([new Uint8Array([1])], { type: 'audio/webm' }) });
+        setTimeout(() => this.onstop?.(), 7000);
+      }
+    }
+    LateRecorder.isTypeSupported = () => true;
+    const { session, events } = setup();
+    vi.stubGlobal('MediaRecorder', LateRecorder);
+    await session.start();
+    const stopping = session.stop();
+    await vi.advanceTimersByTimeAsync(5100);
+    await stopping;
+    expect(events.stages.at(-1)).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(events.audio.filter(audio => audio.complete === false)).toEqual([]);
+    expect(started).toHaveLength(1);
+  });
+
+  it('does not let a slow stop from before a pause start a second recorder after Resume', async () => {
+    vi.useFakeTimers({ now: 3_000_000 });
+    const started = [];
+    class LateRecorder {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; started.push(this); }
+      start() { this.state = 'recording'; }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob([new Uint8Array([1])], { type: 'audio/webm' }) });
+        setTimeout(() => this.onstop?.(), 7000);
+      }
+    }
+    LateRecorder.isTypeSupported = () => true;
+    const { session } = setup();
+    vi.stubGlobal('MediaRecorder', LateRecorder);
+    await session.start();
+    const pausing = session.pause();
+    await vi.advanceTimersByTimeAsync(5100);
+    await pausing;
+    await session.resume();
+    expect(started).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(3000); // the first recorder's stop event arrives now
+    expect(started).toHaveLength(2);
+    session.cancel();
+  });
+
+  it('marks a slice failure as recoverable, since the slice is retried at Stop', async () => {
+    const failures = [];
+    const { session } = setup({ fetchImpl: async u => String(u).endsWith('/health') ? healthy() : new Response('busy', { status: 503 }) });
+    session.onFailure = failure => failures.push(failure);
+    await session.start(); await session.stop();
+    expect(failures[0].recoverable).toBe(true);
+    expect(failures.at(-1).recoverable).toBeUndefined(); // the gap report at the end is not recoverable
+  });
+
+  // Review fix, 2026-11-29: the recording screen has no Cancel, so Stop must end in bounded time on this path too.
+  it('ends Stop within the finalization deadline when the server hangs, keeping the audio and reporting each untranscribed part as a gap', async () => {
+    vi.useFakeTimers({ now: 4_000_000 });
+    const signals = [];
+    let call = 0;
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, sliceTimeoutMs: 60_000, fetchImpl: (u, init) => {
+      if (String(u).endsWith('/health')) return Promise.resolve(healthy());
+      call += 1;
+      signals.push(init.signal);
+      if (call === 1) return Promise.resolve(Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'First.' }] }));
+      if (call === 2) return Promise.resolve(new Response('busy', { status: 503 }));
+      return new Promise(() => {}); // from slice 3 on the server never answers, and ignores the abort
+    } });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(18_000); // slices 1-3 recorded and sent; slice 4 is recording
+    const stopping = session.stop().then(() => 'stopped');
+    const outcome = Promise.race([stopping, new Promise(resolve => setTimeout(() => resolve('still finalizing'), M5_FINALIZE_MS + 1))]);
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS - 1);
+    expect(events.stages.at(-1)).toBe('finalizing'); // nothing ends it before the deadline
+    await vi.advanceTimersByTimeAsync(2);
+    expect(await outcome).toBe('stopped');
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 3 });
+    expect(events.audio.at(-1).segments.map(segment => segment.number)).toEqual([1, 2, 3, 4]);
+    expect(events.transcripts.at(-1).finalText).toBe('First.');
+    expect(events.failures.at(-1)).toMatch(/^3 parts of this recording could not be transcribed/);
+    expect(signals[2].aborted).toBe(true); // the hanging request is cancelled, not left open
+    expect(fetchMock).toHaveBeenCalledTimes(4); // health and slices 1-3; slice 4 was never sent
+  });
+
+  it('finishes exactly as before when the server answers slowly but within the deadline', async () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    const answer = () => Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Said.' }] });
+    const { session, events } = setup({ sliceMs: 6000, sliceTimeoutMs: 60_000, fetchImpl: u => String(u).endsWith('/health')
+      ? Promise.resolve(healthy()) : new Promise(resolve => setTimeout(() => resolve(answer()), 3000)) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000);
+    const stopping = session.stop();
+    await vi.advanceTimersByTimeAsync(6000); // two slices, answered 3 s apart, one after the other
+    await stopping;
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.transcripts.at(-1).finalText).toBe('Said.\nSaid.');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.failures).toEqual([]);
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS); // the deadline then passes without effect
+    expect(events.stages.filter(stage => stage === 'stopped')).toHaveLength(1);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+  });
+
+  // Review fix, 2026-11-29 (seventh review): two properties of the Stop deadline that no test held.
+  it('drops a reply that arrives after Stop gave up on it, so a part reported as a gap stays a gap', async () => {
+    vi.useFakeTimers({ now: 6_000_000 });
+    let release;
+    const late = () => Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Too late.' }] });
+    const { session, events } = setup({ sliceTimeoutMs: 60_000, fetchImpl: u => String(u).endsWith('/health')
+      ? Promise.resolve(healthy()) : new Promise(resolve => { release = () => resolve(late()); }) }); // ignores the abort
+    await session.start();
+    void session.stop();
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS + 1);
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures.at(-1)).toMatch(/^One part of this recording could not be transcribed/);
+    const reported = { stages: [...events.stages], audio: events.audio.length, failures: events.failures.length };
+    release();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(events.transcripts).toEqual([]);
+    expect({ stages: events.stages, audio: events.audio.length, failures: events.failures.length }).toEqual(reported);
+  });
+
+  it('counts the deadline from Stop, so a recorder slow to hand over its last data does not extend it', async () => {
+    vi.useFakeTimers({ now: 7_000_000 });
+    class SlowRecorder {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+      start() { this.state = 'recording'; }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob([new Uint8Array([1])], { type: 'audio/webm' }) });
+        setTimeout(() => this.onstop?.(), 4000); // inside the 5 s the session allows a recorder
+      }
+    }
+    SlowRecorder.isTypeSupported = () => true;
+    const { session, events } = setup({ sliceTimeoutMs: 60_000, fetchImpl: u => String(u).endsWith('/health')
+      ? Promise.resolve(healthy()) : new Promise(() => {}) }); // the server never answers
+    vi.stubGlobal('MediaRecorder', SlowRecorder);
+    await session.start();
+    void session.stop();
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS - 1);
+    expect(events.stages.at(-1)).toBe('finalizing');
+    await vi.advanceTimersByTimeAsync(2);
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.audio.at(-1).segments.map(segment => segment.number)).toEqual([1]);
+  });
+});
+
+// Review fixes, 2026-11-29 (seventh review, live speaker tracking). Synthetic replies with the fields the speech
+// server sends (fluidaudio-stt main.swift), a fake recorder and a stubbed fetch; no server is contacted.
+// Test intent:
+// - With speakers asked for, a slice whose reply names nobody is marked as not identified, never 'Speaker 1',
+//   which the panel shows exactly like the tracked speaker "1". A recording that did not ask keeps 'Speaker 1'.
+// - The not-identified marker never takes a 'tracker-N:' or 'segment-N:' prefix: the dynamics view recognises
+//   it by its exact id, so a prefixed marker would be counted as a person.
+// - Speaker ids are kept across slices only for a reply that both says it is tracked and names its tracker.
+//   Each tracker has its own prefix, and a tracker that returns gets the prefix it had.
+// - The recording id goes out only with a diarization request, is the same for every slice and for a retry,
+//   differs between recordings, and is left out when the browser cannot make one.
+describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const healthy = () => Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' });
+  const BUSY = Symbol('HTTP 503');
+
+  /** One reply as the server builds it. rows: [text, speaker?]; a row nobody was identified for has no `speaker`. */
+  function reply(rows, { tracked = true, epoch = 'E1', diarized = true, at = 0 } = {}) {
+    const segments = rows.map(([text, speaker], id) => ({ id, start: at + id * 2, end: at + id * 2 + 1.5, text, ...(speaker == null ? {} : { speaker }) }));
+    const named = segments.filter(segment => segment.speaker != null);
+    return {
+      text: rows.map(([text]) => text).join(' '),
+      segments,
+      language: null,
+      speakers: named.length ? [...new Set(named.map(segment => segment.speaker))].sort() : null,
+      speaker_embeddings: null,
+      diarization: named.length ? named.map(({ speaker, start, end }) => ({ speaker, start, end })) : null,
+      embeddings: null,
+      _engine: 'fluidaudio-parakeet',
+      _model: 'synthetic',
+      _elapsed_seconds: 0.1,
+      _diarized: diarized,
+      _session_tracked: tracked,
+      _session_tracking_epoch: tracked ? epoch : null,
+    };
+  }
+
+  /**
+   * Records `slices` slices (pause and resume between them) and answers the POSTs with `replies`, in order.
+   * The fake recorder ends a slice at once, so every slice sits at about 0 ms: `at` on each reply keeps the
+   * passages in slice order.
+   */
+  async function record(replies, { slices = replies.length, ...options } = {}) {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) } });
+    let call = 0;
+    const posts = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).endsWith('/health')) return healthy();
+      posts.push(init.body);
+      const next = replies[call++];
+      return next === BUSY ? new Response('busy', { status: 503 }) : Response.json(next);
+    }));
+    const transcripts = [], audio = [];
+    const session = new M5TailnetLiveSession({ sliceMs: 60_000, onTranscript: t => transcripts.push(t), onAudio: a => audio.push(a), ...options });
+    await session.start();
+    for (let slice = 1; slice < slices; slice += 1) { await session.pause(); await session.resume(); }
+    await session.stop();
+    return {
+      speakers: (transcripts.at(-1)?.finalTokens ?? []).map(token => token.speaker),
+      posts,
+      fields: posts.map(body => [...body.keys()].sort()),
+      ids: posts.map(body => body.get('session_id')),
+      gaps: audio.at(-1)?.transcriptGaps,
+    };
+  }
+
+  // FluidAudio keeps no diarization segment shorter than a second, so a slice holding only a short remark
+  // comes back diarized and tracked with no speaker on any row.
+  it('marks a slice the diarizer named nobody in as not identified, never as Speaker 1', async () => {
+    const { speakers } = await record([
+      reply([['I think the date should move.', '1']]),
+      reply([['A week is fine.', '2']], { at: 10 }),
+      reply([['Okay.']], { at: 20 }),
+    ]);
+    expect(speakers).toEqual(['1', '2', UNATTRIBUTED_SPEAKER]);
+  });
+
+  it('marks a slice that came back as text alone, with no timed passages, as not identified', async () => {
+    const { speakers } = await record([
+      reply([['I think the date should move.', '1']]),
+      { ...reply([], { at: 10 }), text: 'Okay.' },
+    ]);
+    expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER]);
+  });
+
+  // The server answers "without speakers" when its diarizer fails or cannot read the audio: _diarized false,
+  // not tracked. Speakers were asked for and nobody was named, so this is not a 'Speaker 1' of that slice.
+  it('marks a slice as not identified when the server answered without speakers although they were asked for', async () => {
+    const { speakers } = await record([
+      reply([['I think the date should move.', '1']]),
+      reply([['A week is fine.']], { diarized: false, tracked: false, at: 10 }),
+    ]);
+    expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER]);
+  });
+
+  it('keeps Speaker 1 per slice for a recording that did not ask for speakers', async () => {
+    const plain = at => reply([['Said.']], { diarized: false, tracked: false, at });
+    const { speakers } = await record([plain(0), plain(10)], { diarize: false });
+    expect(speakers).toEqual(['segment-1:Speaker 1', 'segment-2:Speaker 1']);
+  });
+
+  it('keeps the not-identified marker unprefixed in the first tracker, after a tracker reset and without tracking', async () => {
+    const { speakers } = await record([
+      reply([['One.', '1'], ['Unknown one.']], { epoch: 'E1' }),
+      reply([['Two.', '1'], ['Unknown two.']], { epoch: 'E2', at: 10 }),
+      reply([['Three.', '1'], ['Unknown three.']], { tracked: false, at: 20 }),
+    ]);
+    expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER, 'tracker-1:1', UNATTRIBUTED_SPEAKER, 'segment-3:1', UNATTRIBUTED_SPEAKER]);
+  });
+
+  it('gives each tracker its own prefix, and a tracker that returns the prefix it had', async () => {
+    const { speakers } = await record([
+      reply([['a', '1']], { epoch: 'E1' }),
+      reply([['b', '1']], { epoch: 'E2', at: 10 }),
+      reply([['c', '1']], { epoch: 'E3', at: 20 }),
+      reply([['d', '1']], { epoch: 'E2', at: 30 }),
+      reply([['e', '1']], { epoch: 'E1', at: 40 }),
+    ]);
+    expect(speakers).toEqual(['1', 'tracker-1:1', 'tracker-2:1', 'tracker-1:1', '1']);
+  });
+
+  // A reply that cannot be placed in a tracker keeps its labels to its slice, and does not use up the
+  // unprefixed first tracker: the tracked reply after it is still the first.
+  it.each([
+    ['says it is tracked but names no tracker', { _session_tracking_epoch: undefined }],
+    ['says it is tracked with a null tracker', { _session_tracking_epoch: null }],
+    ['says it is tracked with an empty tracker name', { _session_tracking_epoch: '' }],
+    ['says it is tracked with a tracker that is not text', { _session_tracking_epoch: 7 }],
+    ['names a tracker but does not say it is tracked', { _session_tracked: false, _session_tracking_epoch: 'E0' }],
+    ['names a tracker and says "true" as text, not as a flag', { _session_tracked: 'true', _session_tracking_epoch: 'E0' }],
+  ])('keeps labels to their slice for a reply that %s', async (_case, fields) => {
+    const { speakers } = await record([
+      { ...reply([['a', '1']]), ...fields },
+      reply([['b', '1']], { epoch: 'E1', at: 10 }),
+    ]);
+    expect(speakers).toEqual(['segment-1:1', '1']);
+  });
+
+  it('sends the recording id only with a diarization request', async () => {
+    const plain = await record([reply([['a']], { diarized: false, tracked: false })], { diarize: false });
+    expect(plain.fields).toEqual([['file', 'response_format']]);
+    const diarized = await record([reply([['a', '1']])]);
+    expect(diarized.fields).toEqual([['diarize', 'file', 'response_format', 'session_id']]);
+    expect(diarized.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+  });
+
+  it('sends the same recording id when a failed slice is retried at Stop, and a different one for another recording', async () => {
+    const first = await record([BUSY, reply([['Second slice.', '2']], { at: 10 }), reply([['First slice.', '1']])], { slices: 2 });
+    expect(first.posts.map(body => body.get('file').name)).toEqual(['slice-1.webm', 'slice-2.webm', 'slice-1.webm']);
+    expect(first.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(first.ids).toEqual([first.ids[0], first.ids[0], first.ids[0]]);
+    expect(first.speakers).toEqual(['1', '2']);
+    expect(first.gaps).toBe(0);
+    const second = await record([reply([['Another recording.', '1']])]);
+    expect(second.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(second.ids[0]).not.toBe(first.ids[0]);
+  });
+
+  // Without an id the server tracks nothing, so the labels stay per slice. A placeholder id would be worse:
+  // every such browser would share one tracker on the server.
+  it('sends no recording id when the browser cannot make one', async () => {
+    vi.stubGlobal('crypto', {});
+    const { fields, speakers } = await record([reply([['a', '1']], { tracked: false })]);
+    expect(fields).toEqual([['diarize', 'file', 'response_format']]);
+    expect(speakers).toEqual(['segment-1:1']);
+  });
+});

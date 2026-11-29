@@ -22,6 +22,10 @@ export default function SitesAudioImport() {
   const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
   const { archive, recording, audio, transcript, map, activity, busy, capability } = flow;
   const privateFiles = useImportPrivateFiles(busy || generating);
+  // Every party that may receive the recording, in the order they are tried. A provider that passes the audio on
+  // (OpenRouter Audio) names where it passes it.
+  const speechRecipients = flow.speechProviders.map(id => SPEECH_PROVIDERS[id].recipient).join(', ')
+    || 'a transcription provider (none is available right now)';
   const artifact = useMemo(() => {
     if (!recording || !transcript.finalTokens.length) return null;
     const source = { recordingId: recording.id, startedAt: recording.startedAt, finalTokens: transcript.finalTokens,
@@ -46,7 +50,7 @@ export default function SitesAudioImport() {
     <ConversationNavigation title="Import audio" panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError} />
     <section aria-label="Audio import canvas" className="relative flex min-h-0 flex-col overflow-hidden">
       <div className="shrink-0 px-5 py-2 text-xs leading-5">
-        {activity && <p role="status">{activity.message}{busy && ' · ' + flow.elapsed + ' s elapsed'}</p>}
+        {activity && !(flow.error && activity.stage === 'error') && <p role="status">{activity.message}{busy && ' · ' + flow.elapsed + ' s elapsed'}{flow.wait && ` · ${flow.wait.next ? `Falls back to ${flow.wait.next}` : 'Gives up'} in ${flow.wait.secondsLeft} s`}</p>}
         {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={recording?.retention || archive.preference} onRetry={archive.retry} />}
         {flow.fallbackNotice && <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-900">{flow.fallbackNotice}</p>}
         {flow.error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{flow.error}</p>}
@@ -74,7 +78,7 @@ export default function SitesAudioImport() {
           </>}
           <label className="flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={flow.consent} onChange={event => flow.setConsent(event.target.checked)} />
             {flow.mapRoutes
-              ? `I have permission to send this audio to the listed transcription providers and its transcript to ${flow.mapRoutes.map(({ backend }) => MAP_PROVIDERS[backend].recipient).join(', ')} in the configured order as needed to create threads.`
+              ? `I have permission to send this audio to ${speechRecipients} for transcription and its transcript to ${flow.mapRoutes.map(({ backend }) => MAP_PROVIDERS[backend].recipient).join(', ')} in the configured order as needed to create threads.`
               : `I have permission to send this audio to Soniox for transcription and its transcript to ${MAP_PROVIDERS[flow.backend].recipient} to create threads.`}
           </label>
           <p className="text-xs leading-5 text-slate-500">{archive.preference === 'local' ? 'Audio, transcript and threads save in this browser. Nothing is published automatically.' : 'Ephemeral mode: download your files before closing this tab.'}</p>
@@ -93,9 +97,8 @@ export default function SitesAudioImport() {
       {recording && <>
         {map ? <LiveConversationGraph bundle={map} transcriptVisible={!minimized} onConfigure={() => setPanel('map')} recording /> :
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center" aria-label="Imported conversation graph">
-            <p className="text-sm font-medium text-slate-700">{busy ? 'Your threads will take shape here' : 'No thread map is saved'}</p>
             {busy && artifact?.source && <button className="mt-3 min-h-11 px-3 text-xs underline" onClick={() => setPanel('map')}>Set up live map</button>}
-            <p className="mt-2 max-w-sm text-xs leading-5 text-slate-500">{busy ? 'Open AI map to build threads from confirmed words while audio arrives.' : 'Open AI map to check generation availability.'} {(audio || artifact) && 'Your available audio and transcript are in Files & export.'}</p>
+            {!busy && <p className="text-xs text-slate-500">No thread map is saved. {(audio || artifact) && 'Your available audio and transcript are in Files & export.'}</p>}
           </div>}
         <ConversationTranscriptPanel transcript={transcript} status={busy ? 'Importing' : artifact?.source?.complete ? 'Finished' : 'Partial'} minimized={minimized} onMinimize={() => { setMinimized(value => !value); setFullscreen(false); }} fullscreen={fullscreen} onFullscreen={() => setFullscreen(value => !value)} />
       </>}
@@ -115,6 +118,7 @@ export default function SitesAudioImport() {
       </aside>
     </section>
     <footer className="flex min-h-16 flex-wrap items-center justify-center gap-3 border-t border-slate-100 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      {busy && flow.wait?.next && <button className={button} onClick={flow.skip}>Use {flow.wait.next} now</button>}
       {busy ? <button className={button} onClick={flow.cancel}><X size={17} aria-hidden="true" />Stop processing</button> : recording && <><button className={button} onClick={() => setPanel('files')}>Files &amp; export</button><a href="/import-audio" className={button}>Import another file</a></>}
       {!recording && <button className="min-h-11 px-3 text-xs underline" onClick={() => setPanel('settings')}>Saving preferences</button>}
     </footer>

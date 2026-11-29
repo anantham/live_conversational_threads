@@ -6,12 +6,14 @@
 
 export const EPISTEMIC_FORMAT = 'epistemic-v1';
 export const EPISTEMIC_PROVENANCE = Object.freeze(['stated', 'disputed']);
+export const EPISTEMIC_CRUX_STANCES = Object.freeze(['agreement', 'disagreement', 'open']);
 const MAX_NOTE = 400;
 const MAX_ITEMS = 60;
 
 const string = { type: 'string' };
 const range = { type: 'object', additionalProperties: false, required: ['from', 'to'], properties: { from: string, to: string } };
 const provenance = { type: 'string', enum: EPISTEMIC_PROVENANCE };
+const cruxStance = { type: 'string', enum: EPISTEMIC_CRUX_STANCES };
 
 export const EPISTEMIC_SCHEMA = {
   type: 'object',
@@ -24,8 +26,8 @@ export const EPISTEMIC_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['node_id', 'label', 'note', 'provenance', 'range'],
-        properties: { node_id: string, label: string, note: string, provenance, range },
+        required: ['node_id', 'label', 'note', 'provenance', 'stance', 'range'],
+        properties: { node_id: string, label: string, note: string, provenance, stance: cruxStance, range },
       },
     },
     factual_claims: {
@@ -52,7 +54,7 @@ export const EPISTEMIC_SCHEMA = {
 export const EPISTEMIC_PROMPT = [
   'Analyze the supplied conversation utterances alongside its map_nodes and extract only clear, evidence-backed epistemic findings.',
   'Set format to epistemic-v1.',
-  '1) cruxes: core points of agreement, disagreement, decision forks, or load-bearing hinges where the conversation turns.',
+  '1) cruxes: core points of agreement, disagreement, decision forks, or load-bearing hinges where the conversation turns. Set stance to "agreement" when participants explicitly converge, "disagreement" when they explicitly diverge or push back, or "open" when it is an unresolved hinge or decision fork.',
   '2) factual_claims: concrete, checkable "is" claims about the world, dates, numbers, events, or causal facts stated in the transcript.',
   '3) normative_assumptions: explicit or implicit "ought" claims, value judgments, or worldview assumptions underlying a position.',
   'For every item, set node_id to the exact id of the most specific node in map_nodes covering those turns, and cite range as {"from","to"} copied exactly from the supplied utterance IDs.',
@@ -116,12 +118,18 @@ export function epistemicFromGeneratedText(utteranceIds, content, nodeIds) {
     const label = clip(item.label, 120);
     const note = clip(item.note);
     if (!label && !note) return null;
+    const stance = EPISTEMIC_CRUX_STANCES.includes(item.stance)
+      ? item.stance
+      : item.provenance === 'disputed'
+        ? 'disagreement'
+        : 'open';
     return {
       id: uniqueId(`crux-${ids[0]}-${item.node_id}`),
       node_id: item.node_id,
       label: label || 'Crux',
       note,
       provenance: item.provenance,
+      stance,
       utterance_ids: ids,
     };
   });

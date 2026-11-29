@@ -5,7 +5,7 @@
 import { createRecordingTranscript } from './recordingTranscript.js';
 import { createRecordingThreads } from './recordingThreads.js';
 import { deriveParentEvidence } from './parentEvidence.js';
-import { generateOrderedRecordingMap } from './openRouterClient.js';
+import { generateOrderedRecordingMap, isSharedBudgetBusy, isSharedBudgetRefusal } from './openRouterClient.js';
 import { MAX_SEGMENT_TOPICS } from './generationTasks.js';
 import { STALE_ATTEMPT_MS } from './generationDeadlines.js';
 
@@ -374,6 +374,8 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       const retryNote = segment.retryOf ? retryGuidance(guidance, segment.retryOf) : guidance;
       result = await generate(segmentSource(source, segment, utteranceById), signal, routes, retryNote,
         { task: 'detail', topics: segment.topics, ...(base.glossary?.length ? { glossary: base.glossary } : {}),
+          // The cost ledger files every detail call under the whole conversation, not the segment (never sent).
+          conversationId: source.recordingId,
           onEvent: streamEvent => onProgress?.({ phase: 'stream', task: 'detail', segment: segment.label, segmentIndex: finished, totalSegments: total(), completedSegments: finished, topics: segment.topics.map(t => t.node_name), streamEvent }) });
     } catch (error) {
       // A cancelled run is not a provider failure: stop quietly.
@@ -381,9 +383,12 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       // Once another call has failed, no new retries, splits or waits start; this call just reports.
       if (failure) { log('detail stopped', { ...details, ms: Date.now() - t0, error: error?.message }); return; }
       // An admission refusal (429) happens before any provider call: nothing was spent, so wait and requeue.
-      if (error?.status === 429 && (segment.admissionRetries || 0) < admissionDelays.length) {
+      // So does "budget_busy": requests still in progress hold part of the shared budget, and that clears.
+      // A final shared-budget refusal is also a 429, but waiting does not bring the budget back: it stops the run.
+      if (error?.status === 429 && !isSharedBudgetRefusal(error) && (segment.admissionRetries || 0) < admissionDelays.length) {
         const tries = (segment.admissionRetries || 0) + 1, wait = admissionDelays[tries - 1];
-        activity(onProgress, 'warn', `${name} was not admitted yet (every slot is busy or another call was starting); retrying in ${seconds(wait)} (try ${tries} of ${admissionDelays.length}).`);
+        const why = isSharedBudgetBusy(error) ? 'other shared requests in progress are holding part of the shared budget' : 'every slot is busy or another call was starting';
+        activity(onProgress, 'warn', `${name} was not admitted yet (${why}); retrying in ${seconds(wait)} (try ${tries} of ${admissionDelays.length}).`);
         log('detail admission retry', { ...details, tries, wait });
         try { await sleep(wait, signal, stopped.signal); } catch { if (signal?.aborted) stopWith(new DOMException('Aborted', 'AbortError')); return; }
         queue.unshift({ ...segment, admissionRetries: tries });
@@ -450,7 +455,9 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       inFlight.add(token);
       try {
         await nextStart();
-        if (failure || signal?.aborted) { queue.unshift(segment); break; }
+        // Cancelled between calls: record it, or the run would return its partial map as if it had finished.
+        if (signal?.aborted) stopWith(new DOMException('Aborted', 'AbortError'));
+        if (failure) { queue.unshift(segment); break; }
         await runOne(segment);
       } catch (error) {
         stopWith(signal?.aborted ? new DOMException('Aborted', 'AbortError') : error);

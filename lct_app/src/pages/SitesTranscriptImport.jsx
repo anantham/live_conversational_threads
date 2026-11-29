@@ -6,7 +6,7 @@ import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import RecordingConversationMap from '../components/recording/RecordingConversationMap.jsx';
 import LiveConversationGraph from '../components/recording/LiveConversationGraph.jsx';
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
-import { configuredMapRoutes, getOrderedMapStatus, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
+import { configuredMapRoutes, getOrderedMapStatus, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetRefusal, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { driveTimestampUrl, formatClock } from '../services/cloud/geminiNotesParser.js';
 import { readTranscriptFile } from '../services/cloud/pdfTranscriptReader.js';
@@ -72,7 +72,14 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const runtime = useSitesRuntime();
   const navigate = useNavigate();
   const routes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
+  // What the order contains. The routes array is rebuilt whenever saved keys are read again (any Settings tab
+  // refreshing them), so a run in progress may end under a newer array holding the same order. Only a route
+  // on the visitor's own key names a model, so the model also tells such a route from one on the Site's key.
+  const routesKey = useMemo(() => routes.map(route => [route.backend, route.model || '', route.provider || ''].join(':')).join('|'), [routes]);
   const [readiness, setReadiness] = useState(null);
+  // "Check again" reads setup once more; `checking` says so while the reply is on its way.
+  const [readinessChecks, setReadinessChecks] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [consentRoutes, setConsentRoutes] = useState(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -81,6 +88,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const [eventLog, setEventLog] = useState([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pipelineError, setPipelineError] = useState('');
+  // How the last run ended. The alert above can be dismissed ("Check again" clears it); this cannot, so it is
+  // what decides whether the map on the page is a whole one.
+  const [runStopped, setRunStopped] = useState(false);
   const [served, setServed] = useState('');
   const [completedBundle, setCompletedBundle] = useState(null);
   const [showLiveCanvas, setShowLiveCanvas] = useState(true);
@@ -113,6 +123,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   }
   const status = readiness?.routes === routes ? readiness.status : null;
   const statusError = readiness?.routes === routes ? readiness.error : '';
+  // Why a set-up route cannot be used: the Site's shared budget, or capacity. The panel says which.
+  const unavailable = mapUnavailableReason(status);
   const consent = consentRoutes === routes;
 
   const recipients = [...new Set(routes.map(({ backend }) => MAP_PROVIDERS[backend].recipient))].join(', ');
@@ -121,11 +133,13 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   useEffect(() => {
     if (!routes.length) return undefined;
     const controller = new AbortController();
+    setChecking(true);
     getOrderedMapStatus(controller.signal, routes)
-      .then(status => { if (!controller.signal.aborted) setReadiness({ routes, status }); })
-      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, error: 'Could not check provider readiness.' }); });
+      .then(status => { if (!controller.signal.aborted) setReadiness({ routes, key: routesKey, status }); })
+      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, key: routesKey, error: 'Could not check provider readiness.' }); })
+      .finally(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
-  }, [routes]);
+  }, [routes, routesKey, readinessChecks]);
 
   useEffect(() => {
     onBusyChange?.(running);
@@ -161,6 +175,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     setEventLog([{ id: 'start', stamp: '0:00', text: 'Starting overview → detail pipeline…' }]);
     setRunning(true);
     setPipelineError('');
+    setRunStopped(false);
     setProgress({ phase: 'starting' });
     try {
       const combinedGuidance = [baseGuidance, learnedNote].filter(Boolean).join('\n\n').slice(0, MAP_GUIDANCE_LIMIT);
@@ -244,6 +259,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       }
     } catch (cause) {
       setProgress(current => ({ ...current, phase: 'stopped' }));
+      setRunStopped(true);
       setStreamStats(null);
       if (cause?.name === 'AbortError') {
         appendLog('Cancelled by user.');
@@ -251,6 +267,13 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       } else {
         appendLog(`Stopped: ${cause?.message || 'error'}`);
         setPipelineError(cause?.message || 'Multi-tier pipeline did not finish.');
+        // Setup can say yes for a run the shared budget then refuses (a long transcript reserves more than
+        // the check tests). Stop inviting the same run until "Check again". A refusal that clears by itself
+        // (other requests holding the budget) does not do this. The refused order is matched by what it
+        // contains, so a re-read of saved keys during the run does not lose this.
+        if (isSharedBudgetRefusal(cause)) {
+          setReadiness(current => current?.key === routesKey && current.status ? { ...current, status: afterSharedBudgetRefusal(current.status) } : current);
+        }
       }
     } finally {
       abortRef.current = null;
@@ -311,6 +334,20 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
         <p className="text-sm text-amber-800">
           Add a personal API key and select a model in <Link className="underline" to="/settings/runtime">Settings → Providers</Link> to run the pipeline.
         </p>
+      )}
+      {unavailable && (
+        <p className="text-sm text-amber-800">
+          {unavailable === 'budget'
+            ? sharedBudgetNotice(status)
+            : 'Shared generation capacity is unavailable. Check again before retrying; unresolved attempts may need owner review.'}
+        </p>
+      )}
+      {/* Not during the visitor's own run: the Worker would count that run as capacity in use. */}
+      {(unavailable || statusError) && (
+        <button type="button" className="text-sm underline underline-offset-4 disabled:opacity-50" disabled={checking || running}
+          onClick={() => { setPipelineError(''); setReadinessChecks(count => count + 1); }}>
+          {checking ? 'Checking…' : 'Check again'}
+        </button>
       )}
 
       <label className="flex flex-wrap items-center gap-2 text-sm">
@@ -399,7 +436,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
                 </div>
               </div>
               {showLiveCanvas && (
-                <div className="relative flex h-[480px] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="relative flex h-[480px] flex-col overflow-hidden rounded-lg border border-slate-200 bg-[#fbfaf7]">
                   <LiveConversationGraph bundle={liveCanvasBundle} recording={running} />
                 </div>
               )}
@@ -445,8 +482,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           onAuditChange={update => publishBundle(update(latestBundleRef.current || completedBundle))} />
       )}
 
-      {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. */}
-      {completedBundle && !running && !pipelineError && <PublishLinkPanel bundle={completedBundle} />}
+      {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. This
+          follows how the run ended, never the alert, which the visitor can clear. */}
+      {completedBundle && !running && !runStopped && <PublishLinkPanel bundle={completedBundle} />}
     </section>
   );
 }

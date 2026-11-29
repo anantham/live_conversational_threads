@@ -2,6 +2,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { recordingThreadsFromGeneratedText } from './openRouterGeneration.js';
 import { detailPacing, expandTopicDetail, retryGuidance, runGlanceDetailPipeline } from './glanceDetailPipeline.js';
+import { generateOrderedRecordingMap } from './openRouterClient.js';
+import { readSitesCostEntries, summarizeSitesCosts } from './sitesCostStore.js';
 
 const texts = ['Welcome to the show.', 'I grew up by the sea.', 'Tell me more.', 'Boats every morning.',
   'Now, the budget.', 'It is tight.', 'Back to the sea.', 'Storms, mostly.'];
@@ -309,6 +311,49 @@ describe('nested detail replies', () => {
     expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(3);
     expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
   });
+
+  // Test intent: "budget_busy" is a 429 that clears by itself (requests still in progress hold part of the
+  // shared budget), so the segment waits and is requeued exactly like an admission refusal, and the log line
+  // the visitor reads gives that reason, not "every slot is busy".
+  it('requeues a detail segment refused because the shared budget is held by requests in progress', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const inner = fakeModel();
+    let refusals = 2;
+    const busy = () => Object.assign(new Error('Other shared requests are in progress.'), { status: 429, code: 'budget_busy' });
+    const generate = vi.fn(async (...args) => {
+      if (args[4].task === 'detail' && refusals > 0) { refusals -= 1; throw busy(); }
+      return inner(...args);
+    });
+    const notes = [];
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, concurrency: 3, admissionRetryMs: 1,
+      onProgress: e => { if (e.phase === 'log') notes.push(e.entry.text); } });
+    expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(3);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+    const waits = notes.filter(text => /retrying in/.test(text));
+    expect(waits).toHaveLength(2);
+    for (const text of waits) {
+      expect(text).toMatch(/holding part of the shared budget/);
+      expect(text).not.toMatch(/every slot is busy/);
+    }
+  });
+
+  // A shared-budget refusal is also a 429, but waiting does not bring the budget back: the run stops with
+  // that reason instead of retrying for five minutes (2026-11-29: 13 tries, then the attempt-limit text).
+  it('stops on a shared-budget refusal instead of waiting and asking again', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const inner = fakeModel();
+    const refusal = Object.assign(new Error('The shared budget for this Site has been reached.'), { status: 429, code: 'budget_limit' });
+    const generate = vi.fn(async (...args) => {
+      if (args[4].task === 'detail') throw refusal;
+      return inner(...args);
+    });
+    const notes = [];
+    const run = runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, concurrency: 1, admissionRetryMs: 1,
+      onProgress: e => { if (e.phase === 'log') notes.push(e.entry.text); } });
+    await expect(run).rejects.toThrow(/shared budget/);
+    expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(1);
+    expect(notes.join('\n')).not.toMatch(/retrying in|not admitted yet/);
+  });
 });
 
 // Streamed provider events reach onProgress from inside the parallel detail pool.
@@ -452,6 +497,43 @@ describe('lower-tier review findings (2026-11-27)', () => {
     expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
   });
 
+  // The cancel must land while a worker is between its abort check and its next call, a gap of a few microtasks.
+  // Every nearby microtask is tried, so the test does not depend on counting them exactly.
+  it('a run cancelled between two calls rejects instead of returning a partial map', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    for (let hops = 0; hops < 12; hops += 1) {
+      const controller = new AbortController();
+      const hop = k => (k ? Promise.resolve().then(() => hop(k - 1)) : controller.abort());
+      let scheduled = false;
+      const onProgress = e => {
+        if (scheduled || e.phase !== 'detail' || !e.completedSegments) return;
+        scheduled = true;
+        void hop(hops);
+      };
+      const out = await runGlanceDetailPipeline({ source, routes: [], generate: fakeModel(), intervalMs: 0, concurrency: 1,
+        maxSegmentWords: 6, signal: controller.signal, onProgress }).catch(e => e);
+      expect({ hops, scheduled, name: out.name }).toEqual({ hops, scheduled: true, name: 'AbortError' });
+      expect(out.partialBundle.graph_data.some(n => n.semantic_level === 1)).toBe(true); // finished detail is kept
+    }
+  });
+
+  it('stops waiting for the next call’s start time as soon as another call fails', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const generate = scripted({ 1: () => new Error('synthetic failure') });
+      let error = null;
+      const run = runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 10_000, concurrency: 3, maxSegmentWords: 6 })
+        .catch(e => { error = e; });
+      await vi.advanceTimersByTimeAsync(10_000); // call 1 starts and fails; the other workers' turns are at 20 and 30 s
+      const settledAtOnce = error?.message;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await run;
+      expect(settledAtOnce).toMatch(/synthetic failure/);
+      expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('stops waiting out an admission backoff as soon as another call fails', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const generate = scripted({ 1: admission, 2: () => new Error('synthetic failure') });
@@ -527,4 +609,38 @@ describe('lower-tier review findings (2026-11-27)', () => {
     expect(progress.some(e => e.phase === 'log' && /1 ranges cited on themes or arcs ignored/.test(e.entry.text))).toBe(true);
     expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
   });
+});
+
+// 2026-11-29 review (N3): each detail call was filed in the cost ledger under its segment's id, so one transcript
+// import showed as one waterfall per segment (with identical labels) and pushed older conversations off the list.
+// Runs the real browser client; the stubbed Worker builds each reply from the request with the real translator.
+it('files the overview and every detail call of one conversation under that conversation in the cost ledger', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const items = new Map();
+  vi.stubGlobal('localStorage', { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)),
+    removeItem: key => items.delete(key), clear: () => items.clear() });
+  const model = fakeModel();
+  const requests = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    const result = await model(body.source, null, body.routes, body.guidance, { task: body.task, topics: body.topics, glossary: body.glossary });
+    return new Response(JSON.stringify({ request_id: crypto.randomUUID(), backend: 'anthropic', model: 'claude-synthetic',
+      artifact: result.bundle, usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140 } }),
+    { status: 200, headers: { 'content-type': 'application/json' } });
+  }));
+  try {
+    await runGlanceDetailPipeline({ source, routes: [{ backend: 'anthropic' }], generate: generateOrderedRecordingMap, intervalMs: 0, maxSegmentWords: 6 });
+    const entries = readSitesCostEntries();
+    expect(entries.filter(e => e.kind === 'skeleton')).toHaveLength(1);
+    expect(entries.filter(e => e.kind === 'detail').length).toBeGreaterThan(1);
+    expect(entries.map(e => e.conversationId)).toEqual(entries.map(() => 'synthetic-glance'));
+    const { waterfalls } = summarizeSitesCosts(entries, 'all');
+    expect(waterfalls).toHaveLength(1);
+    expect(waterfalls[0].stages).toHaveLength(entries.length);
+    // Each detail request still carries its segment's own id: the reply is checked against it.
+    const detailIds = requests.filter(r => r.task === 'detail').map(r => r.source.recordingId);
+    expect(detailIds.length).toBeGreaterThan(1);
+    expect(detailIds.every(id => /^synthetic-glance-s\d+$/.test(id))).toBe(true);
+  } finally { vi.unstubAllGlobals(); }
 });

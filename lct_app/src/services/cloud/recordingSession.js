@@ -27,7 +27,11 @@ function bounded(promise, ms, signal, label, onTimeout) {
     }, ms);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    Promise.resolve(promise).then((value) => finish(resolve, value), () => finish(reject, error(`${label} failed.`)));
+    // A rejection may carry text this page must not show, so it becomes the general sentence. The one
+    // exception is a sentence the session client marked as its own fixed copy (sign-in, the shared budget):
+    // that one says why, and is passed on unchanged.
+    Promise.resolve(promise).then((value) => finish(resolve, value),
+      (cause) => finish(reject, cause instanceof Error && cause.fixedCopy === true ? cause : error(`${label} failed.`)));
   });
 }
 

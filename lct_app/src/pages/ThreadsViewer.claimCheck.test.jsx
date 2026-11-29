@@ -100,6 +100,17 @@ it('keeps a reaction made while a claim check runs, on screen and in the saved c
   expect(host.textContent).toContain('External claim check saved');
 });
 
+// 2026-11-29 (fourth review, N3): filed in the local cost ledger under the map's conversation, the key the epistemic pass uses.
+it('files a claim check under the open map\'s conversation, sending only the claim', async () => {
+  spies.verify.mockResolvedValue({ factCheck, backend: 'anthropic', model: 'claude-test' });
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub verify');
+  const [claim, , , options] = spies.verify.mock.calls[0];
+  expect(claim).toBe('The garden needs water.');
+  expect(options).toEqual({ conversationId: String(context.bundle.conversation_id).slice(0, 80) });
+  expect(options.conversationId).toBeTruthy();
+});
+
 it('says so when a finished claim check cannot be saved', async () => {
   spies.verify.mockResolvedValue({ factCheck, backend: 'anthropic', model: 'claude-test' });
   await act(async () => root.render(<ThreadsViewer />));

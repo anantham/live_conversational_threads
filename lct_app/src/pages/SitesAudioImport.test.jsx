@@ -39,6 +39,7 @@ import SitesAudioImport from './SitesAudioImport.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 import { DEFAULT_M5_TAILNET_URL } from '../services/cloud/m5TailnetFileSession.js';
 import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
+import { readSitesCostEntries } from '../services/cloud/sitesCostStore.js';
 let root, container, posts, holdMap, finishMap, finishUpload;
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const mapped = source => createRecordingThreads({ ...source, graph: { metadata: { conversation_title: 'Garden plan' },
@@ -460,10 +461,10 @@ it('says out loud when the tailnet provider fails and the audio goes to the next
   const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
   expect(container.textContent).toContain(`${m5} → ${soniox}`);
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
-  expect(fixture.m5Urls).toEqual([DEFAULT_M5_TAILNET_URL]);
+  expect(fixture.m5Urls).toEqual([new URL('/health', DEFAULT_M5_TAILNET_URL).href]);
   expect(fixture.sessions).toHaveLength(1);
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
-  expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT returned HTTP 503. Your original audio is preserved). `
+  expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
     + `It was transcribed by ${soniox} instead, the next provider in the order you agreed to.`);
   expect(container.textContent).toContain('Garden watering');
 });
@@ -480,7 +481,7 @@ it('replaces "Trying the next provider" with the outcome when the next provider 
   const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
-  expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT returned HTTP 503. Your original audio is preserved). `
+  expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
     + `${soniox} was tried next and could not transcribe it either.`);
   expect(notice).not.toContain('Trying');
   expect(container.querySelector('[role=alert]').textContent).toContain('Provider refused');
@@ -503,7 +504,7 @@ it('replaces "Trying the next provider" when the import is stopped while that pr
   expect(fixture.sessions).toHaveLength(1);
   expect(notice()).toContain(`Trying ${soniox} next`);
   await click('Stop processing'); await flushArchive();
-  expect(notice()).toBe(`${m5} could not transcribe this file (M5 Tailnet STT returned HTTP 503. Your original audio is preserved). `
+  expect(notice()).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
     + `The import was stopped before ${soniox} finished, so it may have received part or all of the audio.`);
   expect(container.querySelector('[role=alert]')).toBeNull();
 });
@@ -522,4 +523,188 @@ it('reports a provider\'s own abort as a failure, not as the user stopping the i
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
   expect(notice).toContain(`${soniox} was tried next and could not transcribe it either.`);
   expect(notice).not.toContain('stopped');
+});
+
+const m5 = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443';
+const m5Runtime = { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' } },
+  keys: { anthropic: 'synthetic-map-key' } };
+function withM5(handler) {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (typeof path === 'string' && path.startsWith(m5)) return handler(path, options);
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+}
+const m5Calls = suffix => fetch.mock.calls.filter(([path]) => path === m5 + suffix);
+
+it('leaves M5 Tailnet STT at once when its health check fails, sends it no audio, and says why it moved on', async () => {
+  withM5(async () => { throw new TypeError('Failed to fetch'); });
+  await mount('/import-audio', m5Runtime);
+  expect(container.textContent).toContain('M5 Tailnet STT → Soniox');
+  await choose('garden.wav'); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(m5Calls('/health')).toHaveLength(1);
+  expect(m5Calls('/v1/audio/transcriptions')).toHaveLength(0);
+  expect(fixture.sessions).toHaveLength(1);
+  expect(container.textContent).toContain('M5 Tailnet STT did not answer this browser.');
+  expect(container.textContent).toContain('It was transcribed by Soniox instead');
+  expect(container.textContent).toContain('Gardens need water.');
+});
+
+it('shows when the M5 wait ends and moves to the next provider when asked', async () => {
+  // Ten minutes of audio: one minute plus a tenth of its length, so a two-minute wait.
+  vi.stubGlobal('Audio', class {
+    addEventListener(type, listener) { if (type === 'loadedmetadata') this.loaded = listener; }
+    removeEventListener() {}
+    removeAttribute() { this.src = ''; }
+    load() { if (this.src) queueMicrotask(() => this.loaded?.()); }
+    get duration() { return 600; }
+  });
+  let upload;
+  withM5(async (path, options) => path.endsWith('/health')
+    ? response({ status: 'healthy', engine: 'fluidaudio-parakeet' })
+    : new Promise((resolve, reject) => {
+        upload = options.signal;
+        options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      }));
+  await mount('/import-audio', m5Runtime);
+  await choose('garden.wav'); await permit(); await click('Create transcript & threads');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(container.textContent).toMatch(/Transcribing your audio on M5 Tailnet STT\. · \d+ s elapsed · Falls back to Soniox in (120|119) s/);
+  expect(fixture.sessions).toHaveLength(0);
+  await click('Use Soniox now'); await flushArchive();
+  expect(upload.aborted).toBe(true);
+  expect(fixture.sessions).toHaveLength(1);
+  expect(container.textContent).toContain('Skipped M5 Tailnet STT). It was transcribed by Soniox instead');
+  expect(button('Use Soniox now')).toBeUndefined();
+  expect(container.textContent).toContain('Gardens need water.');
+});
+
+it('ignores an M5 address supplied by a link, so a crafted URL cannot redirect the audio or the saved token', async () => {
+  const attacker = 'https://attacker.tail9999.ts.net';
+  withM5(async path => path.endsWith('/health')
+    ? response({ engine: 'fluidaudio-parakeet', status: 'healthy' })
+    : response({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Gardens need water.' }] }));
+  await mount(`/import-audio?edge=1&edge_url=${encodeURIComponent(`${attacker}/v1/audio/transcriptions`)}`,
+    { ...m5Runtime, keys: { ...m5Runtime.keys, m5_tailnet: 'synthetic-m5-token' } });
+  await choose('garden.wav'); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(fetch.mock.calls.filter(([path]) => typeof path === 'string' && path.startsWith(attacker))).toHaveLength(0);
+  // The saved token goes to the configured host's health check and nowhere else.
+  expect(m5Calls('/health')).toHaveLength(1);
+  expect(m5Calls('/health')[0][1].headers.Authorization).toBe('Bearer synthetic-m5-token');
+});
+
+// OpenRouter Audio runs for real here (only its network reply is synthetic); Soniox is the stub session above.
+const OPENROUTER_AUDIO_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const openRouterRuntime = (speech = ['openrouter', 'soniox']) => ({
+  preferences: { speech, map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+  keys: { openrouter: 'synthetic-openrouter-key', anthropic: 'synthetic-map-key' },
+});
+function withOpenRouterAudio(reply) {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === OPENROUTER_AUDIO_URL) return reply(options);
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body); posts.push(input);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+}
+const ledger = provider => readSitesCostEntries().filter(entry => entry.provider === provider)
+  .map(({ kind, model, outcome, errorCode }) => ({ kind, model, outcome, errorCode }));
+// OpenRouter is a router: its ledger row names the model that received the recording, not "openrouter" again.
+const OPENROUTER_AUDIO_MODEL = 'google/gemini-2.5-flash';
+
+// 2026-11-29 review (ORA-9): the cost ledger recorded every OpenRouter failure as 'stt_failed', so a bad key, a rate
+// limit and a timeout could not be told apart afterwards.
+it('records why OpenRouter Audio failed in the cost ledger and gives the file to the next provider', async () => {
+  withOpenRouterAudio(async () => new Response('synthetic provider text', { status: 429 }));
+  await mount('/import-audio', openRouterRuntime());
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(fetch.mock.calls.filter(([path]) => path === OPENROUTER_AUDIO_URL)).toHaveLength(1);
+  expect(ledger('openrouter')).toEqual([{ kind: 'stt', model: OPENROUTER_AUDIO_MODEL, outcome: 'error', errorCode: 'http' }]);
+  // Every other speech provider's row is recorded as before.
+  expect(ledger('soniox')).toEqual([{ kind: 'stt', model: 'soniox', outcome: 'ok', errorCode: undefined }]);
+  expect(fixture.sessions).toHaveLength(1);
+  const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
+  expect(notice).toBe('OpenRouter Audio could not transcribe this file (OpenRouter audio transcription returned HTTP 429. Your original audio is preserved). '
+    + 'It was transcribed by Soniox instead, the next provider in the order you agreed to.');
+  expect(container.textContent).not.toContain('synthetic provider text');
+});
+
+// 2026-11-29 review: a speaker label longer than the transcript file allows (128 characters) made OpenRouter Audio
+// report success and the page then fail: "Invalid recording transcript", no transcript file and no threads.
+it('finishes an OpenRouter Audio import whose reply carries an over-long speaker label', async () => {
+  const speaker = 'Speaker 1 ' + 'x'.repeat(190);
+  withOpenRouterAudio(async () => response({ choices: [{ finish_reason: 'stop', message: { role: 'assistant',
+    content: JSON.stringify({ segments: [{ start: 0, end: 2, speaker, text: 'Gardens need water.' }] }) } }] }));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mount('/import-audio', openRouterRuntime(['openrouter']));
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect([...container.querySelectorAll('[role=alert]')].map(node => node.textContent)).toEqual([]);
+  expect(ledger('openrouter')).toEqual([{ kind: 'stt', model: OPENROUTER_AUDIO_MODEL, outcome: 'ok', errorCode: undefined }]);
+  expect(posts.map(post => post.source.finalTokens)).toEqual([
+    [{ text: 'Gardens need water.', speaker: speaker.slice(0, 128), startMs: 0, endMs: 2000 }]]);
+  expect(container.textContent).toContain('Garden watering');
+});
+
+// 2026-11-29 review (ORA-2): the consent said "the listed transcription providers". With OpenRouter Audio the
+// recording goes to OpenRouter and on to Google, which runs the model, and neither was named. The consent now
+// names every party that may receive the audio, in the order they are tried.
+const consentText = () => container.querySelector('form input[type=checkbox]').closest('label').textContent;
+
+it('names OpenRouter and the model host it passes the audio to in the import consent', async () => {
+  await mount('/import-audio', openRouterRuntime(['openrouter', 'soniox']));
+  expect(consentText()).toContain('send this audio to OpenRouter (which passes it to Google to run Gemini 2.5 Flash), Soniox for transcription and its transcript to Anthropic (Claude) in the configured order');
+  expect(consentText()).not.toContain('the listed transcription providers');
+});
+
+it('names only the providers in the order, so Soniox alone does not mention OpenRouter or Google', async () => {
+  await mount('/import-audio', openRouterRuntime(['soniox']));
+  expect(consentText()).toContain('send this audio to Soniox for transcription and its transcript to Anthropic (Claude) in the configured order');
+  expect(consentText()).not.toMatch(/OpenRouter|Google/);
+});
+
+it('names a recipient for every speech provider that can be in the order', async () => {
+  const runtime = openRouterRuntime(Object.keys(SPEECH_PROVIDERS));
+  runtime.keys = { ...runtime.keys, openai: 'synthetic-openai-key', gemini: 'synthetic-gemini-key' };
+  await mount('/import-audio', runtime);
+  expect(consentText()).toContain('send this audio to Soniox, OpenAI, Google Gemini through Google AI Studio, '
+    + 'OpenRouter (which passes it to Google to run Gemini 2.5 Flash), my M5 Tailnet speech server for transcription');
+});
+
+it('does not ask for consent to an unnamed provider while none is available', async () => {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => path === '/api/cloud/soniox/status'
+    ? response({ enabled: false, max_session_seconds: 300 }) : oldFetch(path, options));
+  await mount('/import-audio', openRouterRuntime(['soniox']));
+  expect(container.textContent).toContain('Transcription unavailable');
+  expect(consentText()).toContain('send this audio to a transcription provider (none is available right now) for transcription');
+});
+
+// The change above is for OpenRouter Audio alone. Gemini also has a model of its own; its row still reads 'gemini'.
+it('leaves the ledger row of a provider that is not a router as it was', async () => {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (String(path).startsWith('https://generativelanguage.googleapis.com/')) {
+      return response({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+        segments: [{ start: 0, end: 2, speaker: 'Speaker 1', text: 'Gardens need water.' }] }) }] } }] });
+    }
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+  await mount('/import-audio', { preferences: { speech: ['gemini'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { gemini: 'synthetic-gemini-key', anthropic: 'synthetic-map-key' } });
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(ledger('gemini')).toEqual([{ kind: 'stt', model: 'gemini', outcome: 'ok', errorCode: undefined }]);
 });

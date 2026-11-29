@@ -2,8 +2,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { CloudConversationSession } from './cloudConversationSession.js';
 import { RecordingSession } from './recordingSession.js';
+import { requestTranscriptionSession } from './sonioxSessionClient.js';
 
-function setup() {
+function setup(extra = {}) {
   const recorders = [], connections = [], tracks = [];
   class Recorder extends EventTarget {
     static isTypeSupported(type) { return type === 'audio/webm;codecs=opus'; }
@@ -21,7 +22,7 @@ function setup() {
     constructor(callbacks) { super({ ...callbacks, StreamClass: Stream, MediaRecorderClass: Recorder, requestSession, mediaDevices: { getUserMedia: async () => { const track = { stop: vi.fn() }; tracks.push(track); return { getTracks: () => [track] }; } } }); }
   }
   const onStage = vi.fn(), onAudio = vi.fn(), onTranscript = vi.fn(), onFailure = vi.fn();
-  const session = new CloudConversationSession({ SessionClass: Session, onStage, onAudio, onTranscript, onFailure });
+  const session = new CloudConversationSession({ SessionClass: Session, onStage, onAudio, onTranscript, onFailure, ...extra });
   return { session, recorders, connections, tracks, onStage, onAudio, onTranscript, onFailure, requestSession };
 }
 const snapshot = text => ({ finalTokens: [{ text, speaker: '1', startMs: 100, endMs: 500 }], partialTokens: [], finalText: text, partialText: '' });
@@ -117,6 +118,30 @@ describe('cloud conversation continuity', () => {
     expect(f.onAudio.mock.lastCall[0].segments).toHaveLength(1);
     expect(f.session.state).toBe('error'); expect(f.tracks[1].stop).toHaveBeenCalled();
   });
+  // Test intent (review round 9): Resume asks for a new session. When the shared budget refuses it, the
+  // visitor reads the session client's own sentence on the live page. Audio from the segment before the pause
+  // was already sent, so the sentence may speak only of the refused attempt: a bare "No audio was sent."
+  // would be untrue here.
+  it.each([
+    ['used up', 429, 'budget_limit'], ['paused', 503, 'budget_invalid'], ['held by other requests', 429, 'budget_busy'],
+  ])('says only that the refused attempt sent no audio when a Resume meets a shared budget that is %s', async (_name, status, code) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'server text', code }), { status })));
+    try {
+      const f = setup(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+      const sent = vi.spyOn(f.connections[0], 'sendAudio');
+      await f.session.pause();
+      expect(sent).toHaveBeenCalled(); // The first segment's audio went to the provider.
+      // The real session client answers the Resume.
+      f.requestSession.mockImplementationOnce(({ signal }) => requestTranscriptionSession({ signal }));
+      const error = await f.session.resume().catch(value => value);
+      expect(error.message).toMatch(/shared budget for this Site/);
+      expect(error.message).toMatch(/No audio was sent for this attempt\./);
+      expect(error.message).not.toMatch(/No audio was sent\.|server text/);
+      expect(f.onFailure.mock.lastCall[0].message).toBe(error.message);
+      // True of the attempt: no connection was opened for it.
+      expect(f.connections).toHaveLength(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
   it('refuses Resume during finalization and retains the provider flush before opening the next segment', async () => {
     const f = setup(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
     f.connections[0].callbacks.onTranscript(snapshot('First draft.'));
@@ -132,4 +157,32 @@ describe('cloud conversation continuity', () => {
     await f.session.stop();
   });
 
+});
+
+describe('open microphone for the level display', () => {
+  it('is reported only while a segment is capturing, and closed across pause, resume and stop', async () => {
+    const onMicStream = vi.fn();
+    const f = setup({ onMicStream });
+    await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+    const first = onMicStream.mock.calls.at(-1)[0];
+    expect(first).toBeTruthy();
+    // The microphone stage itself reports nothing open: permission may still be pending there.
+    expect(onMicStream.mock.calls[0][0]).toBeNull();
+    await f.session.pause();
+    expect(onMicStream).toHaveBeenLastCalledWith(null);
+    await f.session.resume();
+    const second = onMicStream.mock.calls.at(-1)[0];
+    expect(second).toBeTruthy(); expect(second).not.toBe(first);
+    await f.session.stop();
+    expect(onMicStream).toHaveBeenLastCalledWith(null);
+  });
+
+  it('is reported closed when the conversation is cancelled', async () => {
+    const onMicStream = vi.fn();
+    const f = setup({ onMicStream });
+    await f.session.start({ transcribe: false, maxSessionSeconds: 60 });
+    expect(onMicStream.mock.calls.at(-1)[0]).toBeTruthy();
+    f.session.cancel();
+    expect(onMicStream).toHaveBeenLastCalledWith(null);
+  });
 });

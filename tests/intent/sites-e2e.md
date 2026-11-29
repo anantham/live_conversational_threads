@@ -7,7 +7,7 @@ Why: the Site (production) uses its own data provider, account panel and service
 The self-hosted e2e suite never exercises them, and the 2026-11-05 `?src=` failure passed
 every unit test. These tests load the real `build:sites` bundle in Chromium.
 
-- A guest's first Home visit shows a compact Sign in control and the Privacy link; the account
+- A guest's first Home visit shows a compact Sign in control (the Privacy link is in the open panel, #267); the account
   panel opens only when asked. No Bookmarks door on the Site.
 - A `/view?src=` link opens the map, and the Site's cookies are not sent with it, even to a
   same-origin URL. A missing file is explained in plain words.

@@ -23,6 +23,41 @@ const messages = {
   429: 'The shared generation limit is reached or another attempt is starting. Wait and check setup before retrying; unresolved attempts may need owner review.',
   503: 'Generation is unavailable. Check provider setup and spending limits before retrying.',
 };
+// The Site's shared USD budget refused the request before any attempt was admitted or any provider was called.
+// Waiting does not help, so callers must not treat these like an admission refusal (also a 429).
+const budgetRefusals = {
+  budget_limit: 'The shared budget for this Site has been reached, so nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
+  budget_invalid: 'Shared generation is paused because the shared budget for this Site is not set up correctly. Nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
+  budget_unavailable: 'Shared generation is paused because the shared budget for this Site is not set up correctly. Nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
+};
+// The request would fit the shared budget, but other shared requests still in progress are holding part of
+// it. Their holds end within about two minutes, so this one is like an admission refusal: wait and ask again.
+// It is never "the budget has been reached", and it is deliberately not one of the final refusals above.
+const budgetBusy = 'Other shared requests are in progress and are holding part of the shared budget for this Site. Nothing was sent to an AI provider and no attempt was counted. Try again in a minute or two.';
+const BUDGET_STATUS = { budget_limit: 429, budget_invalid: 503, budget_unavailable: 503, budget_busy: 429 };
+/** True for an error that says the Site's shared budget refused the request for good (nothing was sent or counted). */
+export const isSharedBudgetRefusal = error => Object.hasOwn(budgetRefusals, error?.code ?? '');
+/** True for an error that says the shared budget is held by requests in progress: nothing was sent or counted, and waiting helps. */
+export const isSharedBudgetBusy = error => error?.code === 'budget_busy';
+/**
+ * Why a checked status cannot be used now: 'budget' (the Site's shared budget is reached or paused),
+ * 'capacity' (the attempt limit or a request in progress), or null when it can be used or is not set up.
+ */
+export const mapUnavailableReason = status => !status?.enabled || status.available ? null
+  : status.sharedBudget === false ? 'budget' : 'capacity';
+/**
+ * A checked status after a request was refused for the shared budget for good. Status tests the smallest
+ * request, so it can say yes for a request the budget then refuses (a long transcript reserves more). The
+ * page keeps this reading, and so stops inviting the same call, until it checks setup again.
+ */
+export const afterSharedBudgetRefusal = status => status ? { ...status, available: false, sharedBudget: false } : status;
+/**
+ * What a page says when the shared budget is the reason. The status routes do not say whether the budget is
+ * used up or paused, so the sentence covers both. The personal-key sentence needs the Site's own word that
+ * it accepts personal keys (the ordered map status carries it; a provider route's own status does not).
+ */
+export const sharedBudgetNotice = status => 'The shared budget for this Site has been reached or is paused, so the Site\'s own key cannot make this map.'
+  + (status?.personal === true ? ' A personal API key in Settings is not affected by this limit.' : '');
 // Fixed copy chosen by the provider's status code; the Worker never forwards provider text.
 function refusalDetail(status) {
   if (!Number.isInteger(status) || status < 400 || status > 599) return '';
@@ -108,9 +143,11 @@ export function invalidCompletionDetail(payload) {
   return ` Validation failed at ${stage}${rule}${stop}${outputTokens ? ` after ${outputTokens} output tokens` : ''}.`;
 }
 
+// cache_read_tokens / cache_write_tokens: Anthropic attempts only (its input_tokens leaves cached prompt tokens out).
 const ATTEMPT_FIELDS = { backend: 'string', model: 'string', task: 'string', outcome: 'string', stage: 'string', rule: 'string',
   reason: 'string', stop_reason: 'string', request_id: 'string', error_name: 'string', error_cause: 'string',
-  duration_ms: 'number', input_tokens: 'number', output_tokens: 'number', max_output_tokens: 'number', upstream_status: 'number' };
+  duration_ms: 'number', input_tokens: 'number', output_tokens: 'number', cache_read_tokens: 'number', cache_write_tokens: 'number',
+  max_output_tokens: 'number', upstream_status: 'number' };
 
 /** The Worker's content-free attempt records, keeping only known fields of the expected type. */
 export function publicAttempts(value) {
@@ -120,6 +157,12 @@ export function publicAttempts(value) {
 }
 
 function failure(status, payload) {
+  if (BUDGET_STATUS[payload.code] === status) {
+    if (payload.code === 'budget_busy') return Object.assign(new Error(budgetBusy), { status, code: payload.code });
+    const personal = payload.code === 'budget_limit' && payload.personal_keys === true
+      ? ' A personal API key in Settings is not affected by this limit.' : '';
+    return Object.assign(new Error(budgetRefusals[payload.code] + personal), { status, code: payload.code });
+  }
   const code = status === 502 && Object.hasOwn(generationFailures, payload.code) ? payload.code : null;
   const failedAttempt = publicAttempts(payload.attempts).at(-1);
   const detail = code === 'provider_refused' ? refusalDetail(payload.upstream_status)
@@ -148,7 +191,10 @@ export async function getRecordingMapStatus(signal, backend = 'openrouter') {
   const fallbacks = status.fallback_models ?? [];
   if (!Array.isArray(fallbacks) || fallbacks.length > 3
     || fallbacks.some(model => typeof model !== 'string' || !model || model.length > 160)) throw unreadable();
-  return { ...status, fallback_models: fallbacks };
+  // Every call on a provider route uses the site key, so a "no" here is the reason it is unavailable. A Site
+  // without a shared budget, or one deployed before the flag existed, does not send it: that is a yes.
+  if (!['undefined', 'boolean'].includes(typeof status.shared_budget_available)) throw unreadable();
+  return { ...status, fallback_models: fallbacks, sharedBudget: status.shared_budget_available !== false };
 }
 
 /** The consent-time description of every model that may receive the transcript. */
@@ -200,8 +246,10 @@ export function configuredMapRoutes(runtime) {
         model: preferences.models?.[backend] || '',
         ...(backend === 'openrouter' && preferences.openrouterProvider ? { provider: preferences.openrouterProvider } : {}),
       }));
-  return chain.map(({ backend, model, provider }) => keys[backend]
-    ? { backend, key: keys[backend], model: model || preferences.models?.[backend] || '',
+  // A personal key is used only with the model its own row names. A row on "Site default" uses the site's
+  // configuration for that step, as the Settings row says; it never borrows another row's model.
+  return chain.map(({ backend, model, provider }) => keys[backend] && model
+    ? { backend, key: keys[backend], model,
       ...(backend === 'openrouter' && provider ? { provider } : {}) }
     : { backend });
 }
@@ -211,15 +259,25 @@ export async function getOrderedMapStatus(signal, routes) {
   if (!response.ok) throw unreadable();
   const value = await readJSON(response, signal, 8192);
   if (typeof value.available !== 'boolean' || typeof value.personal !== 'boolean' || !value.providers) throw unreadable();
+  // A Site without a shared budget, or one deployed before the flag existed, does not send it: that is a yes.
+  if (!['undefined', 'boolean'].includes(typeof value.shared_budget_available)) throw unreadable();
   const ready = routes.filter(({ backend, key, model }) => key
     ? value.personal && model
     : value.providers[backend]?.enabled);
+  // `available` is capacity for every route. The shared budget concerns only routes that use the site key,
+  // so a route on the visitor's own key stays usable when that budget is used up.
+  const usable = ready.filter(({ key }) => key || value.shared_budget_available !== false);
   const models = routes.flatMap(({ backend, key, model, provider }) => {
     if (key && model) return [`${MAP_PROVIDERS[backend].name} · ${model}${provider ? ' · ' + provider : ''}`];
     const info = value.providers[backend];
     return info?.model ? [describeModelRoute(info)] : [];
   });
-  return { enabled: Boolean(ready.length), available: Boolean(ready.length && value.available), audience: value.audience, models };
+  // The shared budget is the reason only when it leaves this order with no route to use. With a usable route
+  // on the visitor's own key, an unavailable order can only be short of capacity.
+  const sharedBudget = !(value.shared_budget_available === false && ready.length > 0 && usable.length === 0);
+  // `personal` is the Site's own word that it accepts personal keys, for pages that point to one.
+  return { enabled: Boolean(ready.length), available: Boolean(usable.length && value.available), audience: value.audience, models,
+    sharedBudget, personal: value.personal };
 }
 
 // Bounds one SSE event (in UTF-16 units, about its byte size for JSON) like a JSON reply body: the
@@ -282,8 +340,14 @@ async function readClientEventStream(response, signal, onEvent) {
   return completedPayload;
 }
 
+/**
+ * context.conversationId files this call in the local cost ledger under its conversation when the source is
+ * only part of one (a detail segment carries its own id). It is never sent: the body copies only task,
+ * topics and glossary from context.
+ */
 export async function generateOrderedRecordingMap(source, signal, routes, guidance, context = {}) {
   createRecordingTranscript(source);
+  const ledgerConversationId = context.conversationId || source?.recordingId || '';
   const body = JSON.stringify({ source, routes, guidance, ...(context.task ? { task: context.task } : {}),
     ...(context.topics ? { topics: context.topics } : {}), ...(context.glossary ? { glossary: context.glossary } : {}) });
   if (new TextEncoder().encode(body).byteLength > 512 * 1024) throw new Error('This finalized transcript is too large for generation. Keep its local download.');
@@ -311,6 +375,7 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
     const coveragePct = cov?.total_turns ? Math.round((cov.covered_turns / cov.total_turns) * 100) : null;
     recordSitesCostEntry({
       provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts), kind: context.task || 'map',
+      conversationId: ledgerConversationId,
       requestId: payload.request_id, ttftMs, durationMs: Date.now() - startedAt, outcome: 'ok',
       nodes: result.bundle.graph_data?.length ?? null, coveragePct,
     });
@@ -319,17 +384,18 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
       ...(notes ? { boundaryNotes: notes, stubTopicIds: Array.isArray(payload.stub_topic_ids) ? payload.stub_topic_ids : [] } : {}),
       ...(Array.isArray(payload.glossary) ? { glossary: payload.glossary } : {}), attempts: publicAttempts(payload.attempts) };
   } catch (err) {
-    recordFailedCall(err, routes, context.task || 'map', startedAt, ttftMs);
+    recordFailedCall(err, routes, context.task || 'map', startedAt, ttftMs, ledgerConversationId);
     throw err;
   }
 }
 
 /** A failed call still bills every attempt that reached a model; aborts are cancellations, not failures. */
-function recordFailedCall(err, routes, kind, startedAt, ttftMs = null) {
+function recordFailedCall(err, routes, kind, startedAt, ttftMs = null, conversationId = '') {
   if (err?.name === 'AbortError') return;
   const first = routes[0];
   recordSitesCostEntry({
     provider: first?.backend || 'unknown', model: first?.model || 'site-default', kind, attempts: err?.attempts,
+    conversationId: conversationId || '',
     ttftMs, durationMs: Date.now() - startedAt, outcome: 'error', errorCode: err?.code || String(err?.status || 'failed'),
   });
 }
@@ -346,9 +412,10 @@ async function postTask(body, signal, limit) {
 
 /**
  * Ask one provider route to audit transcript spans against map nodes. Findings come back in the
- * segment's local utterance IDs; the caller maps them to the full transcript.
+ * segment's local utterance IDs; the caller maps them to the full transcript. conversationId (the audited
+ * conversation, not the span) only files the call in the local cost ledger; it is never sent.
  */
-export async function auditRecordingMap(source, signal, route, nodes) {
+export async function auditRecordingMap(source, signal, route, nodes, { conversationId = '' } = {}) {
   createRecordingTranscript(source);
   const body = JSON.stringify({ source, routes: [route], task: 'audit', nodes });
   if (new TextEncoder().encode(body).byteLength > 512 * 1024) throw new Error('This audit request is too large. Audit fewer spans.');
@@ -357,9 +424,9 @@ export async function auditRecordingMap(source, signal, route, nodes) {
   try {
     payload = await postTask(body, signal, 2 * 1024 * 1024 + 1024);
     if (payload.task !== 'audit' || !Array.isArray(payload.findings) || payload.backend !== route.backend) throw unreadable();
-  } catch (err) { recordFailedCall(err, [route], 'audit', startedAt); throw err; }
+  } catch (err) { recordFailedCall(err, [route], 'audit', startedAt, null, conversationId); throw err; }
   recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts),
-    kind: 'audit', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
+    kind: 'audit', conversationId, requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
   return { findings: payload.findings, backend: payload.backend, model: payload.model,
     ...(payload.usage ? { usage: payload.usage } : {}),
     droppedRanges: payload.dropped_ranges || 0, unknownNodes: payload.unknown_nodes || 0, malformed: payload.malformed || 0,
@@ -379,9 +446,9 @@ export async function extractEpistemicMap(source, signal, routes, nodes) {
   try {
     payload = await postTask(body, signal, 2 * 1024 * 1024 + 1024);
     if (payload.task !== 'epistemic' || !payload.epistemic || !routes.some(route => route.backend === payload.backend)) throw unreadable();
-  } catch (err) { recordFailedCall(err, routes, 'epistemic', startedAt); throw err; }
+  } catch (err) { recordFailedCall(err, routes, 'epistemic', startedAt, null, source?.recordingId); throw err; }
   recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts),
-    kind: 'epistemic', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
+    kind: 'epistemic', conversationId: source?.recordingId || '', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
   return { epistemic: payload.epistemic, backend: payload.backend, model: payload.model,
     ...(payload.usage ? { usage: payload.usage } : {}),
     droppedRanges: payload.dropped_ranges || 0, unknownNodes: payload.unknown_nodes || 0, malformed: payload.malformed || 0,
@@ -391,9 +458,10 @@ export async function extractEpistemicMap(source, signal, routes, nodes) {
 /**
  * External verification of ONE explicitly-confirmed factual claim.
  * Sends ONLY the claim text (a minimal empty placeholder source satisfies request shape without
- * transmitting any transcript turns or speaker names).
+ * transmitting any transcript turns or speaker names). conversationId only files the call in the local
+ * cost ledger under the conversation the claim came from; it is never sent.
  */
-export async function verifyFactualClaim(claim, signal, routes) {
+export async function verifyFactualClaim(claim, signal, routes, { conversationId = '' } = {}) {
   const placeholderSource = { recordingId: 'claim-check', startedAt: Date.now(), complete: true, finalTokens: [{ text: 'claim', speaker: 's' }] };
   const body = JSON.stringify({ source: placeholderSource, routes, task: 'fact_check', claim });
   const startedAt = Date.now();
@@ -401,9 +469,9 @@ export async function verifyFactualClaim(claim, signal, routes) {
   try {
     payload = await postTask(body, signal, 256 * 1024);
     if (payload.task !== 'fact_check' || !payload.fact_check || !routes.some(route => route.backend === payload.backend)) throw unreadable();
-  } catch (err) { recordFailedCall(err, routes, 'fact_check', startedAt); throw err; }
+  } catch (err) { recordFailedCall(err, routes, 'fact_check', startedAt, null, conversationId); throw err; }
   recordSitesCostEntry({ provider: payload.backend, model: payload.model, usage: payload.usage, attempts: publicAttempts(payload.attempts),
-    kind: 'fact_check', requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
+    kind: 'fact_check', conversationId, requestId: payload.request_id, durationMs: Date.now() - startedAt, outcome: 'ok' });
   return { factCheck: payload.fact_check, backend: payload.backend, model: payload.model,
     ...(payload.usage ? { usage: payload.usage } : {}),
     attempts: publicAttempts(payload.attempts) };

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Trash2 } from 'lucide-react';
+import { Download, Trash2 } from 'lucide-react';
 import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import { MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { clearSitesCostEntries, readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
+import { clearSitesCostEntries, entryTokenCounts, isMeasuredTranscription, readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import { clearQualityLedger, readQualityLedger, summarizeQualityLedger } from '../services/cloud/qualityLedgerStore.js';
 
 const RANGES = [
@@ -24,6 +24,14 @@ function formatNumber(value) {
 function formatSeconds(ms) {
   if (ms == null || !Number.isFinite(ms)) return '—';
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+// A conversation reopened days later keeps its id, so its first-to-last span can run to hours or days.
+function formatElapsed(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms < 60_000) return formatSeconds(ms);
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
 
 function providerLabel(id) {
@@ -59,6 +67,17 @@ export default function SitesCostDashboard() {
     setQualityRows([]);
   }
 
+  function handleExportTrace() {
+    const payload = { exportedAt: new Date().toISOString(), timeRange, summary, entries };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lct-observability-trace-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <main className="min-h-dvh bg-[linear-gradient(180deg,#fdfdfb_0%,#f4f2ee_100%)] px-4 pb-32 pt-8 font-sans text-slate-800 sm:px-8">
       <div className="mx-auto max-w-4xl space-y-6">
@@ -87,7 +106,9 @@ export default function SitesCostDashboard() {
         {siteStatus && (
           <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">
             <span className="font-medium text-slate-900">Site generation capacity:</span>{' '}
-            {siteStatus.available ? 'Available' : 'At shared limit or paused'}
+            {!siteStatus.available ? 'At shared limit or paused'
+              : siteStatus.shared_budget_available === false ? 'Shared budget reached or paused' : 'Available'}
+            {siteStatus.budget ? ` · Shared budget: ${formatUsd(siteStatus.budget.remaining_usd)} / ${formatUsd(siteStatus.budget.limit_usd)} remaining` : ''}
             {siteStatus.personal ? ' · Personal provider keys enabled' : ''}
           </section>
         )}
@@ -106,6 +127,7 @@ export default function SitesCostDashboard() {
             <p className="mt-0.5 text-xs text-slate-500">
               {formatNumber(summary.inputTokens)} in · {formatNumber(summary.outputTokens)} out
               {summary.avgTokensPerSec != null ? ` · ${summary.avgTokensPerSec.toFixed(0)} tok/s` : ''}
+              {summary.cacheReadTokens > 0 ? ` · ${formatNumber(summary.cacheReadTokens)} cached${summary.cacheHitRatePct != null ? ` (${summary.cacheHitRatePct}%)` : ''}` : ''}
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -197,12 +219,58 @@ export default function SitesCostDashboard() {
               </div>
             </section>
 
+            {summary.waterfalls?.length > 0 && (
+              <section aria-label="Conversation timing waterfalls" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">Conversation call timing</h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Calls recorded for each conversation, in the order they started. Calls running is the time at least one call was in progress, so calls that overlapped count once.
+                    </p>
+                  </div>
+                  <button type="button" onClick={handleExportTrace} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    <Download size={13} aria-hidden="true" /> Export trace JSON
+                  </button>
+                </div>
+                <ul className="mt-3 divide-y divide-slate-100 text-xs">
+                  {summary.waterfalls.map(wf => (
+                    <li key={wf.conversationId} className="py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-slate-700">{wf.conversationId.slice(0, 16)}</span>
+                        <span className="tabular-nums font-medium text-slate-900">
+                          Calls running {formatElapsed(wf.busyMs)} · first call to last {formatElapsed(wf.spanMs)}
+                          {wf.hasCost ? ` · ${formatUsd(wf.totalCostUsd)}` : ''}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {wf.stages.map((st, idx) => (
+                          <span key={`${wf.conversationId}-${idx}`} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${st.outcome === 'error' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'}`}>
+                            <span className="font-semibold uppercase text-[10px]">{st.kind}</span>
+                            <span>{providerLabel(st.provider)}</span>
+                            <span>{formatSeconds(st.durationMs)}</span>
+                            {st.outcome === 'error' && <span className="font-semibold">{st.errorCode || 'failed'}</span>}
+                            {st.cacheHit && <span className="text-emerald-700">cache</span>}
+                            {st.speedFactor != null && <span className="text-slate-500">({st.speedFactor}× RT)</span>}
+                          </span>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-semibold text-slate-900">Recent events</h2>
-                <button type="button" onClick={handleClear} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">
-                  <Trash2 size={13} aria-hidden="true" /> Clear browser log
-                </button>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={handleExportTrace} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    <Download size={13} aria-hidden="true" /> Export JSON
+                  </button>
+                  <button type="button" onClick={handleClear} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    <Trash2 size={13} aria-hidden="true" /> Clear browser log
+                  </button>
+                </div>
               </div>
               <ul className="mt-3 divide-y divide-slate-100 text-xs">
                 {summary.recent.map(entry => (
@@ -212,12 +280,15 @@ export default function SitesCostDashboard() {
                         {entry.outcome === 'error' ? (entry.errorCode || 'error') : entry.kind}
                       </span>
                       <span className="font-medium text-slate-800">{providerLabel(entry.provider)} · {entry.model}</span>
+                      {entry.cacheHit && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">cache hit</span>}
                       <span className="text-slate-500">{new Date(entry.at).toLocaleString()}</span>
                     </div>
                     <div className="tabular-nums text-slate-600">
                       {entry.durationMs != null ? `${formatSeconds(entry.durationMs)}` : ''}
+                      {isMeasuredTranscription(entry) && entry.speedFactor != null ? ` (${entry.speedFactor}× RT)` : ''}
                       {entry.ttftMs != null ? ` (1st ${formatSeconds(entry.ttftMs)})` : ''}
-                      {entry.totalTokens > 0 ? ` · ${formatNumber(entry.totalTokens)} tok` : ''}
+                      {entryTokenCounts(entry).total > 0 ? ` · ${formatNumber(entryTokenCounts(entry).total)} tok` : ''}
+                      {entry.cacheReadTokens > 0 ? ` · ${formatNumber(entry.cacheReadTokens)} cached` : ''}
                       {entry.nodes != null ? ` · ${entry.nodes} nodes` : ''}
                       {entry.coveragePct != null ? ` · ${entry.coveragePct}% cov` : ''}
                       {entry.costUsd != null ? ` · ${formatUsd(entry.costUsd)}` : ''}
