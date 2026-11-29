@@ -3515,3 +3515,16 @@ Measured on this branch with main's `buildSpatialLandscape` bundled on its own (
 - **What:** pressing Enter on a card's title or "N inside" replaces the cards, so focus falls to the page body; Escape back up leaves it there too. Seen in the browser on #280's branch; `drillInto` and `stepUp` are unchanged there.
 - **Impact:** a keyboard or screen-reader user starts again from the top of the page after every step. Blocker: no.
 - **Next step:** after a drill, focus the first new card's title; after a step up, the card drilled from.
+
+## 2026-11-29 — Key lines: limits left after the collapse (PR #280)
+
+Reported by a fresh reviewer of `82ad73e2` through the coordinating session, unless marked seen here. None blocks; none is fixed in #280.
+
+- **Hover to no hover.** If a device flips to `hover: none` while focus is on a key line, the lines go behind the closed button and focus is lost. Next step: open that card's button when its card holds focus.
+- **Arrow-key paging drops focus.** Paging past the last card replaces the focused card (already on main, the same class as drilling in, above). Next step: the one named there.
+- **Phones: an opened card stays open** after paging away and back; only the button closes it. Next step: owner, whether paging should close it.
+- **Held top on a short window.** At 1280x700 holding the top can push an opened card's last rows below the fold where centring would have fitted them. Next step: let the top rise by only as much as the card needs, and only for keyboard opens.
+- **Opening the source panel moves the stage**, because its width changes and the held top lets go. Seen here. Next step: none unless it bothers someone; the cards reflow at the same time.
+- **`useHeldTop` reads the computed style on every render** while nothing is held. Cost not measured. Next step: read it in the handlers that open a card.
+- **Safari's computed `margin-top` for an `auto` margin** may be a length or `auto`; if `auto`, the pin does nothing and the title moves on hover. Not checked. Next step: measure `offsetTop` against the container instead.
+- **The pager label wraps to one word a line on a phone** ("1–3 / of / 4" in four rows at 375 px). Seen here; the footer is main's.
