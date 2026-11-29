@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { storageMetadataFiles } from './storage-packaging.mjs';
+import { buildInfoModule, decideRelease, extractCommitTree, readReleaseFacts } from './releaseGuard.mjs';
 
 const requiredFiles = [
   'index.html', 'package-lock.json', 'public/favicon.svg',
@@ -9,18 +10,19 @@ const requiredFiles = [
   'sites/worker.js', 'sites/vite.config.mjs', 'sites/frontend.config.mjs', 'sites/build.mjs', 'sites/asset-limits.mjs',
   'sites/storage-packaging.mjs', 'sites/storage.js', 'sites/storagePolicy.js', 'sites/storageRecovery.js',
   'sites/publicThreads.js', 'sites/publicThreadsPolicy.js',
-  'sites/soniox.js', 'sites/sonioxPolicy.js', 'sites/serviceHealth.js',
-  'sites/openRouter.js', 'sites/openRouterPolicy.js', 'sites/openRouterIO.js',
+  'sites/soniox.js', 'sites/sonioxPolicy.js', 'sites/serviceHealth.js', 'sites/personalProviderCheck.js',
+  'sites/openRouter.js', 'sites/openRouterPolicy.js', 'sites/openRouterIO.js', 'sites/anthropic.js', 'sites/anthropicDiagnostics.js', 'sites/streamParser.js',
   'sites/auth.js', 'sites/authPolicy.js',
   'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
   'sites/hostedAttendee.js', 'sites/hostedTrial.js',
   'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
+  'sites/youtubeImport.js', 'sites/buildInfo.js',
   'db/schema.ts', 'drizzle.config.ts',
 ];
 
 // Public build tool: export only the technical source needed by the Site.
 // Excludes local state, credentials, operational history and static recordings.
-export function exportSiteSource(sourceRoot, destination) {
+export function exportSiteSource(sourceRoot, destination, { buildInfo = null } = {}) {
   const source = resolve(sourceRoot);
   const output = resolve(destination);
   const inside = relative(source, output);
@@ -63,11 +65,31 @@ export function exportSiteSource(sourceRoot, destination) {
   }
   writeFileSync(join(output, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeFileSync(join(output, '.gitignore'), 'node_modules/\ndist/\n.sites-runtime/\n.env*\n*.log\n');
-  return { directory: output, fileCount: files.length + 2 };
+  // Stamp the build identity into the export so the live Site can report which commit it runs.
+  if (buildInfo) writeFileSync(join(output, 'sites/buildInfo.js'), buildInfoModule(buildInfo));
+  return { directory: output, fileCount: files.length + 2, buildInfo };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [destination, ...extra] = process.argv.slice(2);
-  if (!destination || !isAbsolute(destination) || extra.length) throw new Error('Usage: node sites/export-source.mjs ABSOLUTE_EMPTY_DIRECTORY');
-  console.log(JSON.stringify(exportSiteSource(fileURLToPath(new URL('../', import.meta.url)), destination)));
+  const args = process.argv.slice(2);
+  const preview = args.includes('--preview');
+  const [destination, ...extra] = args.filter((arg) => arg !== '--preview');
+  if (!destination || !isAbsolute(destination) || extra.length) {
+    throw new Error('Usage: node sites/export-source.mjs [--preview] ABSOLUTE_EMPTY_DIRECTORY');
+  }
+  const source = fileURLToPath(new URL('../', import.meta.url));
+  const repoRoot = resolve(source, '..');
+  const decision = decideRelease(readReleaseFacts(repoRoot), { preview });
+  if (!decision.ok) throw new Error('Refusing to export the Site: ' + decision.reason);
+  if (decision.source === 'worktree') {
+    console.log(JSON.stringify(exportSiteSource(source, destination, { buildInfo: decision.buildInfo })));
+  } else {
+    // Production exports the tip of main itself, never the working tree.
+    const tree = extractCommitTree(repoRoot, decision.source);
+    try {
+      console.log(JSON.stringify(exportSiteSource(tree.root, destination, { buildInfo: decision.buildInfo })));
+    } finally {
+      tree.cleanup();
+    }
+  }
 }
