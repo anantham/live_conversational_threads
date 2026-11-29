@@ -163,6 +163,47 @@ it('still says not reachable for a reply that is unavailable without saying why'
   expect(host.textContent).toContain('Credit balance unavailable to this check.');
 });
 
+// Test intent (review round 8, MIXED-INDICATOR): given the visitor's order, a Site key at a shared limit is
+// followed by one read of the order's own status. That read must never cost the visitor the health answer
+// the indicator already has: if it hangs or fails, the indicator keeps describing the Site's own key.
+const orderRoutes = [{ backend: 'openrouter' }, { backend: 'anthropic', key: 'synthetic-own-key', model: 'claude-synthetic' }];
+const exhaustedReply = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'exhausted',
+  detail: 'The shared budget ($10.00) has been reached.', checked_at: Date.now() });
+it('keeps the health answer when the order\'s status never arrives', async () => {
+  vi.useFakeTimers();
+  fetch.mockImplementation(path => path === '/api/cloud/map/status' ? new Promise(() => {})
+    : Promise.resolve(new Response(JSON.stringify(exhaustedReply(path.split('/').at(-1))))));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  expect(host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label')).toBe('Map making: Checking');
+  await act(async () => vi.advanceTimersByTimeAsync(8001));
+  expect(host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label')).toBe('Map making: Not available right now');
+  expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Not available right now');
+});
+it('says the visitor\'s key will be used only for map making, and only when the order\'s status says so', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: true, shared_budget_available: false, personal: true, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : exhaustedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  expect(host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label')).toBe('Map making: Available with your key');
+  // Live transcription has no such order: its own limit stands.
+  expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Not available right now');
+  expect(fetch.mock.calls.filter(([path]) => path === '/api/cloud/map/status')).toHaveLength(1);
+});
+it('does not keep saying the visitor\'s key will be used once the check is out of date', async () => {
+  vi.useFakeTimers();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: true, shared_budget_available: false, personal: true, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : exhaustedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  const map = () => host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label');
+  expect(map()).toBe('Map making: Available with your key');
+  // A hidden tab is not refreshed, so the check ages.
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  await act(async () => vi.advanceTimersByTimeAsync(180_001));
+  expect(map()).toBe('Map making: Check is out of date');
+  visibility.mockRestore();
+});
+
 it('displays M5 Tailnet readiness and live TTFT, latency, token, and cumulative cost telemetry', async () => {
   await render({
     voiceService: 'm5_tailnet',

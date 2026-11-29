@@ -117,7 +117,10 @@ export default function SitesNewConversation() {
   const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
   // Counts settled runs, so the effect decides again once nothing is in flight; and the checks wanted now.
   const [liveChecksSettled, setLiveChecksSettled] = useState(0), liveWantsNow = useRef(null);
-  const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
+  // The whole provider order. The map indicator follows one provider; with the visitor's own key elsewhere in
+  // the order, a shared limit on the Site's key does not by itself stop a map, so the indicator is given the order.
+  const mapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
+  const personalMapRoutes = useMemo(() => mapRoutes.filter(route => Boolean(route.key)), [mapRoutes]);
   const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
   const liveAnnotationFlags = useMemo(() => ({
     showContradictions: liveContradictions,
@@ -588,6 +591,7 @@ export default function SitesNewConversation() {
           mapMetrics={liveMapMetrics}
           personalVoice={Boolean(runtime?.keys.soniox || (activeVoiceProvider || liveVoiceProvider) === 'm5_tailnet')}
           personalInference={Boolean(runtime?.keys[backend])}
+          mapOwnKeyRoutes={personalMapRoutes.length ? mapRoutes : null}
           micStream={micStream}
           onMicSilentChange={setMicSilent}
           onVoiceState={setVoiceState}

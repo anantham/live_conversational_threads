@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { Mic, Sparkles } from 'lucide-react';
-import { MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
+import { getOrderedMapStatus, MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
 import MicLevelMeter from './MicLevelMeter.jsx';
 
 const accountBalanceText = {
@@ -12,15 +12,24 @@ const accountBalanceText = {
 };
 
 // Red only for something that actually failed. "Available but not yet confirmed" is a quiet ring, not a warning.
-const colors = { checking: 'bg-slate-300', ready: 'bg-emerald-500', idle: 'bg-white ring-1 ring-inset ring-slate-500', uncertain: 'bg-amber-500', limited: 'bg-amber-500', paused: 'bg-amber-500', error: 'bg-rose-500', off: 'bg-slate-400' };
-const headlines = { checking: 'Checking', ready: 'Working', idle: 'Available', off: 'Switched off', limited: 'Not available right now', paused: 'Paused', error: 'Not reachable' };
+const colors = { checking: 'bg-slate-300', ready: 'bg-emerald-500', idle: 'bg-white ring-1 ring-inset ring-slate-500', ownKey: 'bg-white ring-1 ring-inset ring-slate-500', uncertain: 'bg-amber-500', limited: 'bg-amber-500', paused: 'bg-amber-500', error: 'bg-rose-500', off: 'bg-slate-400' };
+const headlines = { checking: 'Checking', ready: 'Working', idle: 'Available', ownKey: 'Available with your key', off: 'Switched off', limited: 'Not available right now', paused: 'Paused', error: 'Not reachable' };
 // What a visitor can do, in plain words. The provider's own check stays under Details.
 const plain = {
   soniox: { checking: 'Checking live transcription.', idle: 'Live transcription is ready. It is confirmed once your first words arrive.', off: 'Live transcription is switched off on this site. You can still record audio.',
     limited: 'Live transcription has reached its shared limit. You can still record audio.', paused: 'Shared live transcription is paused on this Site. You can still record audio.', busy: 'Live transcription is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach live transcription. You can still record audio.' },
-  map: { checking: 'Checking map making.', idle: 'Maps can be made from your transcript.', off: 'Map making is switched off on this site.',
+  map: { checking: 'Checking map making.', idle: 'Maps can be made from your transcript.', ownKey: 'The Site\'s own key has reached its shared limit. A map request will use your own key, which is also in your provider order.', off: 'Map making is switched off on this site.',
     limited: 'Map making has reached its shared limit. Recording and the transcript still work.', paused: 'Shared map making is paused on this Site. Recording and the transcript still work.', busy: 'Map making is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach map making. Recording and the transcript still work.' },
 };
+// The Site's own key is at a shared limit. The shared budget does not apply to a route on the visitor's own
+// key, so the order's own status says whether a map request would still be served (it would not at the
+// attempt limit, which applies to every route, or on a Site that does not accept personal keys).
+async function ownKeyWouldServe(health, routes, signal) {
+  if (!routes || !health.enabled || health.capacity !== 'exhausted') return false;
+  try { return (await getOrderedMapStatus(signal, routes)).available === true; }
+  catch { return false; } // Not known: the indicator keeps describing the Site's own key.
+}
+
 function formatDuration(ms) {
   if (!Number.isFinite(ms)) return null;
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
@@ -82,12 +91,16 @@ function TelemetryRows({ service, metrics }) {
 }
 TelemetryRows.propTypes = { service: PropTypes.string.isRequired, metrics: PropTypes.object };
 
-function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, micStream, onMicSilentChange, onState }) {
+function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, micStream, onMicSilentChange, onState, ownKeyRoutes = null }) {
   const [check, setCheck] = useState(null), [open, setOpen] = useState(false), [revision, setRevision] = useState(0), [now, setNow] = useState(Date.now());
   const [micSilent, setMicSilent] = useState(false);
   const reportMicSilent = useCallback(value => { setMicSilent(value); onMicSilentChange?.(value); }, [onMicSilentChange]);
   const micLabel = micStream?.getAudioTracks?.()[0]?.label || '';
   const isLocalM5 = service === 'm5_tailnet';
+  // The visitor's provider order, given only when it holds a route on their own key. The check reads the
+  // latest one, and runs again when what the order contains changes (saved keys are read after the page loads).
+  const routesNow = useRef(ownKeyRoutes); routesNow.current = ownKeyRoutes;
+  const routesKey = ownKeyRoutes ? ownKeyRoutes.map(route => `${route.backend}:${route.model || ''}:${route.key ? 'own' : 'site'}`).join('|') : '';
   useEffect(() => {
     let alive = true, pending;
     setCheck(null);
@@ -99,11 +112,15 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
       try {
         let rejectAbort;
         const stopped = new Promise((_, reject) => { rejectAbort = () => reject(new Error('Check stopped')); controller.signal.addEventListener('abort', rejectAbort, { once: true }); });
-        let response, value;
-        try { [response, value] = await Promise.race([(async () => { const res = await fetch(`/api/cloud/health/${service}`, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }); return [res, await res.json()]; })(), stopped]); }
+        let response, value, ownKeyServes;
+        try {
+          [response, value] = await Promise.race([(async () => { const res = await fetch(`/api/cloud/health/${service}`, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }); return [res, await res.json()]; })(), stopped]);
+          if (!response.ok || value.service !== service || typeof value.enabled !== 'boolean' || typeof value.reachable !== 'boolean' || !Number.isFinite(value.checked_at)) throw new Error('Unusable health response');
+          // A second read that hangs or fails must not cost the health answer already in hand.
+          ownKeyServes = await Promise.race([ownKeyWouldServe(value, routesNow.current, controller.signal), stopped]).catch(() => false);
+        }
         finally { controller.signal.removeEventListener('abort', rejectAbort); }
-        if (!response.ok || value.service !== service || typeof value.enabled !== 'boolean' || typeof value.reachable !== 'boolean' || !Number.isFinite(value.checked_at)) throw new Error('Unusable health response');
-        if (alive) setCheck({ ...value, receivedAt: Date.now() });
+        if (alive) setCheck({ ...value, ownKeyServes, receivedAt: Date.now() });
       } catch { if (alive && !controller.signal.aborted) setCheck({ service, enabled: true, reachable: false, detail: 'Connection check failed. Try again.', checked_at: Date.now(), receivedAt: Date.now() });
         else if (alive) setCheck({ service, enabled: true, reachable: false, detail: 'Connection check timed out. Try again.', checked_at: Date.now(), receivedAt: Date.now() }); }
       finally { clearTimeout(deadline); pending = null; }
@@ -113,7 +130,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
     const visible = () => { setNow(Date.now()); void refresh(); };
     document.addEventListener('visibilitychange', visible);
     return () => { alive = false; pending?.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [service, revision, personal, isLocalM5]);
+  }, [service, revision, personal, isLocalM5, routesKey]);
   const current = check?.service === service ? check : null;
   const result = evidence?.service === service && Date.now() - evidence.at < 120_000 ? evidence : null;
   const stale = current && now - current.receivedAt > 120_000;
@@ -125,7 +142,11 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   // The Site paused shared calls on purpose (its shared budget cannot be read). The check did reach the
   // service, so this is its own state and never "Not reachable".
   const paused = current?.capacity === 'paused';
-  const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited ? 'limited' : paused ? 'paused' : stale || current.capacity === 'busy' ? 'uncertain' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
+  // The Site's own key is at a shared limit, but the order's status says a map request would be served by
+  // the visitor's own key. "Not available right now" would be untrue then. Like "Available", this is a
+  // claim that something works, so an out-of-date check does not make it.
+  const ownKey = limited && current?.ownKeyServes === true;
+  const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited && !ownKey ? 'limited' : paused ? 'paused' : stale || current.capacity === 'busy' ? 'uncertain' : ownKey ? 'ownKey' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
   const busy = state === 'uncertain' && !stale;
   // The page uses this to stop promising a transcript once the shared limit is reached or shared calls
   // are paused. A failed attempt says nothing about either, so an "exhausted" or "paused" check is reported
@@ -156,8 +177,8 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
     </div>}
   </div>;
 }
-ServiceIndicator.propTypes = { service: PropTypes.string.isRequired, label: PropTypes.string.isRequired, Icon: PropTypes.elementType.isRequired, evidence: PropTypes.object, personal: PropTypes.bool, metrics: PropTypes.object, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onState: PropTypes.func };
-export default function ConversationServiceStatus({ backend, voiceService = 'soniox', voice, inference, voiceMetrics, mapMetrics, personalVoice, personalInference, micStream, onMicSilentChange, onVoiceState }) {
-  return <div aria-label="Service status" className="flex shrink-0 items-center gap-1"><ServiceIndicator service={voiceService} label="Live transcription" Icon={Mic} evidence={voice} personal={personalVoice} metrics={voiceMetrics} micStream={micStream} onMicSilentChange={onMicSilentChange} onState={voiceService === "soniox" ? onVoiceState : undefined} /><ServiceIndicator service={backend} label="Map making" Icon={Sparkles} evidence={inference} personal={personalInference} metrics={mapMetrics} /></div>;
+ServiceIndicator.propTypes = { service: PropTypes.string.isRequired, label: PropTypes.string.isRequired, Icon: PropTypes.elementType.isRequired, evidence: PropTypes.object, personal: PropTypes.bool, metrics: PropTypes.object, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onState: PropTypes.func, ownKeyRoutes: PropTypes.array };
+export default function ConversationServiceStatus({ backend, voiceService = 'soniox', voice, inference, voiceMetrics, mapMetrics, personalVoice, personalInference, micStream, onMicSilentChange, onVoiceState, mapOwnKeyRoutes = null }) {
+  return <div aria-label="Service status" className="flex shrink-0 items-center gap-1"><ServiceIndicator service={voiceService} label="Live transcription" Icon={Mic} evidence={voice} personal={personalVoice} metrics={voiceMetrics} micStream={micStream} onMicSilentChange={onMicSilentChange} onState={voiceService === "soniox" ? onVoiceState : undefined} /><ServiceIndicator service={backend} label="Map making" Icon={Sparkles} evidence={inference} personal={personalInference} metrics={mapMetrics} ownKeyRoutes={mapOwnKeyRoutes} /></div>;
 }
-ConversationServiceStatus.propTypes = { backend: PropTypes.string.isRequired, voiceService: PropTypes.string, voice: PropTypes.object, inference: PropTypes.object, voiceMetrics: PropTypes.object, mapMetrics: PropTypes.object, personalVoice: PropTypes.bool, personalInference: PropTypes.bool, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onVoiceState: PropTypes.func };
+ConversationServiceStatus.propTypes = { backend: PropTypes.string.isRequired, voiceService: PropTypes.string, voice: PropTypes.object, inference: PropTypes.object, voiceMetrics: PropTypes.object, mapMetrics: PropTypes.object, personalVoice: PropTypes.bool, personalInference: PropTypes.bool, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onVoiceState: PropTypes.func, mapOwnKeyRoutes: PropTypes.array };
