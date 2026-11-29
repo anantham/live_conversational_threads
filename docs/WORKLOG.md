@@ -11472,3 +11472,4 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 ## 2026-11-29 — Longer limit for one release-guard test (branch fix/release-test-timeout)
 
 - `sitesRelease.test.js`, "refuses production when the exporter being run is not main's": 30 s limit instead of the 5 s default. It starts dozens of git processes; on a busy machine it took 5.42 s and timed out with no assertion failing (about 2 s alone). Checks unchanged; with the guard forced to pass, the test still fails.
+- Review: agy `gemini-4-hydrogen-high`, packet sha256 `04495e80…` (repository owner name masked): SAFE, no findings. Unrelated leave-warning test failures seen meanwhile are logged in `ISSUES.md`.

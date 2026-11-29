@@ -3479,3 +3479,9 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
+
+## 2026-11-29 — Leave-warning tests fail intermittently (OPEN, cause not found)
+
+- **What:** in `SitesNewConversation.test.jsx`, "offers Explore map beside Start…" and "asks before the map panel's own Explore button…" failed in 3 of 3 full-suite runs and 2 of 2 two-file runs at a load average of roughly 300, with assertion failures (not timeouts): the page had navigated when the test answered "stay", or the confirm was called once instead of twice. Right after, `main` passed 2 of 2 two-file runs, then the file passed 8 of 8 alternating runs on each of `main` and `fix/release-test-timeout` (load 85–202). That branch changes only another test file and docs. `SettingsLayout.test.jsx` "returns to the page the visitor came from" also failed in 1 of the 3 full runs.
+- **Impact:** unknown. Either the tests race, or the leave warning can be skipped while the page is slow, which would discard an unsaved recording. Not blocking CI (green on `5b9a7f1e`).
+- **Next step:** find out whether the guard can be absent when Explore is clicked (log confirm calls and when the guard is installed under artificial delay) before changing the tests.
