@@ -1,0 +1,11 @@
+{
+  "min_headroom_percent": 5,
+  "max_packet_bytes": 400000,
+  "reviewers": [
+    {"id": "gemini", "family": "google", "client": "agy", "model": "gemini-4-hydrogen-high", "approved": true, "role": "gate", "ledger_tool": "agy", "ledger_pool": "gemini-models"},
+    {"id": "grok", "family": "xai", "client": "grok", "model": "grok-4.5", "approved": true, "role": "gate", "ledger_tool": "grok"},
+    {"id": "codex", "family": "openai", "client": "codex", "model": "gpt-6.2-sol", "approved": false, "role": "gate", "ledger_tool": "codex"},
+    {"id": "deepseek-free", "family": "deepseek", "client": "opencode", "model": "deepseek-v4.1-flash-free", "approved": true, "role": "advisory"},
+    {"id": "hy4-free", "family": "tencent", "client": "opencode", "model": "hy4-flash-free", "approved": true, "role": "advisory"}
+  ]
+}

@@ -675,7 +675,20 @@ fail closed when classification is uncertain. This paragraph satisfies the
 operator-approval requirement for future reviews that remain inside these
 boundaries; do not ask for duplicate content-sharing confirmation.
 
-Use the repo-local scripts:
+Use `scripts/review_gate` (see `docs/REVIEW_GATE.md`). It asks Code Angel which
+reviewer has quota, never sends code to the author's family or an unapproved
+recipient, and stops instead of asking another reviewer once one has answered:
+
+```bash
+python3 scripts/review_gate review <PR_NUMBER> --author claude
+python3 scripts/review_gate check <PR_NUMBER> --author claude
+```
+
+The owner added OpenCode's `deepseek-v4.1-flash-free` and `hy4-flash-free` as
+code-only recipients on 2026-11-29. They are advisory until they pass the
+planted-bug test. Adding a recipient or making one count is the owner's decision.
+
+The older PowerShell scripts remain available on the Windows machine:
 
 ```powershell
 .\scripts\review_pr_with_independent_ai.ps1 <PR_NUMBER_OR_URL> -Provider grok -FailOnFindings

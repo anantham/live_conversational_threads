@@ -1,3 +1,10 @@
+## 2026-11-29 — Review gate that asks Code Angel who can review (branch `feat/review-gate`)
+
+- Why: #293 waited on Gemini and Grok while nobody had looked at which reviewers had quota; the PowerShell gate needs `pwsh` (absent on the M5), has no OpenCode route and accepts one fixed Gemini model.
+- `scripts/review_gate/` (new): policy, Code Angel ledger, packet, clients, receipts and merge. `docs/REVIEW_GATE.md` explains it; `AGENTS.md` points to it.
+- Tests: `lct_python_backend/tests/unit/test_review_gate.py`, real CLI and git with fake clients. Their PATH holds only the fakes and git: in the first run the fakes did not start and the real, signed-out `gh` was called.
+- The tests caught a real defect: a short reply that mentioned "quota" was read as a refusal, so the gate would have asked another reviewer.
+
 ## 2026-11-29 19:03 IST — Consolidation: `codex/anthropic-sites` `bcba7a5d` merged; seventh review and the fixes it led to
 
 - **Merged at the owner's word ("Yes, merge them"), `d42edcb4`:** `22cc8b2d` (shared USD budget, audio import through a personal OpenRouter key) and `bcba7a5d` (live speaker tracking and an opt-in voice-vector export in the M5 speech server). Conflicts in `sites/openRouter.js`, `hooks/useAudioImport.js` and `cloud/m5TailnetLiveSession.js` were resolved by hand. Two defects would have stopped a publish from `main`: `sites/sharedBudget.js` was missing from the list of files the release export copies, and migration 0021 had been written by hand with a snapshot that did not follow the previous one, so the next generated migration would have dropped its table. It is regenerated from `db/schema.ts` (`effbb76d`) and packaging now refuses a snapshot chain that does not link up.
