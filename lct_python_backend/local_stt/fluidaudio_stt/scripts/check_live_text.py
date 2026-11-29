@@ -66,6 +66,7 @@ class StandIn(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         found = re.search(rb'name="language"\r\n\r\n(.*?)\r\n--', body, re.S)
+        SEEN["requests"] = SEEN.get("requests", 0) + 1
         SEEN["language"] = found.group(1).decode() if found else None
         mode = MODE["name"]
         status, payload = 200, b""
@@ -247,6 +248,16 @@ def main():
         for value in ("en\r\nX-Injected: 1", "en\n-US", "english", "e"):
             live("words", language=value)
             check(f"language {value!r} is not forwarded", SEEN["language"] is None, SEEN["language"])
+
+        # The stand-in answers "nothing said", the reply that would hide the failure.
+        MODE["name"] = "empty"
+        before = SEEN["requests"]
+        try:
+            outcome = post(args.port, b"not audio at all " * 40, live_slice="true")[0]
+        except urllib.error.HTTPError as error:
+            outcome = error.code
+        check("an upload that is not audio is an error, not an empty transcript", outcome in (415, 500), outcome)
+        check("an upload that is not audio is never sent on", SEEN["requests"] == before, SEEN["requests"] - before)
 
         stand_in.shutdown(); stand_in.server_close()
         reply, seconds = post(args.port, clip, live_slice="true")

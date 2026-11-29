@@ -451,7 +451,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     }
 
     var tmpURL = rawURL
+    var readable = true
     if (try? AVAudioFile(forReading: rawURL)) == nil {
+        readable = false
         let ffmpegPaths = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
         if let ffmpeg = ffmpegPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
             let proc = Process()
@@ -462,6 +464,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                 proc.waitUntilExit()
                 if proc.terminationStatus == 0 {
                     tmpURL = wavURL
+                    readable = true
                 } else {
                     log("transcribe: ffmpeg exited with \(proc.terminationStatus) for \(filePart.fileName ?? "?")")
                 }
@@ -518,8 +521,11 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     // The live-text request runs on this thread, which would only be waiting
     // otherwise. It is bounded by LiveTextClient.timeoutSeconds and has read the
     // clip into memory before it returns, so the temp files can go when we do.
+    // An upload this server could neither open nor convert is never passed on: the
+    // other server would only guess at it, and an empty guess would turn what must
+    // be an error into a 200 with no words.
     var liveOutcome: Result<LiveText, LiveTextFailure>? = nil
-    if liveSlice, let client = liveTextClient {
+    if liveSlice, readable, let client = liveTextClient {
         liveOutcome = client.transcribe(fileURL: tmpURL, language: languageCode)
     }
 
