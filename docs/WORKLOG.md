@@ -11452,3 +11452,10 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 2026-11-28 · PR 278 follow-up. FluidAudio main.swift marks JSON responses no-store, including health success and model-loading replies for all origins. The service README describes the limit of the CORS allowlist and a header regression check. No change to origin authorization or the live LaunchAgent.
 
 2026-11-28 · Fresh review identified a late write from an older tab after legacy database removal. localConversationStore.js now upgrades the old cache to an empty version 2, and the retention browser check exercises a delayed version 1 open after deletion.
+
+## 2026-11-29 — A run cancelled between calls rejects (branch fix/cancelled-run-abort, from #283's c387d9ab)
+
+- Source: follow-up review of `3a22e9da` (agy `gemini-4-hydrogen-high`, packet sha256 `9219c836…`). `runSegments` could leave its loop on an abort between two calls without recording it, so a cancelled run returned its partial map as finished. Older than `3a22e9da` (already in #263). Reproduced on `c387d9ab`; it needs an abort from a microtask, so a click should not reach it.
+- Fix: `glanceDetailPipeline.js` records the abort before leaving the loop.
+- Tests: the cancel case, and the pacing wait stopping when another call fails (fake clock; behaviour added in `3a22e9da` without a test). Each fails with its code undone.
+- Not changed: present-but-empty `usage` (reply and attempt counts come from the same `usageOf`, so nothing is lost) and `sleep(0)` ignoring an abort (no caller passes 0).

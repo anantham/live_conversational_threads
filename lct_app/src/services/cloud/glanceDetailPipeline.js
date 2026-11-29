@@ -452,7 +452,9 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       inFlight.add(token);
       try {
         await nextStart();
-        if (failure || signal?.aborted) { queue.unshift(segment); break; }
+        // Cancelled between calls: record it, or the run would return its partial map as if it had finished.
+        if (signal?.aborted) stopWith(new DOMException('Aborted', 'AbortError'));
+        if (failure) { queue.unshift(segment); break; }
         await runOne(segment);
       } catch (error) {
         stopWith(signal?.aborted ? new DOMException('Aborted', 'AbortError') : error);
