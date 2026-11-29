@@ -1,3 +1,58 @@
+## 2026-11-29 — Left open by the third and fourth consolidation reviews
+
+Each finding of the fourth Gemini review (packet `d557c16d…`) was reproduced by a verifier and challenged by a skeptic (24 agents; evidence under the session scratchpad, not committed). The fixed ones are in the branch history. These remain:
+
+- **M5 speaker reset changes the Python live path (deploy gate, owner's call).** `main.swift` now resets FluidAudio's speaker clusters for every request. That is right for browser file imports and live slices, which before inherited speaker ids and voice clusters from unrelated earlier conversations. But the Python live WebSocket path sends a 1.2 s chunk per request to the M5 (`stt_ws_session.py` aggregation around lines 2070-2092, the second-speaker nudge around 1779-1797, the 120 s refinement windows). After a rebuild, every one of those requests labels its speaker "1". Nothing changes until the M5 `fluidaudio-stt` binary is rebuilt from this branch and restarted. Options: an opt-in `diarization_session` field that keeps a bounded per-session speaker manager inside the actor, or stop requesting M5 diarization on 1.2 s live chunks.
+- **Three-way overlaps.** Overlaps are measured against the turn that ends latest, so when a third person joins two people already talking, the count credits only one of them. Fixing this needs each speaker's latest turn and a choice of wording for the panel (owner).
+- **Waterfalls are approximate in two ways.** First, a reopened or resumed conversation reuses its id, so "first call to last" can span days; splitting a conversation into sessions on long gaps is a definition question. Second, live recordings, YouTube imports and the meeting view write no transcription entries, so their waterfalls start at the map. That needs a definition of a live STT stage (wall time or audio heard; may an estimated cost be stored?).
+- **Cache hits in the call totals.** A local transcript-cache hit still counts in `calls`, the success rate, average latency and the "full cost known for X of Y calls" denominator.
+- **Speed from the last word.** `transcriptAudioSeconds` uses the last token's end, so a recording that ends in silence understates its length and its real-time factor.
+- **Live "Tokens in/out" on the recording page** comes from inference-health events and still uses Anthropic's cache-exclusive input count.
+- **Stop's final map drops earlier claims.** The completion map and regenerated maps are built without `epistemic`, so claims from an earlier analysis vanish on Stop and are not re-analysed (the length already counts as analysed). Not reproduced; reasoned from `RecordingConversationMap.jsx`.
+- **Toggle back to the same checks.** Turning a check off and on again (without passing through all-off) is not "a change of checks", so it does not retry a failed analysis.
+- **`.threads` files may carry `diarization`.** Private downloads now include the M5's speaker intervals (times and speaker ids, no text). Public copies drop them (allowlist). `validateThreadsArtifact` neither validates nor strips the field.
+- **Release guard and `GIT_CEILING_DIRECTORIES`.** Removing it widens git's repository discovery. The stricter rule is to refuse unless `git rev-parse --show-toplevel` (realpath) equals the checkout the exporter runs from.
+- **Consent, reverse direction.** There is no page test for "Soniox named, then the M5 becomes preferred while the dialog is open" (the code is correct; the strict provider check was verified against the only caller).
+- **Third speech provider.** The dialog and `start()` both treat any provider other than `m5_tailnet` as Soniox; adding a third must change both together, with a fail-closed guard.
+- **Benchmark script.** `benchmark_synthetic_convos.mjs` cannot run in plain node (an extensionless import in `spatialLandscapeModel.js`) and calls the live M5; its `d.speaker || "1"` default is left as is.
+- **Live M5 path and the marker.** Live slices namespace each speaker (`segment-N:…`), so the marker becomes `segment-N:Speaker not identified`; the panel shows it correctly, but speaking dynamics does not recognise the namespaced form as unknown.
+- **Other "Speaker 1" fallbacks.** `geminiFileSession.js` has its own 'Speaker 1' fallback (in Gemini's namespace), and transcripts imported or cached before this change keep 'Speaker 1' until re-imported.
+- **Viewer display names.** `ThreadsViewer.jsx` passes a `Map` as `speakerDisplayNames`, while the timeline and dynamics index it as a plain object, so renamed speakers do not reach the viewer's dynamics (pre-existing).
+- **Ledger key length.** The viewer files claim checks under `conversation_id.slice(0, 80)`, other calls under the full recording id; they differ only for ids over 80 characters (recording ids are UUIDs or `import-<hash>`).
+- **Merged-turn quote.** With the 0.5 s same-turn rule, an overlap can quote words the incoming speaker began a fraction of a second after the earlier speaker stopped, because they belong to the same turn (fifth review, finding 4; consistent with the rule, recorded as a definition note).
+- **Cache counts from OpenRouter and Gemini streams** are assumed to arrive in `prompt_tokens_details.cached_tokens` of the final usage chunk and to be included in `prompt_tokens`; not checked against a live provider. The Worker side of the cache fix takes effect only when the Site is redeployed; streamed entries recorded before that stay cache-exclusive.
+- **A claim check made days later** in the viewer joins that conversation's old waterfall and moves it up the top-10 list.
+- **Reviews:** Grok was attempted for the fifth round and returned `402 usage balance exhausted`, so it did not review; every round is Gemini (`gemini-4-hydrogen-high` via agy).
+
+## 2026-11-29 — Left open by the consolidation reviews (nits and owner decisions)
+
+From the 2026-11-29 Gemini and adversarial reviews of the consolidation, not fixed there:
+- **Owner decisions:** a GitHub ruleset so only `main` accepts merges (pr-base.yml flags, it cannot block); the YouTube routes ship as an unauthenticated, unthrottled fetcher of YouTube data when the audience is public (accepted in the Proposed 2026-11-25 ADR; a per-IP limit is the fallback); Vercel production's role.
+- **Caption parser:** `parseCaptionXml` (lct_app/src/services/youtubeImport.js) is quadratic on unclosed tags; input comes only from YouTube's own timedtext endpoint, so it is hardening, not a live risk.
+- **Annotations:** a live-check annotation or pin whose line is gone is badged on the last transcript line (transcriptAnnotations.js) instead of an unanchored list; overlap labels and pins are not saved.
+- **Benchmark:** `benchmark_synthetic_convos.mjs` builds the expected text and discards it; no recall is measured.
+- **Lint:** two new `no-undef process` errors in serverless tests that CI lint excludes on purpose; two `exhaustive-deps` warnings for `archive.update` (stable, harmless).
+- **Naming:** an oversized YouTube player or playlist page reports `captions_too_large`.
+- **From the second review (not fixed):** `onStop`/`onPause` have no `.catch`; Resume moves focus to Stop; Gemini HTTP 404/408/415 still end the provider chain (the M5 session hands over on them; owner's call); `--preview` still tries ls-remote; `speakingDynamicsModel` counts an interrupter who outlasts the prior speaker as "prior continued" when the prior speaker answers next (definition question).
+
+## 2026-11-28 — Found by the 2026-11-28 feature and observability audit (open unless marked)
+
+Read-only audit of every feature across `main`, the live Site, `codex/anthropic-sites` and the uncommitted tree (inventory published to the owner). Items not fixed by the consolidation:
+- **No owner-side record of AI calls or transcription.** Provider, model, tokens, cost and outcome live only in the visitor's browser (localStorage cost ledger); the Worker's attempt ledger keeps id, time and token cap. No audio minutes or STT cost anywhere. Dollars only for OpenRouter. Next: a content-free, server-side call record (provider, model, task, outcome, tokens, cost) readable by the owner.
+- **Status endpoints disagree** (checked live 2026-11-28): `/api/cloud/soniox/status` says live transcription is available while `/api/cloud/health/soniox` says the shared attempt limit is exhausted. No screen shows usage against any limit.
+- **All Site-funded map providers are disabled** (checked live), so every AI feature needs a personal key; the home and import pages do not say so up front.
+- **Logs and errors:** server detail needs an `LCT_*_DEBUG` flag and a republish; the Sites build strips `console.log`, so the documented debug switches do nothing live; no error boundary, error reporting or alerting.
+- **Silent quality loss:** dropped-citation and unknown-node counts are discarded; a failed background epistemic pass shows as "skipped"; no evaluation of crux, claim or assumption quality.
+- **Fact-check wording:** the Sites check uses the model's memory, but the UI says "Claim checked externally" and the live markers say "Verified". The retrieval-based Perplexity check exists only in the Python backend.
+- **Naming:** `liveChecksRunner.js` calls its pass a "fallacy check" but extracts cruxes, disputed claims and normative assumptions; the 27-type fallacy taxonomy exists only in the Python backend.
+- **Likely defect, not checked in a browser:** ThreadsViewer passes renamed speaker names as a Map that the Landscape and Timeline read as a plain object, so renamed speakers may show raw ids and reactions may all be credited to "Me".
+- **79573178 MUST-FIX status:** the cost item (cache breakpoint on the per-request transcript) is fixed by `7a0f1902`. Still to confirm: `cache_read_input_tokens > 0` on two real consecutive calls before relying on the system breakpoint, and that cached tokens reach the cost ledger.
+- **#267** (clean recording screen) is merged with the consent dialog kept (owner, 2026-11-29): Pause and Stop only, quiet screen, no placeholder while recording; the dialog and its double-confirm guard stay. Its accidental machine-local `local-preview.mjs` (another session's scratch paths and the private tailnet host) was not merged.
+
+## 2026-11-26 — Graph level tabs change their names when "moments" is chosen
+
+Found while restyling the Graph view (critique issue 5, branch `fix/graph-calm`). In the Graph, the level tabs read "moments / ideas / topics / themes / arcs". Choosing "moments" switches the graph to its older grouped display, and the tabs become "nodes / sentences / topics / themes" (`MinimalGraphHud.jsx` holds two label sets; `MinimalGraph.jsx` `clusterViews` labels "sentences"). The same control changes its own vocabulary under the reader. Impact: confusing, not data-affecting. Not a blocker. Next step: decide whether the older grouped display should stay reachable from the Graph at all, then give both modes one set of level names; fix red-first with a Playwright check on the tab labels.
+
 ## 2026-10-27 — Runtime receives hosted secret with an unsupported length
 
 Refined diagnostics0b16467/nativef52e9e7 served62/env73 after32focused/1248combined/build/GooglePASS. Actual authenticated owner UI reaches length-outside20–512 message; unavailable binding, empty value and whitespace are not the observed branch. Actual value/length/source remains unknown and undisclosed. Published upstream generates32-character API keys, within the retained validator; hosted authentication still untested. Private existing-value correction is now supported by decisive field evidence, after dismissal of Chrome's settings-page extension UI. Do not create another key or relax validation by inference; if original one-time value is unavailable, get a specific replacement decision. No provider/bot/STT/map/reservation. Settings and trial remain open. See docs/reviews/2026-10-27-hosted-configuration.md.
@@ -3354,4 +3409,87 @@ Found by five read-only reviewers over 9f047a1e..173f8f2c plus main/CI commits; 
 - **Impact:** a speaker named in the file shows as `SPEAKER_01` (or similar) in the card's speaker hairline and in lens quotes. Part of the "Naming" item in the 5 November UX plan.
 - **Blocker:** no.
 - **Next step:** read names through `speakerDisplayName(names, id)` from `services/speakerDisplay.js` in both places, with a test that passes the real Map.
+
+## 2026-11-27 — Lower-tier review findings: status after fix/review-lower-tier
+
+Follow-up to the 2026-11-25 lower-tier list. Fixed on `fix/review-lower-tier`, each with a test that failed first: cost undercount and the "Reported by provider" headline; the double-click publish test; `halve()` retry state, nested topics, admission retries vs the stale-slot hold, a bad `mergeDetail` dropping later successes; the map audit skipping end-of-call gaps; ADR-073 higher-tier overview ranges (now ignored and counted, as the ADR says); all four streaming items; publishing a partial map after a stopped run; the key store tested with real Web Crypto; the unused windowed pipeline removed; the Privacy wording on stored keys; moved-doc links; the nightly STT runner pin; duplicated usage parsing; edge refusals labelled `edge_field` instead of the catch-all; the model-privacy comment; Node 25+ localStorage in tests.
+
+Still open:
+- **Key-check endpoint has no rate limit** (`lct_app/sites/personalProviderCheck.js`). Needs state the Worker does not have yet (a table plus migration, or a Cloudflare rate-limit binding). Impact: a public Site can be used as a key-validation proxy; no provider spend. Owner's call on the mechanism.
+- **Post-deploy smoke target** is an owner decision already recorded above (2026-11-25 entries).
+- **A provider-reported cost covers only the accepted reply**; calls with other billed attempts are flagged partial, and per-model rows on the cost page do not yet say so.
+- **Nested non-core topics under `detail: 'core'`** are still not offered to the segment holding their turns (noted in the ADR-073 addendum).
+- Archived docs keep links to files deleted long before the move (`docs/archive/ZOOM_SYSTEM.md`, `GRAPH_GENERATION.md`, `NODE_DETAIL_PANEL.md`).
+
+## 2026-11-27 — Viewer playhead sync has no recorded-audio player to follow (decision needed)
+
+- **What:** the UX list asked for the Landscape island, the Timeline visit and the source drawer to follow recorded audio as it plays. `/view` plays YouTube sources only (`YouTubeSourcePanel.jsx`); a recording or an audio import opens with `TextSourcePanel.jsx` and no player. The audio stays on `/new` or `/import-audio`, or in the local conversation store when the owner chose to save in the browser.
+- **Impact:** the item cannot be built as written. Not blocking the other items.
+- **Next step (owner's choice):** (a) read audio from the local store for conversations saved in this browser and add a player to the source drawer; (b) also hand the in-memory audio to the viewer for unsaved recordings, for that visit only; or (c) do YouTube sources first, where a clock already exists. Whichever is chosen, add a Follow playback toggle so scrolling back to an earlier quote is not undone, with one Back to playhead action (Astra's note).
+
+## 2026-11-27 — Feature requests captured from the owner's UX review (Neon's list, Astra's additions)
+
+- **Provider trail per conversation.** Show which provider actually handled a recording or import, in order, with what each received and whether an attempt counted ("M5 timed out → Soniox transcribed → Claude mapped"), plus health-check latency, time to first text and total time. This also covers the latency part of the `/import-audio` live-status request. Decide what, if anything, is stored for an unsaved conversation (2026-11-25 ruling: unsaved maps leave nothing on the device).
+- **Resume a partial map.** After a provider fails partway, offer "Explore what's ready" and "Finish the remaining N" instead of Regenerate map, which starts again.
+- **Pin a tangent while talking.** One tap or key bookmarks the current turn, naming optional, no model call; after the call, show which pins were returned to.
+- **Share the moment being looked at.** Copy link to this passage opens the same visit with the quote visible; for a local-only map, offer to create a shareable copy first.
+- **Save state at the point of editing.** Say "Saved on this device", "Only in this tab" or "Couldn't save · Download copy" beside a rename, split or reaction. The reaction handler currently swallows save failures.
+- **Speaker names in map text.** The generation prompt carries no speaker labels, so a typed name can label the map but cannot appear in a model-written summary. Adding speakers to the prompt changes map output and needs its own evaluation.
+- **Names in transcript copy and download.** Copy transcript and the transcript file still use speaker ids.
+
+## 2026-11-27 — M5 live session keeps the microphone open while paused (pre-existing in uncommitted work)
+
+- **What:** `lct_app/src/services/cloud/m5TailnetLiveSession.js` `pause()` stops the recorder but not the stream's tracks; the Soniox path closes the microphone and says "Paused. Microphone off." Found while wiring the level meter.
+- **Impact:** the browser's microphone indicator stays on during a pause, and the page's wording for the two providers disagrees. No audio is recorded or sent while paused.
+- **Next step:** stop the tracks on pause and reopen the microphone on resume, as the Soniox session does, with a test. Not changed here.
+
+## 2026-11-27 — Live maps start without the permission checkbox when a personal key is set (owner should confirm)
+
+- **What:** in the uncommitted Antigravity batch, `RecordingConversationMap.jsx` treats a configured personal key as consent (`consent = … || (hasPersonalRoute && status.enabled)`) and turns on "Update map while I speak" by itself. The checkbox still reads "I have permission to send these finalized words to …", and it now appears ticked without anyone ticking it. The site-key path is unchanged.
+- **Impact:** confirmed words go to the map provider every 25 s without that explicit step. The recording dialog still asks before capture starts. This was the owner's request ("why are the tangents not forming in real time"), so it is recorded for confirmation and for the next independent review, not reverted.
+- **Next step:** either keep it and reword the checkbox for personal keys, or move the permission into the recording dialog.
+
+## 2026-11-27 — Left open by the Gemini review of `eee89870..a054f2f2` (non-blocking)
+
+- **Text selection inside a draggable row.** The whole provider card is `draggable`, which in some browsers turns a mouse drag inside a text field into a drag of the card. Not checked in a browser. Options: make only the grip handle start a drag, or cancel a drag that begins on a control. `lct_app/src/components/settings/SitesProviderSettings.jsx`.
+- **No "use the next provider" during the M5 health check.** The button appears once transcription starts; the check itself can take eight seconds. `lct_app/src/services/cloud/m5TailnetFileSession.js`.
+- **Unreadable audio length keeps a three-minute M5 wait.** A long file whose length the browser cannot read would be cut off and fall back. Rare for MP3, WAV and M4A.
+- **`?edge_url=` is still honoured by the older edge speech path** (`lct_app/src/components/audio/edgeConfig.js`), which accepts any `https://*.ts.net` host and remembers it. The Sites import no longer uses it. Whether the older path should is a separate decision.
+- **The M5 live session** was in no completed review, and has changed since the packet was built.
+- **Stored costs are re-read on every confirmed word** in `SitesNewConversation.jsx` (`liveMapMetrics`). No wrong result; move it behind the map-run state.
+- **Privacy link placement.** The reviewer noted it is no longer one click from every page. The owner asked for it to live in Settings; recorded here in case that changes.
+
+## 2026-11-27 — Left open by the round-2 review of the Gemini-written parts (non-blocking unless noted)
+
+- **M5 live slices lose audio at each 6 s boundary and can split words**; slice times are wall-clock and drift slowly. The fix is overlapping slices, or one continuous recorder for the saved audio with overlapping slices only for transcription. `m5TailnetLiveSession.js`.
+- **M5 live speaker labels are only meaningful within a slice** (now shown as "part N"). Real attribution needs the whole recording diarized at Stop with the file session, replacing the live labels. Owner's call whether to build that or drop live diarization.
+- **Files & export shows one player per 6 s M5 slice.** Merge slices for display, or use the continuous recorder above.
+- **The viewer plays only single-part recordings.** Paused recordings and meetings need each part's start offset saved and a playlist. `useLocalConversationAudio.js`.
+- **Every playback tick re-renders the whole viewer**; following does not notice when the reader scrolls back. `ThreadsViewer.jsx`, `TextSourcePanel.jsx`.
+- **Settings:** an edit that makes two model rows equal silently removes one; "+ Add model" can do nothing when every combination is used; an invalid upstream slug is dropped while the field still shows it; the whole provider card is draggable; row keys include the index; an invalid custom model id is discarded on Enter; two Settings tabs overwrite each other.
+- **Map panel:** a setup check started while a request is being cancelled can read "Another cloud operation is in progress" as unavailable (`useCloudTask`); download object URLs accumulate until the panel unmounts.
+- **Status numbers:** session cost is partial when providers that report no cost are mixed in; after a Soniox pause the speaker count treats resumed labels as new speakers.
+- **Owner decision, still open:** the localStorage cost ledger records model, tokens, node count and coverage for every map request, including for recordings the user chose not to save.
+- **Another session's uncommitted prompt-cache change** (`lct_app/sites/anthropic.js`, `openRouter.js`) fails 5 tests in `sitesTieredGeneration.test.js`, which expect string message content.
+
+## 2026-11-27 — Pushed commit `79573178` (prompt and transcript caching) needs fixes (MUST-FIX, owner: the session that wrote it)
+
+Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthropic-sites-a054f2f2-gemini.md`, Round 3).
+- **Privacy:** `lct_app/src/services/cloud/audioTranscriptCache.js` keeps full transcripts in IndexedDB with no conversation id. Deleting the saved conversation does not remove them, nothing in the app clears them, and they are written even when saving the conversation failed. Write after the archive reports saved, delete with the conversation, and offer a clear control.
+- **Cost:** `lct_app/sites/anthropic.js` and `withOpenRouterPromptCache` in `lct_app/sites/openRouter.js` put a cache breakpoint on the per-request transcript, which is billed as a cache write and is not re-read; the system prompts are likely below the minimum cacheable length. Remove the user-block breakpoint and confirm `cache_read_input_tokens > 0` on two real consecutive calls before keeping any breakpoint.
+- **Reporting:** with caching, Anthropic `input_tokens` excludes cached tokens, so the cost ledger records near-zero input; the streaming parser drops the cache fields; one branch reads the same field on both sides.
+- **Tests:** 5 tests in `lct_app/src/services/serverless/sitesTieredGeneration.test.js` fail since this commit (they assume string message content; the new shape is valid). Update them without loosening what they check.
+- Also: the cache key ignores M5 endpoint or engine, model and language; the whole file is hashed before the 20 MiB check; a hung IndexedDB open blocks the import with no status; leaving during the hash step does not cancel the upload that follows.
+
+## 2026-11-27 — Left open by the round-3 review of the round-2 fixes (non-blocking)
+- M5 live slice uploads are serial; a stalled slice holds later ones for up to its 60 s deadline. Consider a short concurrency limit.
+- The source drawer does not pause its audio before unmounting (late events are now ignored).
+- With an empty full transcript, a controlled `sectionMode="gemini"` cannot be shown.
+- Settings: dragging text inside a field of a draggable row; preferences with a non-empty but invalid chain; a URL over 300 characters passes the address check but not the saved-preference check; the route-model test does not cover the status check; an empty route list while keys load.
+## 2026-11-25 — YouTube import: Cloudflare egress not yet verified (OPEN)
+
+- **What:** the import reads YouTube from the Worker. From a residential address it works for all five videos of the owner's playlist; YouTube commonly refuses datacenter addresses. Not testable until the Site is published.
+- **Impact:** if refused, every import shows `youtube_blocked` and the feature is unusable on the hosted Site.
+- **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
+- **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 

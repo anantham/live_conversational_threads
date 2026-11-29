@@ -1,18 +1,18 @@
 name: Sites CI
 
 # Checks for the ChatGPT Sites build, which is production (threads.adityaarpitha.com). It is the only
-# workflow that runs the frontend unit tests, the Sites lint and the Sites build. The Sites code has
-# lived on `main` since PR #238 (2026-11-09) and is integrated on `integ/sites-combined`; the Codex
-# Sites branches stay listed in case they are used again.
+# workflow that runs the frontend unit tests, the Sites lint and the Sites build. `main` is the only
+# integration branch (docs/adr/2026-11-28-main-is-the-only-integration-branch.md); PRs to any other base
+# are refused by pr-base.yml, so this runs on main only.
 #
 # No path filters on purpose: the run takes a few minutes, and a path-filtered check that is later
 # made required stays "expected" forever on PRs that do not touch those paths.
 
 on:
   pull_request:
-    branches: [main, integ/sites-combined, codex/lct-inference-choice, codex/lct-sites-serverless]
+    branches: [main]
   push:
-    branches: [main, integ/sites-combined, codex/lct-inference-choice, codex/lct-sites-serverless]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:

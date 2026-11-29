@@ -35,7 +35,7 @@ function recordTiming(durationMs, outcome, retryCount) {
 export default function SitesAccessPanel() {
   const { pathname, search, hash } = useLocation();
   const inPrivateFiles = pathname === "/private-files" || pathname === "/private-files/";
-  const inRecording = ["/new", "/new/", "/import-audio", "/import-audio/"].includes(pathname) || pathname.startsWith("/meeting/");
+  const inRecording = ["/new", "/new/", "/import-audio", "/import-audio/", "/import-youtube", "/import-youtube/"].includes(pathname) || pathname.startsWith("/meeting/");
   const inMeetingEntry = pathname === "/meeting" || pathname === "/meeting/";
   // Offer, never direct: the panel waits to be asked (the chip, a #site-access link, or a
   // feature that needs an account). Private files show it inline, since they need an account.
@@ -224,9 +224,7 @@ export default function SitesAccessPanel() {
 
   return (
     <aside hidden={inRecording && !expanded} ref={panelRef} id="site-access" tabIndex={-1} className={`${inPrivateFiles ? "mx-auto my-4" : inRecording ? `fixed ${expanded ? "top-14" : "top-3"} right-3 z-50` : "fixed bottom-4 right-4 z-50"} ${expanded && !inPrivateFiles ? "max-h-[45dvh] overflow-y-auto" : ""} ${expanded ? "w-[min(22rem,calc(100vw-2rem))] px-4 py-3" : "w-fit p-1"} rounded-xl bg-white text-sm text-slate-700 shadow-[0_8px_28px_rgba(15,23,42,0.16)]`} aria-label="Site access">
-      {!expanded ? !inRecording && <div className="flex items-center"><button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" aria-expanded={false} aria-controls="site-access" onClick={openPanel}><UserRound size={18} aria-hidden="true" /><span>{status === "guest" ? "Sign in" : "Account"}</span></button>
-        {/* The data-use disclosure stays one click from every public page while the panel is closed. */}
-        <a className="inline-flex min-h-11 items-center rounded-lg px-3 text-xs text-slate-600 underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" href="/privacy">Privacy</a></div> : <>
+      {!expanded ? !inRecording && <div className="flex items-center"><button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" aria-expanded={false} aria-controls="site-access" onClick={openPanel}><UserRound size={18} aria-hidden="true" /><span>{status === "guest" ? "Sign in" : "Account"}</span></button></div> : <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-semibold text-slate-800">{status === "signed-in" ? "Your account" : status === "guest" ? "Sign in" : "Account"}</p>
         <button type="button" className="ml-auto flex h-11 w-11 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-slate-700" aria-label="Close site access" onClick={dismissPanel}><X size={18} aria-hidden="true" /></button>

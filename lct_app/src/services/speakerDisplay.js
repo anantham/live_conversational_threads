@@ -1,5 +1,15 @@
 const label = (value) => typeof value === "string" ? value.trim() : "";
 
+/**
+ * Speaker of a passage a diarized transcript left without a speaker. It must not look like an id a
+ * provider issues (FluidAudio "1", Gemini "Speaker 1", pyannote "SPEAKER_00"), and it starts with
+ * "Speaker " so the transcript panel shows it as it is.
+ */
+export const UNATTRIBUTED_SPEAKER = "Speaker not identified";
+
+/** A speaker id as a trimmed string. Numeric 0 stays "0"; only null, undefined or blank is missing (""). */
+export const normalizeSpeakerId = (value) => (value == null ? "" : String(value).trim());
+
 /** Current, artifact-local display names keyed by immutable speaker IDs. */
 export function buildSpeakerDisplayNames(utterancesOrBundle, nodes = []) {
   const bundle = Array.isArray(utterancesOrBundle) ? null : utterancesOrBundle;

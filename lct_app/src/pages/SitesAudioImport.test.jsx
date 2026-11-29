@@ -23,6 +23,7 @@ vi.mock('../services/cloud/AudioImportSession.js', () => ({ AudioImportSession: 
     const mimeType = file.name.endsWith('m4a') ? 'audio/mp4' : file.name.endsWith('wav') ? 'audio/wav' : 'audio/mpeg';
     const blob = file.slice(0, file.size, mimeType);
     this.callbacks.onAudio({ blob, mimeType, complete: true, segments: [{ number: 1, blob, mimeType, complete: true }] });
+    if (fixture.failAbort) throw new DOMException('Provider timed out', 'AbortError');
     if (fixture.fail) { this.callbacks.onStage({ stage: 'error', message: 'Provider refused' }); throw new Error('Provider refused'); }
     this.callbacks.onTranscript(transcript);
     if (fixture.holdTranscript) await new Promise(resolve => { fixture.finishTranscript = resolve; });
@@ -36,6 +37,8 @@ vi.mock('../services/cloud/AudioImportSession.js', () => ({ AudioImportSession: 
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
 import SitesAudioImport from './SitesAudioImport.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
+import { DEFAULT_M5_TAILNET_URL } from '../services/cloud/m5TailnetFileSession.js';
+import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
 let root, container, posts, holdMap, finishMap, finishUpload;
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const mapped = source => createRecordingThreads({ ...source, graph: { metadata: { conversation_title: 'Garden plan' },
@@ -60,6 +63,7 @@ beforeEach(() => {
   fixture.signedIn = false; fixture.uploads = []; fixture.holdUpload = false; fixture.badReceipt = false;
   fixture.holdDecode = false; fixture.finishDecode = null; fixture.sessionHTML = false; fixture.storagePatch = {}; fixture.uploadStatus = 201;
   finishUpload = null; fixture.holdTranscript = false; fixture.liveTranscript = null; fixture.finishTranscript = null; fixture.mapFailure = false;
+  fixture.m5Urls = []; fixture.failAbort = false;
   posts = []; holdMap = false; finishMap = null; localStorage.clear();
   vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:synthetic-import'; static revokeObjectURL() {} });
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
@@ -75,6 +79,7 @@ beforeEach(() => {
       if (fixture.holdUpload) return new Promise(resolve => { finishUpload = () => resolve(receipt); });
       return fixture.badReceipt ? response({ file: { state: 'staging' } }, 201) : receipt;
     }
+    if (String(url).includes('.ts.net')) { fixture.m5Urls.push(String(url)); return response({ error: 'busy' }, 503); }
     const backend = url.split('/')[3];
     if (url.endsWith('/status')) return response({ backend, enabled: true, available: true, configured: true, schema_ready: true, audience: 'public', model: 'synthetic-model', provider: 'synthetic-provider' });
     if (url.endsWith('/generate')) {
@@ -434,4 +439,160 @@ it.each([401, 502])('honors the speech provider order after OpenAI HTTP %i and p
     expect(container.textContent).toContain('OpenAI did not complete transcription (HTTP 502).');
     expect(container.textContent).not.toContain('do not expose this');
   }
+});
+
+it('says out loud when the tailnet provider fails and the audio goes to the next provider instead', async () => {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body); posts.push(input);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+  // An old live-recording link stored another machine on the same tailnet. File imports ignore it and
+  // use the address Settings shows: the build default, because Settings is empty here.
+  const stale = new URL(DEFAULT_M5_TAILNET_URL); stale.hostname = 'another-machine.' + stale.hostname.split('.').slice(1).join('.');
+  localStorage.setItem('lct_stt_edge_url', stale.href);
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { anthropic: 'synthetic-map-key' } });
+  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
+  expect(container.textContent).toContain(`${m5} → ${soniox}`);
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(fixture.m5Urls).toEqual([new URL('/health', DEFAULT_M5_TAILNET_URL).href]);
+  expect(fixture.sessions).toHaveLength(1);
+  const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
+  expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
+    + `It was transcribed by ${soniox} instead, the next provider in the order you agreed to.`);
+  expect(container.textContent).toContain('Garden watering');
+});
+
+it('replaces "Trying the next provider" with the outcome when the next provider fails too', async () => {
+  fixture.fail = true;
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    return oldFetch(path, options);
+  });
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { anthropic: 'synthetic-map-key' } });
+  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
+  expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
+    + `${soniox} was tried next and could not transcribe it either.`);
+  expect(notice).not.toContain('Trying');
+  expect(container.querySelector('[role=alert]').textContent).toContain('Provider refused');
+
+});
+
+it('replaces "Trying the next provider" when the import is stopped while that provider runs', async () => {
+  fixture.holdDecode = true;
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    return oldFetch(path, options);
+  });
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { anthropic: 'synthetic-map-key' } });
+  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
+  const notice = () => [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  // The second provider is running, and the notice says so.
+  expect(fixture.sessions).toHaveLength(1);
+  expect(notice()).toContain(`Trying ${soniox} next`);
+  await click('Stop processing'); await flushArchive();
+  expect(notice()).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
+    + `The import was stopped before ${soniox} finished, so it may have received part or all of the audio.`);
+  expect(container.querySelector('[role=alert]')).toBeNull();
+});
+
+it('reports a provider\'s own abort as a failure, not as the user stopping the import', async () => {
+  fixture.failAbort = true;
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    return oldFetch(path, options);
+  });
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { anthropic: 'synthetic-map-key' } });
+  const soniox = SPEECH_PROVIDERS.soniox.name;
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
+  expect(notice).toContain(`${soniox} was tried next and could not transcribe it either.`);
+  expect(notice).not.toContain('stopped');
+});
+
+const m5 = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443';
+const m5Runtime = { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' } },
+  keys: { anthropic: 'synthetic-map-key' } };
+function withM5(handler) {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (typeof path === 'string' && path.startsWith(m5)) return handler(path, options);
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+}
+const m5Calls = suffix => fetch.mock.calls.filter(([path]) => path === m5 + suffix);
+
+it('leaves M5 Tailnet STT at once when its health check fails, sends it no audio, and says why it moved on', async () => {
+  withM5(async () => { throw new TypeError('Failed to fetch'); });
+  await mount('/import-audio', m5Runtime);
+  expect(container.textContent).toContain('M5 Tailnet STT → Soniox');
+  await choose('garden.wav'); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(m5Calls('/health')).toHaveLength(1);
+  expect(m5Calls('/v1/audio/transcriptions')).toHaveLength(0);
+  expect(fixture.sessions).toHaveLength(1);
+  expect(container.textContent).toContain('M5 Tailnet STT did not answer this browser.');
+  expect(container.textContent).toContain('It was transcribed by Soniox instead');
+  expect(container.textContent).toContain('Gardens need water.');
+});
+
+it('shows when the M5 wait ends and moves to the next provider when asked', async () => {
+  // Ten minutes of audio: one minute plus a tenth of its length, so a two-minute wait.
+  vi.stubGlobal('Audio', class {
+    addEventListener(type, listener) { if (type === 'loadedmetadata') this.loaded = listener; }
+    removeEventListener() {}
+    removeAttribute() { this.src = ''; }
+    load() { if (this.src) queueMicrotask(() => this.loaded?.()); }
+    get duration() { return 600; }
+  });
+  let upload;
+  withM5(async (path, options) => path.endsWith('/health')
+    ? response({ status: 'healthy', engine: 'fluidaudio-parakeet' })
+    : new Promise((resolve, reject) => {
+        upload = options.signal;
+        options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      }));
+  await mount('/import-audio', m5Runtime);
+  await choose('garden.wav'); await permit(); await click('Create transcript & threads');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 50)));
+  expect(container.textContent).toMatch(/Transcribing your audio on M5 Tailnet STT\. · \d+ s elapsed · Falls back to Soniox in (120|119) s/);
+  expect(fixture.sessions).toHaveLength(0);
+  await click('Use Soniox now'); await flushArchive();
+  expect(upload.aborted).toBe(true);
+  expect(fixture.sessions).toHaveLength(1);
+  expect(container.textContent).toContain('Skipped M5 Tailnet STT). It was transcribed by Soniox instead');
+  expect(button('Use Soniox now')).toBeUndefined();
+  expect(container.textContent).toContain('Gardens need water.');
+});
+
+it('ignores an M5 address supplied by a link, so a crafted URL cannot redirect the audio or the saved token', async () => {
+  const attacker = 'https://attacker.tail9999.ts.net';
+  withM5(async path => path.endsWith('/health')
+    ? response({ engine: 'fluidaudio-parakeet', status: 'healthy' })
+    : response({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Gardens need water.' }] }));
+  await mount(`/import-audio?edge=1&edge_url=${encodeURIComponent(`${attacker}/v1/audio/transcriptions`)}`,
+    { ...m5Runtime, keys: { ...m5Runtime.keys, m5_tailnet: 'synthetic-m5-token' } });
+  await choose('garden.wav'); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(fetch.mock.calls.filter(([path]) => typeof path === 'string' && path.startsWith(attacker))).toHaveLength(0);
+  // The saved token goes to the configured host's health check and nowhere else.
+  expect(m5Calls('/health')).toHaveLength(1);
+  expect(m5Calls('/health')[0][1].headers.Authorization).toBe('Bearer synthetic-m5-token');
 });

@@ -228,6 +228,15 @@ describe("rankNodeEvidence", () => {
     expect(only).toMatchObject({ utteranceId: "u7", speaker: "Asha", text: "Rainwater collection would keep the garden watered all summer long", startSeconds: 2783, label: "46:23" });
   });
 
+  it("times a line as the card's passages do, when the transcript gives milliseconds", () => {
+    const utterances = [{ id: "u1", speaker_id: "s1", startMs: 65000, endMs: 70000, text: "Rainwater collection would keep the garden watered through the summer" }];
+    const nodes = [{ id: "n", node_name: "Rain", summary: "rainwater", source_ref: { utterance_ids: ["u1"] } }];
+    const [visit] = buildSpatialLandscape(nodes, { utterances }).sourceVisitsById.get("n");
+    const [only] = rank(nodes, utterances, "n");
+    expect(only).toMatchObject({ startSeconds: 65, label: "01:05" });
+    expect(only).toMatchObject({ startSeconds: visit.startSeconds, label: visit.label });
+  });
+
   it("survives untrusted input: cycles, dangling ids, non-string text, unknown nodes", () => {
     const utterances = [line("u1", "a perfectly ordinary sentence about the garden budget and plans"), { id: "u2", text: 42 }, { id: "u3" }];
     const nodes = [

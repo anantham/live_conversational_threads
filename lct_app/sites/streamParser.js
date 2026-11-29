@@ -1,7 +1,14 @@
 // Upstream SSE reader and incremental node scanner for real-time map generation progress.
 // Reassembles the exact non-streaming completion envelope so all existing validators run unchanged.
+import { OpenRouterError } from './openRouterPolicy.js';
 
-const MAX_STREAM_BYTES = 2 * 1024 * 1024;
+// The reply TEXT is bounded like a non-streamed completion body (2 MiB). SSE wraps every token in a
+// JSON envelope several times its size, so the wire bound is a looser backstop against a provider
+// that sends events without text; the generation deadline bounds time.
+const MAX_STREAM_TEXT_BYTES = 2 * 1024 * 1024;
+const MAX_STREAM_WIRE_BYTES = 16 * 1024 * 1024;
+const tooLarge = () => new OpenRouterError(502, 'body_limit', 'The generation body exceeds its size limit. No usable map was returned.');
+const aborted = () => new DOMException('Aborted', 'AbortError');
 const PROGRESS_INTERVAL_MS = 250;
 
 // Matches either key order inside compact or formatted JSON node objects as they stream in.
@@ -69,18 +76,43 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
 
   let buffer = '';
   let text = '';
-  let byteCount = 0;
+  let wireBytes = 0;
+  let textBytes = 0;
+  const utf8 = new TextEncoder();
   let stopReason = null;
   let finishReason = null;
   let inputTokens = null;
   let outputTokens = null;
   let totalTokens = null;
   let costUsd = null;
+  // Prompt-cache counts, kept under the provider's own names so the reassembled envelope matches a
+  // non-streamed reply. Anthropic's input_tokens leaves cached prompt tokens out; without these the
+  // browser cannot count a streamed Anthropic call's whole prompt.
+  let cacheReadTokens = null;
+  let cacheWriteTokens = null;
+  let cachedPromptTokens = null;
   let firstTokenSeen = false;
   let lastProgressAt = 0;
 
   const stop = () => { void reader.cancel().catch(() => {}); };
   signal?.addEventListener('abort', stop, { once: true });
+
+  const appendText = (chunk) => {
+    textBytes += utf8.encode(chunk).byteLength;
+    if (textBytes > MAX_STREAM_TEXT_BYTES) throw tooLarge();
+    text += chunk;
+  };
+
+  // message_start carries the prompt counts. message_delta carries running totals (the output count, and on newer
+  // API versions the prompt counts too), so a later value wins. message_start's output count is taken before any
+  // output exists, so only message_delta's is used.
+  const readAnthropicUsage = (usage, { withOutput }) => {
+    if (!usage || typeof usage !== 'object') return;
+    if (typeof usage.input_tokens === 'number') inputTokens = usage.input_tokens;
+    if (withOutput && typeof usage.output_tokens === 'number') outputTokens = usage.output_tokens;
+    if (typeof usage.cache_read_input_tokens === 'number') cacheReadTokens = usage.cache_read_input_tokens;
+    if (typeof usage.cache_creation_input_tokens === 'number') cacheWriteTokens = usage.cache_creation_input_tokens;
+  };
 
   const handleDataLine = (rawData) => {
     const trimmed = rawData.trim();
@@ -90,10 +122,10 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
 
     if (anthropic) {
       if (event.type === 'message_start' && event.message?.usage) {
-        if (typeof event.message.usage.input_tokens === 'number') inputTokens = event.message.usage.input_tokens;
+        readAnthropicUsage(event.message.usage, { withOutput: false });
       } else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
         if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken?.(); }
-        text += event.delta.text;
+        appendText(event.delta.text);
         scanNodes(text);
         const now = Date.now();
         if (now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
@@ -102,7 +134,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
         }
       } else if (event.type === 'message_delta') {
         if (typeof event.delta?.stop_reason === 'string') stopReason = event.delta.stop_reason;
-        if (typeof event.usage?.output_tokens === 'number') outputTokens = event.usage.output_tokens;
+        readAnthropicUsage(event.usage, { withOutput: true });
       }
       return;
     }
@@ -112,7 +144,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
     const chunk = choice?.delta?.content;
     if (typeof chunk === 'string' && chunk) {
       if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken?.(); }
-      text += chunk;
+      appendText(chunk);
       scanNodes(text);
       const now = Date.now();
       if (now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
@@ -126,16 +158,19 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
       if (typeof event.usage.completion_tokens === 'number') outputTokens = event.usage.completion_tokens;
       if (typeof event.usage.total_tokens === 'number') totalTokens = event.usage.total_tokens;
       if (typeof event.usage.cost === 'number') costUsd = event.usage.cost;
+      if (typeof event.usage.prompt_tokens_details?.cached_tokens === 'number') cachedPromptTokens = event.usage.prompt_tokens_details.cached_tokens;
     }
   };
 
   try {
     while (true) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (signal?.aborted) throw aborted();
       const { value, done } = await reader.read();
+      // An abort cancels the reader, which ends the read as "done": that is a cancelled reply, not a short one.
+      if (signal?.aborted) throw aborted();
       if (done) break;
-      byteCount += value.byteLength;
-      if (byteCount > MAX_STREAM_BYTES) throw new Error('Provider stream exceeded the bounded output size.');
+      wireBytes += value.byteLength;
+      if (wireBytes > MAX_STREAM_WIRE_BYTES) throw tooLarge();
       buffer += decoder.decode(value, { stream: true });
       let newlineIdx;
       while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
@@ -163,6 +198,8 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
       usage: {
         ...(inputTokens != null ? { input_tokens: inputTokens } : {}),
         ...(outputTokens != null ? { output_tokens: outputTokens } : {}),
+        ...(cacheReadTokens != null ? { cache_read_input_tokens: cacheReadTokens } : {}),
+        ...(cacheWriteTokens != null ? { cache_creation_input_tokens: cacheWriteTokens } : {}),
       },
     };
   }
@@ -177,6 +214,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
         ...(outputTokens != null ? { completion_tokens: outputTokens } : {}),
         ...(totalTokens != null ? { total_tokens: totalTokens } : {}),
         ...(costUsd != null ? { cost: costUsd } : {}),
+        ...(cachedPromptTokens != null ? { prompt_tokens_details: { cached_tokens: cachedPromptTokens } } : {}),
       },
     } : {}),
   };

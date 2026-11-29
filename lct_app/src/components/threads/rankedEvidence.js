@@ -4,6 +4,7 @@
 // trust it. Deterministic and local: no model call, nothing sent anywhere.
 
 import { BACKCHANNEL_WORDS } from "../../services/cloud/mapStructure.js";
+import { utteranceStartSeconds } from "./playheadSyncModel.js";
 import { formatVisitClock, utteranceIdsOf } from "./spatialLandscapeModel.js";
 
 export const KEY_LINE_LIMIT = 3;
@@ -183,7 +184,7 @@ export function rankNodeEvidence(nodeId, landscape, { limit = KEY_LINE_LIMIT, sp
       // Names are untrusted file values: only strings render. The viewer passes a Map; tests may pass an object.
       const speakerId = typeof row.speaker_id === "number" ? String(row.speaker_id) : textField(row.speaker_id).trim();
       const named = speakerDisplayNames instanceof Map ? speakerDisplayNames.get(speakerId) : speakerDisplayNames?.[speakerId];
-      const startSeconds = Number.isFinite(row.timestamp_start) ? row.timestamp_start : null;
+      const startSeconds = utteranceStartSeconds(row);
       return {
         utteranceId,
         speaker: (speakerId && textField(named)) || textField(row.speaker_name) || textField(row.speaker_display) || speakerId,
