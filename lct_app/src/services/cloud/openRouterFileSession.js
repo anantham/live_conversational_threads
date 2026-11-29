@@ -20,9 +20,12 @@
 //   (data_collection: 'deny'), the setting a personal OpenRouter key gets on the text path.
 
 import { importFileType, importWait } from './audioImportFile.js';
+import { OPENROUTER_SPEECH_MODEL } from './sitesProviderPreferences.js';
 
-export const DEFAULT_OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
-const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+// OpenRouter passes the recording on to whoever runs this model. The words that tell the user so (import consent,
+// Settings, Privacy) are written from the same OPENROUTER_SPEECH_MODEL, next to its host.
+export const DEFAULT_OPENROUTER_STT_MODEL = OPENROUTER_SPEECH_MODEL.id;
+export const OPENROUTER_AUDIO_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const MAX_INLINE_BYTES = 20 * 1024 * 1024;
 const REQUEST_MS = 180_000;
 const REPLY_READ_MS = 60_000;
@@ -39,7 +42,8 @@ function openRouterFailure(reason, message, cause) {
   return failure;
 }
 
-const TRANSCRIBE_PROMPT =
+// Exported so Settings can show the prompt this request carries.
+export const OPENROUTER_TRANSCRIBE_PROMPT =
   'Transcribe this audio verbatim with speaker diarization and accurate timestamps in seconds. ' +
   'Use consistent speaker labels ("Speaker 1", "Speaker 2", etc.). ' +
   'Return ONLY compact JSON matching {"segments":[{"start":0.0,"end":4.2,"speaker":"Speaker 1","text":"..."}]}.';
@@ -192,7 +196,7 @@ export class OpenRouterFileSession {
       let timedOut = false;
       const requestTimer = setTimeout(() => { timedOut = true; }, REQUEST_MS);
       try {
-        response = await importWait(fetch(OPENROUTER_CHAT_URL, {
+        response = await importWait(fetch(OPENROUTER_AUDIO_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -208,7 +212,7 @@ export class OpenRouterFileSession {
             {
               role: 'user',
               content: [
-                { type: 'text', text: TRANSCRIBE_PROMPT },
+                { type: 'text', text: OPENROUTER_TRANSCRIBE_PROMPT },
                 { type: 'input_audio', input_audio: { data: base64, format } },
               ],
             },

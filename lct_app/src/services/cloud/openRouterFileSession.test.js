@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   audioFormatFromMime,
+  DEFAULT_OPENROUTER_STT_MODEL,
+  OPENROUTER_TRANSCRIBE_PROMPT,
   OpenRouterFileSession,
   parseOpenRouterTranscriptPayload,
 } from './openRouterFileSession.js';
 import { createRecordingTranscript } from './recordingTranscript.js';
+import { OPENROUTER_SPEECH_MODEL, SPEECH_PROVIDERS } from './sitesProviderPreferences.js';
 
 describe('openRouterFileSession', () => {
   it('maps audio MIME types and extensions to OpenRouter input_audio formats', () => {
@@ -96,6 +99,11 @@ describe('openRouterFileSession', () => {
       expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
       expect(init.headers.Authorization).toBe('Bearer or-synthetic-key');
       const body = JSON.parse(init.body);
+      // Who receives the audio after OpenRouter follows from this model: Google runs it.
+      expect(body.model).toBe('google/gemini-2.5-flash');
+      // The prompt Settings shows is the prompt that is sent.
+      expect(body.messages[0].content[0]).toEqual({ type: 'text', text: OPENROUTER_TRANSCRIBE_PROMPT });
+      expect(OPENROUTER_TRANSCRIBE_PROMPT).toContain('Transcribe this audio verbatim');
       expect(body.messages[0].content[1]).toMatchObject({
         type: 'input_audio',
         input_audio: { format: 'm4a' },
@@ -277,6 +285,24 @@ describe('openRouterFileSession', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  // 2026-11-29 review (ORA-2): Settings described this provider only as "reuses your OpenRouter key". OpenRouter
+  // passes the recording on to whoever runs the model, and the row must say who that is.
+  it('describes OpenRouter Audio in Settings by where the recording goes', () => {
+    expect(SPEECH_PROVIDERS.openrouter.detail).toContain('OpenRouter passes the audio to Google to run Gemini 2.5 Flash');
+    expect(SPEECH_PROVIDERS.openrouter.name).toBe('OpenRouter Audio');
+  });
+
+  // The consent, Settings and Privacy wording is written from OPENROUTER_SPEECH_MODEL, and the request sends its id.
+  // This holds the three values to each other, so the model cannot change while the words still name the old host:
+  // OpenRouter ids read "<maker>/<model>", and Google runs its own Gemini models. A model served by hosts other
+  // than its maker would need the real list of hosts here instead.
+  it('keeps the model it sends, that model\'s name and its host true to each other', () => {
+    const [maker, model] = OPENROUTER_SPEECH_MODEL.id.split('/');
+    expect(DEFAULT_OPENROUTER_STT_MODEL).toBe(OPENROUTER_SPEECH_MODEL.id);
+    expect(OPENROUTER_SPEECH_MODEL.host.toLowerCase()).toBe(maker);
+    expect(OPENROUTER_SPEECH_MODEL.name.toLowerCase().replaceAll(' ', '-')).toBe(model);
   });
 
   it('leaves no timer running once OpenRouter has answered', async () => {

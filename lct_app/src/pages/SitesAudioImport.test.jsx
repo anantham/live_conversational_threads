@@ -649,3 +649,37 @@ it('finishes an OpenRouter Audio import whose reply carries an over-long speaker
     [{ text: 'Gardens need water.', speaker: speaker.slice(0, 128), startMs: 0, endMs: 2000 }]]);
   expect(container.textContent).toContain('Garden watering');
 });
+
+// 2026-11-29 review (ORA-2): the consent said "the listed transcription providers". With OpenRouter Audio the
+// recording goes to OpenRouter and on to Google, which runs the model, and neither was named. The consent now
+// names every party that may receive the audio, in the order they are tried.
+const consentText = () => container.querySelector('form input[type=checkbox]').closest('label').textContent;
+
+it('names OpenRouter and the model host it passes the audio to in the import consent', async () => {
+  await mount('/import-audio', openRouterRuntime(['openrouter', 'soniox']));
+  expect(consentText()).toContain('send this audio to OpenRouter (which passes it to Google to run Gemini 2.5 Flash), Soniox for transcription and its transcript to Anthropic (Claude) in the configured order');
+  expect(consentText()).not.toContain('the listed transcription providers');
+});
+
+it('names only the providers in the order, so Soniox alone does not mention OpenRouter or Google', async () => {
+  await mount('/import-audio', openRouterRuntime(['soniox']));
+  expect(consentText()).toContain('send this audio to Soniox for transcription and its transcript to Anthropic (Claude) in the configured order');
+  expect(consentText()).not.toMatch(/OpenRouter|Google/);
+});
+
+it('names a recipient for every speech provider that can be in the order', async () => {
+  const runtime = openRouterRuntime(Object.keys(SPEECH_PROVIDERS));
+  runtime.keys = { ...runtime.keys, openai: 'synthetic-openai-key', gemini: 'synthetic-gemini-key' };
+  await mount('/import-audio', runtime);
+  expect(consentText()).toContain('send this audio to Soniox, OpenAI, Google Gemini through Google AI Studio, '
+    + 'OpenRouter (which passes it to Google to run Gemini 2.5 Flash), my M5 Tailnet speech server for transcription');
+});
+
+it('does not ask for consent to an unnamed provider while none is available', async () => {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => path === '/api/cloud/soniox/status'
+    ? response({ enabled: false, max_session_seconds: 300 }) : oldFetch(path, options));
+  await mount('/import-audio', openRouterRuntime(['soniox']));
+  expect(container.textContent).toContain('Transcription unavailable');
+  expect(consentText()).toContain('send this audio to a transcription provider (none is available right now) for transcription');
+});
