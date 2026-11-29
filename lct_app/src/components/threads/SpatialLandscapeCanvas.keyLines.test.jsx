@@ -702,6 +702,26 @@ it("lets go when the lens, the width or the height changes while a card is open"
   }
 });
 
+it("holds the resting top again when the size comes back while the card is still open", () => {
+  const height = (value) => {
+    Object.defineProperty(stageEl().parentElement, "offsetHeight", { configurable: true, value });
+    act(() => { window.dispatchEvent(new Event("resize")); });
+  };
+  restAt("212px");
+  show();
+  height(700);
+  point(null, card("a"));
+  expect(stageEl().style.marginTop).toBe("212px");
+  // Centring the opened card would put the stage elsewhere: only the remembered top is right below.
+  vi.restoreAllMocks();
+  restAt("94px");
+  height(500);
+  expect(stageEl().style.marginTop).toBe("");
+  height(700);
+  expect(shown("Garden")).toBe(true);
+  expect(stageEl().style.marginTop).toBe("212px");
+});
+
 it("does not hold the top for a card that has no key lines to open", () => {
   restAt("212px");
   show({ bundle: { utterances: [{ ...twoUtterances[0], text: "Yeah." }, { ...twoUtterances[1], text: "Mm." }, twoUtterances[2]] } });
