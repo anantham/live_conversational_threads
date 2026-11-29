@@ -454,6 +454,43 @@ describe('lower-tier review findings (2026-11-27)', () => {
     expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
   });
 
+  // The cancel must land while a worker is between its abort check and its next call, a gap of a few microtasks.
+  // Every nearby microtask is tried, so the test does not depend on counting them exactly.
+  it('a run cancelled between two calls rejects instead of returning a partial map', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    for (let hops = 0; hops < 12; hops += 1) {
+      const controller = new AbortController();
+      const hop = k => (k ? Promise.resolve().then(() => hop(k - 1)) : controller.abort());
+      let scheduled = false;
+      const onProgress = e => {
+        if (scheduled || e.phase !== 'detail' || !e.completedSegments) return;
+        scheduled = true;
+        void hop(hops);
+      };
+      const out = await runGlanceDetailPipeline({ source, routes: [], generate: fakeModel(), intervalMs: 0, concurrency: 1,
+        maxSegmentWords: 6, signal: controller.signal, onProgress }).catch(e => e);
+      expect({ hops, scheduled, name: out.name }).toEqual({ hops, scheduled: true, name: 'AbortError' });
+      expect(out.partialBundle.graph_data.some(n => n.semantic_level === 1)).toBe(true); // finished detail is kept
+    }
+  });
+
+  it('stops waiting for the next call’s start time as soon as another call fails', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const generate = scripted({ 1: () => new Error('synthetic failure') });
+      let error = null;
+      const run = runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 10_000, concurrency: 3, maxSegmentWords: 6 })
+        .catch(e => { error = e; });
+      await vi.advanceTimersByTimeAsync(10_000); // call 1 starts and fails; the other workers' turns are at 20 and 30 s
+      const settledAtOnce = error?.message;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await run;
+      expect(settledAtOnce).toMatch(/synthetic failure/);
+      expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('stops waiting out an admission backoff as soon as another call fails', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const generate = scripted({ 1: admission, 2: () => new Error('synthetic failure') });
