@@ -3,11 +3,12 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic: false, voiceState: null }));
-// The real indicator is tested on its own; this stand-in reports the voice state a test chooses.
+const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic: false, voiceState: null, failStart: '' }));
+// The real indicator is tested on its own; this stand-in reports the voice state a test chooses and
+// shows which provider the page asked it to describe.
 vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
   const { useEffect } = await import('react');
-  return { default: function ServiceStatusStub({ onVoiceState }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" />; } };
+  return { default: function ServiceStatusStub({ onVoiceState, voiceService }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" data-voice-service={voiceService} />; } };
 });
 vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => {} }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
@@ -15,6 +16,8 @@ vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: clas
   constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); this.cancelled = false; }
   async start(options) {
     this.options = options;
+    // recordingSession.js: a failed start reports the error stage and the failure, then rejects.
+    if (fixture.failStart) { const failure = new Error(fixture.failStart); this.callbacks.onStage({ stage: 'error', message: failure.message, startedAt: Date.now() }); this.callbacks.onFailure?.(failure); throw failure; }
     this.callbacks.onStage(fixture.waitingForMic
       ? { stage: 'microphone', message: 'Waiting for microphone access.', startedAt: Date.now() }
       : { stage: 'recording', message: options.transcribe ? 'Recording and transcribing.' : 'Recording locally.', startedAt: Date.now() });
@@ -44,7 +47,7 @@ function generated(source) {
 }
 function LocationProbe() { return <output data-testid="location">{JSON.stringify(useLocation().state)}</output>; }
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; transcribe = false; privateUploads = false; generation = false;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; fixture.failStart = ''; transcribe = false; privateUploads = false; generation = false;
   localStorage.clear(); createURL = vi.fn(() => 'blob:synthetic-audio'); revokeURL = vi.fn();
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: vi.fn(function () { this.open = true; }) });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: vi.fn(function () { this.open = false; }) });
@@ -91,6 +94,7 @@ async function record(name = 'Record audio locally', { agreed = false } = {}) {
   await consent(); await click(enabled ? 'Start transcription' : 'Start recording');
 }
 const agreed = () => JSON.parse(localStorage.getItem('lct.recording_consent.v1'));
+const shownVoiceService = () => container.querySelector('[aria-label="Service status"]').dataset.voiceService;
 function sitesRuntime(speech, m5TailnetUrl = '') {
   return { credentialsReady: true, keys: {}, preferences: { speech, map: ['openrouter'], models: {}, mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl } };
 }
@@ -1152,11 +1156,39 @@ it('asks again when a Soniox fallback becomes possible after only the M5 was agr
 it('uses the M5 for live transcription when it is first, without contacting Soniox', async () => {
   transcribe = true; m5Reachable();
   await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
+  expect(shownVoiceService()).toBe('m5_tailnet');
   await click('Start session'); await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(tsNetCalls().length).toBeGreaterThan(0);
   expect(fixture.sessions).toHaveLength(0); // the Soniox session class was never constructed
   expect(fetch.mock.calls.map(call => call[0])).not.toContain('/api/cloud/soniox/session');
+});
+
+it('does not leave the status on Soniox after a Soniox start fails and the M5 becomes the live provider', async () => {
+  transcribe = true; fixture.failStart = 'Recording authorization failed.';
+  await mountSites(sitesRuntime(['soniox', 'm5_tailnet']));
+  expect(shownVoiceService()).toBe('soniox');
+  await click('Start session'); await consent(); await click('Start transcription');
+  expect(fixture.sessions).toHaveLength(1);
+  expect(container.querySelector('[role=alert]').textContent).toBe('Recording authorization failed.');
+  // The attempt failed, and Soniox is still the next provider: the status still describes Soniox.
+  expect(shownVoiceService()).toBe('soniox');
+  // Its check then reports the shared limit, so the M5 is what the next Start uses.
+  await act(async () => fixture.report('limited'));
+  expect(shownVoiceService()).toBe('m5_tailnet');
+  await click('Start session');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+});
+
+it('keeps the status on the provider transcribing a recording in progress, whatever becomes first meanwhile', async () => {
+  transcribe = true;
+  await mountSites(sitesRuntime(['soniox', 'm5_tailnet']));
+  await click('Start session'); await consent(); await click('Start transcription');
+  expect(button('Stop recording')).toBeTruthy();
+  await act(async () => fixture.report('limited'));
+  expect(shownVoiceService()).toBe('soniox');
+  await click('Stop recording');
+  expect(shownVoiceService()).toBe('m5_tailnet');
 });
 
 it('records to the M5 server the dialog named when Settings change the address while the dialog is open', async () => {

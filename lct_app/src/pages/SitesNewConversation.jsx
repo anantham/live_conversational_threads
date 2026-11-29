@@ -72,7 +72,9 @@ export default function SitesNewConversation() {
   const [chosenBackend, setBackend] = useState('openrouter'), [voiceHealth, setVoiceHealth] = useState(null), [inferenceHealth, setInferenceHealth] = useState(null);
   const [voiceState, setVoiceState] = useState(null);
   const [voiceMetrics, setVoiceMetrics] = useState(null), [mapMetrics, setMapMetrics] = useState(null);
-  // The provider actually transcribing this recording, which differs from the first choice after a fallback.
+  // The provider transcribing the current recording (or the last one), which differs from the first choice
+  // after a fallback. It describes that recording only: once it has ended, the status indicator and the next
+  // Start follow liveVoiceProvider again (see shownVoiceProvider).
   const [activeVoiceProvider, setActiveVoiceProvider] = useState(null);
   const backend = inferenceHealth?.ok && runtime?.preferences.map.includes(inferenceHealth.service)
     ? inferenceHealth.service : runtime?.preferences.map[0] || chosenBackend;
@@ -362,7 +364,7 @@ export default function SitesNewConversation() {
     const wpm = words >= 5 && secs >= 5 ? Math.round((words / secs) * 60) : null;
     if (!voiceMetrics && !words && !audioBytes) return null;
     return {
-      provider: voiceMetrics?.provider || liveVoiceProvider,
+      provider: voiceMetrics?.provider || activeVoiceProvider || liveVoiceProvider,
       ttftMs: voiceMetrics?.ttftMs ?? null,
       lastLatencyMs: voiceMetrics?.lastLatencyMs ?? null,
       words,
@@ -532,6 +534,10 @@ export default function SitesNewConversation() {
     navigate('/view', { state: { generatedMapId: stageGeneratedMap(map), remember: false } });
   }
   const settled = !active && activity?.stage !== 'paused';
+  // While a recording runs or is paused, the indicator describes the provider transcribing it. Once it has
+  // ended or failed to start, the indicator describes the provider the next Start would use, so a failed
+  // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
+  const shownVoiceProvider = !settled && activeVoiceProvider ? activeVoiceProvider : liveVoiceProvider;
   return <main onClickCapture={guardNavigation} className="grid h-[100dvh] w-full grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden bg-[#fdfdfb] font-sans text-slate-800">
     <ConversationNavigation panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError} />
     <section aria-label="Conversation canvas" tabIndex={0} className="relative flex min-h-0 flex-col overflow-hidden focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-slate-400">
@@ -603,12 +609,12 @@ export default function SitesNewConversation() {
       <div className={active || activity?.stage === 'paused' ? "flex w-full items-center justify-between gap-2 max-[380px]:flex-col-reverse max-[380px]:items-stretch" : "grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2"}>
         <ConversationServiceStatus
           backend={backend}
-          voiceService={activeVoiceProvider || liveVoiceProvider}
+          voiceService={shownVoiceProvider}
           voice={voiceHealth}
           inference={inferenceHealth}
-          voiceMetrics={liveVoiceMetrics}
+          voiceMetrics={liveVoiceMetrics?.provider === shownVoiceProvider ? liveVoiceMetrics : null}
           mapMetrics={liveMapMetrics}
-          personalVoice={Boolean(runtime?.keys.soniox || (activeVoiceProvider || liveVoiceProvider) === 'm5_tailnet')}
+          personalVoice={Boolean(runtime?.keys.soniox || shownVoiceProvider === 'm5_tailnet')}
           personalInference={Boolean(runtime?.keys[backend])}
           micStream={micStream}
           onMicSilentChange={setMicSilent}
