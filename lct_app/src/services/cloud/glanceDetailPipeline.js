@@ -521,7 +521,8 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
 
 /**
  * The overview call, re-asked at most once (one re-ask per overview, as per detail segment):
- * - a structural refusal is asked again with the refused rule named; a second refusal fails the map;
+ * - a structural refusal is asked again with the refused rule named (`glance_refused` is emitted, so the page
+ *   can drop what the refused reply streamed); a second refusal fails the map;
  * - an accepted overview whose topics leave turns out is asked again with those turns named. The reply
  *   that leaves fewer turns out is kept (the first on a tie); turns still left out stay under the
  *   "Uncovered turns" placeholder, and a failed coverage re-ask keeps the first overview.
@@ -575,6 +576,7 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
     const rule = ruleOf(error);
     log('glance retry', { ms: Date.now() - started, rule });
     activity(onProgress, 'warn', `Overview was refused (${rule}) after ${seconds(Date.now() - started)}; asking once more with that rule named.`, attemptsOf(error));
+    onProgress?.({ phase: 'glance_refused' });
     try { glance = await call(retryGuidance(guidance, rule, 'skeleton'), `refused at ${rule}`); }
     catch (again) { throw aborted(again) ? cancelled(again) : failed(again, true); }
     return { glance, skeleton: skeletonOf(glance), started: stepStarted };

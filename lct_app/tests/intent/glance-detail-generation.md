@@ -24,4 +24,12 @@
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,
   and names streamed by a reply that is not kept are dropped. Before a run, the consent line says the
-  transcript may be sent a second time, for every detail choice, and the run still waits for consent.
+  transcript may be sent again and that a refused request goes to the next provider listed, for every detail
+  choice, and the run still waits for consent.
+- Wherever a run stops, the page says what is true (2026-11-29): before this run's overview, "before the overview
+  finished" at 0%; after the overview and before the first detail call, "before detail started" with the overview
+  kept, at 10%; from the first detail call, the count of topic groups. An earlier run's map never counts.
+- What a refused overview streamed leaves the list and the live canvas at once, before the wait for its re-ask.
+- Every overview call has its own admission budget. A coverage re-ask that runs out of it keeps the first overview.
+  The wait reported for a 429 is the one really waited, also when the pacing gap is longer than the backoff.
+- Which errors are re-asked, retried or final is also checked with the errors the real browser client builds.

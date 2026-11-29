@@ -1,6 +1,7 @@
 // Test intent: lct_app/tests/intent/glance-detail-generation.md. All source is synthetic.
 // The page during a coverage re-ask, with the real pipeline and the real live canvas: the first overview is
-// usable while the re-ask runs, a cancel keeps it, and a replaced one leaves nothing behind.
+// usable while the re-ask runs, a cancel keeps it, and a replaced one leaves nothing behind. Also: the stop text
+// and percentage at every point a run can stop, and a refused overview's streamed names.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
@@ -36,7 +37,10 @@ const overview = (name, ranges) => JSON.stringify({ hierarchy_format: 'skeleton-
 const reply = text => ({ ...recordingThreadsFromGeneratedText(source, text, { task: 'skeleton' }), backend: 'anthropic', model: 'claude-synthetic' });
 const FIRST = overview('First', [[2, 2], [3, 3]]), COVERING = overview('Second', [[1, 1], [2, 3]]), WORSE = overview('Worse', [[3, 3]]);
 
-let host, root, answerSecond;
+const refusal = () => Object.assign(new Error('refused overview'), { status: 502, code: 'invalid_completion', validationStage: 'hierarchy', validationRule: 'parent_missing' });
+
+// How the first overview call ends: a reply, a refusal, or (null) not at all. answerSecond takes a reply or an error.
+let host, root, answerSecond, firstOutcome;
 const text = () => host.textContent.replace(/\s+/g, ' ');
 const button = label => [...host.querySelectorAll('button')].find(b => b.textContent.includes(label));
 const tick = ms => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -49,14 +53,19 @@ beforeEach(() => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
   bundles.mockReset(); epistemic.mockClear(); generate.mockReset();
   let calls = 0;
+  firstOutcome = () => reply(FIRST);
   generate.mockImplementation(async (_source, signal, _routes, _guidance, context) => {
     if (context.task === 'detail') return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
     calls += 1;
     const streamed = (type, name) => context.onEvent?.({ type: 'node_discovered', semantic_type: type, node_name: name });
-    if (calls === 1) { streamed('topic', 'First topic 0'); return reply(FIRST); }
+    if (calls === 1) {
+      streamed('topic', 'First topic 0');
+      if (firstOutcome) return firstOutcome();
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
+    }
     streamed('topic', 'Streamed by second');
     return new Promise((resolve, reject) => {
-      answerSecond = t => resolve(reply(t));
+      answerSecond = t => (t instanceof Error ? reject(t) : resolve(reply(t)));
       signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
     });
   });
@@ -64,16 +73,20 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); globalThis.IS_REACT_ACT_ENVIRONMENT = false; });
 
-async function start() {
-  await act(async () => root.render(<MemoryRouter><MultiWindowPipelinePanel parsed={parsed} onBundleReady={bundles} /></MemoryRouter>));
+async function begin(transcript = parsed) {
+  await act(async () => root.render(<MemoryRouter><MultiWindowPipelinePanel parsed={transcript} onBundleReady={bundles} /></MemoryRouter>));
   await tick(0);
   act(() => host.querySelector('label input[type="checkbox"]').click());
   await act(async () => { button('Build map').click(); });
   await tick(100);
+}
+async function start() {
+  await begin();
   expect(bundles, 'the first overview reached the page before the re-ask').toHaveBeenCalled();
 }
 const reask = () => tick(1_700);
 const percent = () => text().match(/(\d+)%/)[1];
+const cancel = async () => { await act(async () => { button('Cancel').click(); }); await tick(0); };
 
 it('shows the first overview while the re-ask waits and runs, and starts nothing on it', async () => {
   await start();
@@ -94,12 +107,12 @@ it('shows the first overview while the re-ask waits and runs, and starts nothing
 it.each([['before', async () => {}], ['during', reask]])('a cancel %s the re-ask call keeps the first overview and says so', async (_when, until) => {
   await start();
   await until();
-  await act(async () => { button('Cancel').click(); });
-  await tick(0);
+  await cancel();
   expect(bundles).toHaveBeenLastCalledWith(firstShown());
   expect(text()).toMatch(/First arc/);
   expect(text()).toMatch(/Pipeline cancelled\. The overview and any detailed topics are preserved/);
-  expect(text()).toMatch(/The overview is kept/);
+  expect(text()).toMatch(/Stopped while asking again about the turns the overview left out\. The overview is kept/);
+  expect(percent()).toBe('10');
   expect(text()).not.toMatch(/Stopped before the overview finished|publish-panel/);
   expect(epistemic).not.toHaveBeenCalled();
 });
@@ -132,9 +145,113 @@ it('keeps the first overview in place, without flicker, when the second is no be
   expect((text().match(/Overview ready \(\d+ skeleton nodes/g) || [])).toHaveLength(1);
 });
 
+// Between the overview settling and the first detail call (a pacing wait) nothing has been detailed, but the overview is kept.
+it.each([
+  ['a complete first overview', () => { firstOutcome = () => reply(COVERING); }, async () => {}, /Second arc/],
+  ['a second overview that replaced the first', () => {}, async () => { await reask(); await act(async () => answerSecond(COVERING)); await tick(0); }, /Second arc/],
+  ['a first overview kept over a worse second', () => {}, async () => { await reask(); await act(async () => answerSecond(WORSE)); await tick(0); }, /First arc/],
+  ['a first overview kept after its re-ask failed', () => {}, async () => { await reask(); await act(async () => answerSecond(new Error('provider down'))); await tick(0); }, /First arc/],
+  ['an overview accepted after a refusal', () => { firstOutcome = () => { throw refusal(); }; }, async () => { await reask(); await act(async () => answerSecond(COVERING)); await tick(0); }, /Second arc/],
+])('a cancel before the first detail call, with %s, says the overview is kept, at 10 percent', async (_what, before, until, arc) => {
+  before();
+  await begin();
+  await until();
+  expect(percent()).toBe('10');
+  expect(text()).toMatch(/Overview ready \(claude-synthetic\)\. Preparing detail…/);
+  const calls = generate.mock.calls.length;
+  await cancel();
+  expect(text()).toMatch(/Stopped before detail started\. The overview is kept\./);
+  expect(text()).not.toMatch(/Stopped before the overview finished/);
+  expect(percent()).toBe('10');
+  expect(text()).toMatch(arc);
+  expect(generate).toHaveBeenCalledTimes(calls);
+  expect(generate.mock.calls.some(c => c[4].task === 'detail')).toBe(false);
+});
+
+it.each([
+  ['in the first overview call', () => { firstOutcome = null; }, async () => {}],
+  ['in the wait before a refused overview is asked again', () => { firstOutcome = () => { throw refusal(); }; }, async () => {}],
+  ['while a refused overview is asked again', () => { firstOutcome = () => { throw refusal(); }; }, reask],
+])('a cancel %s says the overview did not finish, at 0 percent', async (_when, before, until) => {
+  before();
+  await begin();
+  await until();
+  expect(percent()).toBe('0');
+  await cancel();
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(text()).not.toMatch(/overview is kept/i);
+  expect(percent()).toBe('0');
+  expect(bundles).not.toHaveBeenCalled();
+});
+
+it('says the overview did not finish, at 0%, when the run fails before its first call', async () => {
+  await begin({ ...parsed, source: { ...source, finalTokens: null } });
+  expect(generate).not.toHaveBeenCalled();
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(percent()).toBe('0');
+});
+
+it('does not count the overview of an earlier run when a later run stops before its own', async () => {
+  firstOutcome = () => reply(COVERING);
+  await begin();
+  await cancel();
+  expect(text()).toMatch(/Stopped before detail started/);
+  generate.mockImplementation((_source, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))));
+  await act(async () => { button('Regenerate map').click(); });
+  await tick(0);
+  expect(percent()).toBe('0');
+  await cancel();
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(percent()).toBe('0');
+});
+
+it('a cancel in the first detail call counts topic groups, at 10%', async () => {
+  firstOutcome = () => reply(COVERING);
+  await begin();
+  await reask();
+  expect(generate.mock.calls.at(-1)[4].task).toBe('detail');
+  await cancel();
+  expect(text()).toMatch(/Stopped after 0 of 1 topic groups\. The overview is kept\./);
+  expect(percent()).toBe('10');
+});
+
+it('says the overview did not finish, at 0%, when a refused overview is refused again', async () => {
+  firstOutcome = () => { throw refusal(); };
+  await begin();
+  await reask();
+  await act(async () => answerSecond(refusal()));
+  await tick(0);
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(percent()).toBe('0');
+});
+
+// A refused overview is in no map, so what it streamed leaves the page at once: the list and the live canvas both.
+it('drops the names a refused overview streamed, before and during its re-ask', async () => {
+  let refuse;
+  firstOutcome = () => new Promise((_, reject) => { refuse = () => reject(refusal()); });
+  await begin();
+  expect(text()).toMatch(/Live nodes emerging \(1\)/);
+  expect(text()).toMatch(/First topic 0/);
+  expect(host.querySelector('[data-testid="spatial-landscape"]')).not.toBeNull();
+  await act(async () => refuse());
+  await tick(0);
+  // The re-ask has not started: it waits out the pacing gap.
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(text()).not.toMatch(/First topic 0|Live nodes emerging/);
+  expect(host.querySelector('[data-testid="spatial-landscape"]')).toBeNull();
+  expect(text()).toMatch(/Reading the whole conversation for its overview/);
+  expect(percent()).toBe('0');
+  await reask();
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(text()).toMatch(/Live nodes emerging \(1\)/);
+  expect(text()).toMatch(/Streamed by second/);
+  expect(text()).not.toMatch(/First topic 0/);
+});
+
 // The consent sentence, in full: what a run may send, before it can be started.
-const SENTENCE = 'I have permission to send these 3 transcript turns to Anthropic: the whole transcript for the overview, and a second time if the first reply is refused or leaves turns out';
-const DETAIL_SENTENCE = `${SENTENCE}, then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses.`;
+const SENTENCE = 'I have permission to send these 3 transcript turns to Anthropic: the whole transcript for the overview, and again if the first reply is rejected or leaves turns out';
+const FALLBACK = ' If a provider refuses a request, the same content goes to the next one listed.';
+const DETAIL_SENTENCE = `${SENTENCE}, then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses.${FALLBACK}`;
 const consentText = () => host.querySelector('input[type="checkbox"]').closest('label').textContent.trim().replace(/\s+/g, ' ');
 const choose = value => act(async () => {
   const select = host.querySelector('select');
@@ -142,8 +259,8 @@ const choose = value => act(async () => {
   select.dispatchEvent(new Event('change', { bubbles: true }));
 });
 
-it.each([['all', DETAIL_SENTENCE], ['core', DETAIL_SENTENCE], ['none', `${SENTENCE}.`]])(
-  'says before a run that the transcript may be sent a second time, and waits for consent (detail: %s)', async (detail, sentence) => {
+it.each([['all', DETAIL_SENTENCE], ['core', DETAIL_SENTENCE], ['none', `${SENTENCE}.${FALLBACK}`]])(
+  'says before a run that the transcript may be sent again and to whom, and waits for consent (detail: %s)', async (detail, sentence) => {
     await act(async () => root.render(<MemoryRouter><MultiWindowPipelinePanel parsed={parsed} onBundleReady={bundles} /></MemoryRouter>));
     await tick(0);
     if (detail !== 'all') await choose(detail);

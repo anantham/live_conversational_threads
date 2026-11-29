@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { recordingThreadsFromGeneratedText } from './openRouterGeneration.js';
 import { coverageGuidance, detailPacing, expandTopicDetail, retryGuidance, runGlanceDetailPipeline } from './glanceDetailPipeline.js';
 import { generateOrderedRecordingMap } from './openRouterClient.js';
+import { invalidCompletionDetails } from '../../../sites/openRouter.js';
 import { readSitesCostEntries, summarizeSitesCosts } from './sitesCostStore.js';
 
 const texts = ['Welcome to the show.', 'I grew up by the sea.', 'Tell me more.', 'Boats every morning.',
@@ -693,7 +694,7 @@ describe('glance re-ask', () => {
     expect(gapTopic(bundle).source_ref.utterance_ids).toEqual([u(1)]);
   });
 
-  it('starts a re-ask no sooner than the pacing interval after the previous call, and waits out admission refusals', async () => {
+  it('starts a re-ask, and its retry after an admission refusal, no sooner than the pacing interval after the previous call', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const admission = Object.assign(new Error('limit'), { status: 429 });
     const generate = scriptedGlance([refusal(), admission, skeletonReply]);
@@ -754,7 +755,7 @@ describe('glance re-ask', () => {
     expect(tasks(always)).toEqual(['skeleton', 'skeleton', 'skeleton']);
   });
 
-  it('rejects quietly on cancel during a re-ask, never as a failure and never keeping the first overview', async () => {
+  it('rejects on a cancel during the first call or a re-ask, logging no failure and starting no further call', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const cancelled = () => new DOMException('Aborted', 'AbortError');
     for (const first of [noIntro, refusal()]) {
@@ -912,6 +913,144 @@ describe('glance re-ask', () => {
     expect(events.some(e => e.phase === 'log' && e.entry.level === 'error')).toBe(false);
     expect(events.some(e => e.phase === 'log' && /^Overview done|second overview/.test(e.entry.text))).toBe(false);
     expect(events.filter(e => e.phase === 'CALL')).toHaveLength(calls);
+  });
+
+  // The coverage re-ask has its own admission budget (the first call's refusals do not use it up), and running
+  // out of it keeps the first overview: the map is built, not failed.
+  it('keeps the first overview when the coverage re-ask runs out of its own admission budget', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const begun = Date.now();
+      const starts = [];
+      const scripted = scriptedGlance([admissionRefusal(), admissionRefusal(), noIntro, ...Array.from({ length: 9 }, admissionRefusal)]);
+      // Steps of 1 s, 2 s and 4 s reach the 6 s budget: three retries, so four tries per overview call.
+      const { events, run } = recorded(async (...args) => { if (args[4].task === 'skeleton') starts.push((Date.now() - begun) / 1000); return scripted(...args); },
+        { admissionRetryMs: 1_000, admissionBudgetMs: 6_000 });
+      await vi.runAllTimersAsync();
+      const { bundle } = await run;
+      // First call: refused at 0 and 1 s, answered at 3 s. Re-ask: refused at 3, 4, 6 and 10 s, then no more.
+      expect(starts).toEqual([0, 1, 3, 3, 4, 6, 10]);
+      expect(order(events)).toEqual([...Array(3).fill('skeleton call'), 'skeleton', ...Array(4).fill('skeleton call'), 'overview_kept', 'detail call']);
+      expect(gapTopic(skeletons(events)[0].partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+      expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+      const entries = events.filter(e => e.phase === 'log').map(e => e.entry);
+      expect(entries.filter(e => /not admitted yet/.test(e.text)).map(e => e.text.match(/retrying in (\S+ s) \((try \d of \d)\)/).slice(1).join(', ')))
+        .toEqual(['1 s, try 1 of 3', '2 s, try 2 of 3', '1 s, try 1 of 3', '2 s, try 2 of 3', '4 s, try 3 of 3']);
+      expect(entries.some(e => /second overview failed \(limit\); keeping the first, with 1 turn under/.test(e.text))).toBe(true);
+      expect(entries.some(e => e.level === 'error')).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports and waits the rest of the pacing gap when it is longer than the admission backoff', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const begun = Date.now();
+      const starts = [];
+      const scripted = scriptedGlance([admissionRefusal(), skeletonReply]);
+      const { events, run } = recorded(async (...args) => {
+        if (args[4].task === 'skeleton') starts.push((Date.now() - begun) / 1000);
+        await new Promise(resolve => setTimeout(resolve, 2_000)); // the refusal takes 2 s of the 10 s gap
+        return scripted(...args);
+      }, { intervalMs: 10_000, admissionRetryMs: 1_000, admissionBudgetMs: 6_000, detail: 'none' });
+      await vi.runAllTimersAsync();
+      await run;
+      expect(starts).toEqual([0, 10]);
+      expect(events.some(e => e.phase === 'log' && /not admitted yet .*retrying in 8 s \(try 1 of 3\)/.test(e.entry.text))).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('announces a refused overview once, before its re-ask, and no other outcome', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const phases = async steps => {
+      const { events, run } = recorded(scriptedGlance(steps), { detail: 'none', admissionRetryMs: 1, admissionBudgetMs: 3 });
+      await run.catch(() => {});
+      return events.filter(e => ['CALL', 'glance_refused'].includes(e.phase)).map(e => e.phase);
+    };
+    expect(await phases([refusal(), skeletonReply])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([refusal(), refusal()])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([noIntro, refusal()])).toEqual(['CALL', 'CALL']);
+    expect(await phases([new Error('provider down')])).toEqual(['CALL']);
+    expect(await phases([admissionRefusal(), skeletonReply])).toEqual(['CALL', 'CALL']);
+  });
+
+  // The stubs above throw hand-made errors. These run the real browser client, so the fields the pipeline reads
+  // (status, code, validationStage, validationRule, stopReason) are the ones the client really sets. A rejection is
+  // built from a real validator error by the Worker's own function; the other Worker replies are written out here.
+  describe('with the errors the real client builds', () => {
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const sse = body => new Response(`event: stage\ndata: {"stage":"admitted"}\n\nevent: error\ndata: ${JSON.stringify(body)}\n\n`,
+      { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    const rejection = (text, stopReason = 'end_turn') => {
+      let error;
+      try { recordingThreadsFromGeneratedText(source, text, { task: 'skeleton' }); } catch (e) { error = e; }
+      return { code: 'invalid_completion', error: 'No map was saved.', ...invalidCompletionDetails(error, { anthropic: true, maxTokens: 9_000,
+        completion: { stop_reason: stopReason, usage: { input_tokens: 10, output_tokens: 5 } }, response: new Response('') }) };
+    };
+    const noParent = () => skeletonReply().replace('"parent_id":{"semantic_level":4,"id":"life"}', '"parent_id":{"semantic_level":4,"id":"nowhere"}');
+    const rejected = rejection(noParent());
+    const atLimit = () => json(429, { code: 'attempt_limit', error: 'The shared generation limit is reached (the lifetime limit of 9 attempts) or another attempt is starting. Wait before retrying.' });
+    const run = async (steps, over = {}) => {
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+      const requests = [], events = [];
+      vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push(body);
+        const step = steps[requests.length - 1];
+        if (step !== noIntro && step !== skeletonReply) return step();
+        const result = recordingThreadsFromGeneratedText(body.source, step(), { task: body.task });
+        return json(200, { request_id: crypto.randomUUID(), backend: 'anthropic', model: 'claude-synthetic', artifact: result.bundle });
+      }));
+      try {
+        const outcome = await runGlanceDetailPipeline({ source, routes: [{ backend: 'anthropic' }], intervalMs: 0, detail: 'none',
+          admissionRetryMs: 1, admissionBudgetMs: 3, onProgress: e => events.push(e), ...over }).catch(e => e);
+        return { outcome, requests, events, notes: requests.map(r => r.guidance || '') };
+      } finally { vi.unstubAllGlobals(); }
+    };
+
+    it.each([['a JSON reply', () => json(502, rejected)], ['a streamed error', () => sse({ status: 502, ...rejected })]])(
+      're-asks a rejected overview that arrives as %s, naming the rule', async (_how, step) => {
+        const { outcome, notes, events } = await run([step, skeletonReply]);
+        expect(noParent()).not.toBe(skeletonReply());
+        expect(notes).toHaveLength(2);
+        expect(notes[1]).toMatch(/^Your previous overview was refused at hierarchy\/parent_missing\./);
+        expect(gapTopic(outcome.bundle)).toBeUndefined();
+        expect(events.some(e => e.phase === 'glance_refused')).toBe(true);
+      });
+
+    it.each([
+      ['a reply cut off at the output limit', () => json(502, rejection(noParent(), 'max_tokens'))],
+      ['a provider that rate-limits, which is not the Site refusing admission', () => json(502, { code: 'provider_refused', error: 'x', upstream_status: 429 })],
+      ['a rejection at a stage a re-ask cannot help', () => json(502, rejection('not JSON'))],
+      ['a provider that cannot be reached', () => json(502, { code: 'provider_unreachable', error: 'x' })],
+    ])('asks once only after %s', async (_what, step) => {
+      const { outcome, requests } = await run([step, skeletonReply]);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome.status).toBe(502);
+      expect(requests).toHaveLength(1);
+    });
+
+    it('retries a 429 from the Site, then fails with it when the budget is used up', async () => {
+      const ok = await run([atLimit, skeletonReply]);
+      expect(ok.requests).toHaveLength(2);
+      expect(gapTopic(ok.outcome.bundle)).toBeUndefined();
+      const never = await run([atLimit, atLimit, atLimit, atLimit]);
+      expect(never.requests).toHaveLength(3);
+      expect(never.outcome).toMatchObject({ status: 429 });
+      // ISSUES.md 2026-11-29: nothing the client passes on tells "limit reached" from "busy", so both are retried.
+      expect(never.outcome.code).toBeUndefined();
+      expect(never.outcome.message).toMatch(/limit is reached or another attempt is starting/);
+    });
+
+    it.each([['rejected', () => json(502, rejected)], ['never admitted', atLimit]])(
+      'keeps the first overview when the real client reports the coverage re-ask %s', async (_what, step) => {
+        const { outcome, events, notes } = await run([noIntro, step, step, step]);
+        expect(notes[1]).toMatch(/^Your previous overview left 1 utterance in no topic: utterance-0001\. /);
+        expect(gapTopic(outcome.bundle).source_ref.utterance_ids).toEqual([u(1)]);
+        expect(events.filter(e => e.phase === 'overview_kept')).toHaveLength(1);
+        expect(events.some(e => e.phase === 'glance_refused')).toBe(false);
+      });
   });
 
   it('names at most eight uncovered ranges and stays within the guidance limit', () => {

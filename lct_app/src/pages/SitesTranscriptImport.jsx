@@ -209,6 +209,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
             return;
           }
 
+          // A refused overview is not part of any map: its streamed names go at once, before the wait for its re-ask.
+          if (event.phase === 'glance_refused') { setLiveNodes([]); return; }
           setProgress(event);
           // Names streamed by one overview reply do not belong to another: drop them when a re-ask starts or is discarded.
           if ((event.phase === 'glance' && event.reasking) || event.phase === 'overview_kept') setLiveNodes([]);
@@ -249,7 +251,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           .finally(() => { if (epistemicRef.current === epistemicController) epistemicRef.current = null; });
       }
     } catch (cause) {
-      setProgress(current => ({ ...current, phase: 'stopped' }));
+      setProgress(current => ({ ...current, phase: 'stopped', stoppedIn: current.phase }));
       setStreamStats(null);
       if (cause?.name === 'AbortError') {
         appendLog('Cancelled by user.');
@@ -264,9 +266,12 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     }
   }
 
+  // An overview of this run is on the page, also when the run stopped before its first detail call.
+  const overviewIn = Boolean(progress?.reasking)
+    || ['skeleton', 'overview_kept', 'detail', 'done'].includes(progress?.phase === 'stopped' ? progress.stoppedIn : progress?.phase);
   const percent = !progress ? 0 : progress.phase === 'done' ? 100
     : progress.totalSegments ? 10 + Math.round(90 * (progress.completedSegments || 0) / progress.totalSegments)
-      : ['skeleton', 'overview_kept', 'detail'].includes(progress.phase) || progress.reasking ? 10 : 0;
+      : overviewIn ? 10 : 0;
   const overviewReady = `Overview ready${progress?.model ? ` (${progress.model})` : ''}.`;
   const progressText = !progress ? '' : progress.reasking && progress.phase !== 'stopped' ? 'Overview ready. Asking once more about the turns it left out…' : {
     starting: 'Starting…',
@@ -279,7 +284,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     done: `Map complete${served ? ` via ${served}` : ''}.`,
     stopped: progress.totalSegments
       ? `Stopped after ${progress.completedSegments || 0} of ${progress.totalSegments} topic groups. The overview is kept.`
-      : progress.reasking ? 'Stopped while asking again about the turns the overview left out. The overview is kept.' : 'Stopped before the overview finished.',
+      : progress.reasking ? 'Stopped while asking again about the turns the overview left out. The overview is kept.'
+        : overviewIn ? 'Stopped before detail started. The overview is kept.' : 'Stopped before the overview finished.',
   }[progress.phase] || '';
 
   return (
@@ -334,7 +340,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       <label className="flex items-start gap-3 text-sm leading-6">
         <input type="checkbox" className="mt-1" checked={consent} disabled={running || !status?.enabled}
           onChange={event => setConsentRoutes(event.target.checked ? routes : null)} />
-        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript for the overview, and a second time if the first reply is refused or leaves turns out{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}.
+        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript for the overview, and again if the first reply is rejected or leaves turns out{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}. If a provider refuses a request, the same content goes to the next one listed.
       </label>
 
       <div className="flex flex-wrap gap-2">
