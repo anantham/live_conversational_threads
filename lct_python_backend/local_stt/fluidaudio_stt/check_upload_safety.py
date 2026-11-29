@@ -254,9 +254,11 @@ def check_oversized(target, args, assets):
     alive, _ = healthy(target)
     report(reply.status == 413 and alive, "oversized_upload_refused",
            f"{args.max_upload_mb + 1} MiB upload (limit {args.max_upload_mb} MiB) -> {reply.describe()}; server alive after: {alive}")
-    report("access-control-allow-origin:" in reply.head, "oversized_refusal_readable_by_a_page",
+    # Only a 413 counts: any other reply that happens to carry the header (a 500, a 415) is not this refusal.
+    readable = reply.status == 413 and "access-control-allow-origin:" in reply.head
+    report(readable, "oversized_refusal_readable_by_a_page",
            "the 413 carries the CORS header a browser page needs to read it"
-           if "access-control-allow-origin:" in reply.head else f"the refusal has no Access-Control-Allow-Origin: {reply.head!r}")
+           if readable else f"expected a 413 with Access-Control-Allow-Origin, got {reply.describe()}: {reply.head!r}")
 
 
 def check_overlong(target, args, assets):

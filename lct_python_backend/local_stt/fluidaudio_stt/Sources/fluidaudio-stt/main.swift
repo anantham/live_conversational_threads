@@ -6,9 +6,10 @@ import AVFoundation
 // fluidaudio-stt: an HTTP speech-to-text server (Parakeet ASR, optional speaker diarization).
 //
 // There is no authentication. Whoever can open a connection to the port can use every route, and an
-// Authorization header is accepted and ignored. What protects the service is where it listens (the tailnet)
-// and the limits below: an upload is only ever read as its own audio, and its size, its length and the time
-// spent converting it are bounded. See README.md, and check_upload_safety.py for the checks that prove them.
+// Authorization header is accepted and ignored. Unless FLUIDAUDIO_STT_BIND_ADDRESS is set it listens on every
+// interface, so what keeps others out is the network it is on (the tailnet, the machine's firewall), not this
+// program. What this program does guarantee are the limits below: an upload is only ever read as its own
+// audio, and its size, its length and the time spent converting it are bounded. See README.md, and check_upload_safety.py for the checks that prove them.
 
 // MARK: - Configuration
 
