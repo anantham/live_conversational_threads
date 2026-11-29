@@ -10,6 +10,12 @@
 // - Personal user keys never consume the shared USD budget.
 // - Amounts are dollars to four decimals. The reservation and the status routes apply one test, rounded to
 //   that grid, so a reservation that fills the cap exactly is admitted and the two never disagree.
+// - A map reservation is usually many times the real cost and is replaced when the call settles. A request
+//   refused only because of reservations of map calls that may still be running is "busy" (try again), not
+//   "reached". A reservation older than a Worker can run (STALE_ATTEMPT_MS) counts as spent.
+// - A settled cost is never recorded below what the provider reported.
+
+import { STALE_ATTEMPT_MS } from '../src/services/cloud/generationDeadlines.js';
 
 const SONIOX_USD_PER_HOUR = 0.12;
 const round4 = value => Math.round(value * 10_000) / 10_000;
@@ -71,24 +77,33 @@ export function estimateMapReserveUsd(inputChars = 0, maxOutputTokens = 4096) {
   return Math.max(0.01, round4((inTokens * 5 + outTokens * 25) / 1_000_000));
 }
 
-// The least a site-key map call can reserve: no input and the shorter output cap. Status and health test
-// the budget against this, so they say "no" only when no site-key call at all could be admitted.
-export const smallestMapReserveUsd = policy => estimateMapReserveUsd(0, policy?.maxTokens);
+/**
+ * What counts toward the cap in the window, and how much of it is held by map calls that may still be running:
+ * reserved, not settled, and younger than a Worker can run. A transcription session is never settled, so its
+ * reserve is its cost and is never a hold.
+ */
+async function readLedger(env, policy, now) {
+  const since = policy.windowMs ? now - policy.windowMs : 0;
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(COALESCE(actual_usd, reserved_usd)), 0) AS spent,
+            COALESCE(SUM(CASE WHEN kind = 'map' AND actual_usd IS NULL AND created_at > ? THEN reserved_usd ELSE 0 END), 0) AS held
+     FROM lct_shared_budget_ledger WHERE created_at > ?`,
+  ).bind(now - STALE_ATTEMPT_MS, since).first();
+  const spentUsd = round4(Math.max(0, Number(row?.spent) || 0));
+  return { spentUsd, heldUsd: Math.min(spentUsd, round4(Math.max(0, Number(row?.held) || 0))) };
+}
+
+// Refused now, but it would fit without the map calls still in progress: the budget is held, not used up.
+const heldOnly = (ledger, reserve, limitUsd) => ledger.heldUsd > 0 && round4(ledger.spentUsd - ledger.heldUsd + reserve) <= limitUsd;
 
 export async function readSharedBudget(env, now = Date.now()) {
   const policy = sharedBudgetPolicy(env);
   if (!policy.enabled) return null;
-  const since = policy.windowMs ? now - policy.windowMs : 0;
-  const row = await env.DB.prepare(
-    `SELECT COALESCE(SUM(COALESCE(actual_usd, reserved_usd)), 0) AS spent
-     FROM lct_shared_budget_ledger WHERE created_at > ?`,
-  ).bind(since).first();
-  const spentUsd = round4(Math.max(0, Number(row?.spent) || 0));
-  const remainingUsd = round4(Math.max(0, policy.limitUsd - spentUsd));
+  const { spentUsd } = await readLedger(env, policy, now);
   return {
     limit_usd: policy.limitUsd,
     spent_usd: spentUsd,
-    remaining_usd: remainingUsd,
+    remaining_usd: round4(Math.max(0, policy.limitUsd - spentUsd)),
     window_hours: policy.windowHours,
   };
 }
@@ -115,7 +130,10 @@ export async function reserveSharedBudget(env, { id, kind, provider, reservedUsd
     if (missingLedger(error)) return { admitted: false, unavailable: true };
     throw error;
   }
-  return { admitted: Boolean(row), limitUsd: policy.limitUsd, reservedUsd: reserve };
+  if (row) return { admitted: true, limitUsd: policy.limitUsd, reservedUsd: reserve };
+  // Only the wording and the caller's retry depend on this second read; the refusal above already stands.
+  const busy = heldOnly(await readLedger(env, policy, now), reserve, policy.limitUsd);
+  return { admitted: false, limitUsd: policy.limitUsd, reservedUsd: reserve, ...(busy ? { busy: true } : {}) };
 }
 
 /**
@@ -130,28 +148,35 @@ export function budgetRefusal(check, { personalKeys = false } = {}) {
   if (check.unavailable) {
     return { status: 503, code: 'budget_unavailable', message: 'The shared budget is switched on but its storage does not exist yet (apply migration 0021). No provider request was made.' };
   }
+  if (check.busy) return { status: 429, code: 'budget_busy', message: BUDGET_BUSY_MESSAGE + ' No provider request was made. Try again in a minute or two.' };
   return { status: 429, code: 'budget_limit', message: budgetLimitMessage(check.limitUsd, personalKeys) };
 }
+
+const BUDGET_BUSY_MESSAGE = 'Other shared requests in progress are holding part of the shared budget.';
 
 /**
  * For the status and health routes: whether a shared call that reserves `reserveUsd` would pass the budget
  * now. It applies the reservation's own test, so a route never reports "available" for a call it would refuse.
- * `state` is 'off' (no budget), 'ok', 'reached', 'invalid' (the setting cannot be read) or 'unavailable'
- * (the ledger cannot be read); `budget` holds the figures to show, and `message` says why not.
+ * `state` is 'off' (no budget), 'ok', 'busy' (it would fit but for map calls still in progress), 'reached',
+ * 'invalid' (the setting cannot be read) or 'unavailable' (the ledger cannot be read).
+ * `usable`: such a call would be admitted now. `open`: it would be, now or once the calls in progress settle;
+ * false only for a budget that is used up or paused. `budget` holds the figures to show; `message` says why not.
  */
 export async function sharedBudgetStatus(env, reserveUsd, now = Date.now()) {
   const policy = sharedBudgetPolicy(env);
-  if (!policy.valid) return { usable: false, state: 'invalid', budget: null, message: 'Shared calls are paused: the shared budget setting is not valid.' };
-  if (!policy.enabled) return { usable: true, state: 'off', budget: null, message: '' };
-  let budget;
-  try { budget = await readSharedBudget(env, now); } catch (error) {
+  if (!policy.valid) return { usable: false, open: false, state: 'invalid', budget: null, message: 'Shared calls are paused: the shared budget setting is not valid.' };
+  if (!policy.enabled) return { usable: true, open: true, state: 'off', budget: null, message: '' };
+  let ledger;
+  try { ledger = await readLedger(env, policy, now); } catch (error) {
     logBudget('the ledger could not be read for a status check', error);
-    return { usable: false, state: 'unavailable', budget: null, message: 'Shared calls are paused: the shared budget is switched on but its storage could not be read (apply migration 0021).' };
+    return { usable: false, open: false, state: 'unavailable', budget: null, message: 'Shared calls are paused: the shared budget is switched on but its storage could not be read (apply migration 0021).' };
   }
+  const budget = { limit_usd: policy.limitUsd, spent_usd: ledger.spentUsd,
+    remaining_usd: round4(Math.max(0, policy.limitUsd - ledger.spentUsd)), window_hours: policy.windowHours };
   const reserve = Math.max(0, round4(Number(reserveUsd) || 0));
-  return round4(budget.spent_usd + reserve) <= budget.limit_usd
-    ? { usable: true, state: 'ok', budget, message: '' }
-    : { usable: false, state: 'reached', budget, message: `The shared budget (${formatLimit(budget.limit_usd)}) has been reached.` };
+  if (round4(ledger.spentUsd + reserve) <= policy.limitUsd) return { usable: true, open: true, state: 'ok', budget, message: '' };
+  if (heldOnly(ledger, reserve, policy.limitUsd)) return { usable: false, open: true, state: 'busy', budget, message: BUDGET_BUSY_MESSAGE };
+  return { usable: false, open: false, state: 'reached', budget, message: `The shared budget (${formatLimit(policy.limitUsd)}) has been reached.` };
 }
 
 export async function settleSharedBudget(env, { id, actualUsd, now = Date.now() }) {
@@ -160,12 +185,13 @@ export async function settleSharedBudget(env, { id, actualUsd, now = Date.now() 
   const clean = Number(actualUsd);
   if (!Number.isFinite(clean) || clean < 0) return;
   try {
+    // Rounded up to the grid: the ledger never records less than the provider reported.
     await env.DB.prepare(
       'UPDATE lct_shared_budget_ledger SET actual_usd = ?, settled_at = ? WHERE id = ?',
-    ).bind(round4(clean), now, id).run();
+    ).bind(ceil4(clean), now, id).run();
   } catch (error) {
-    // The reservation then stays at its full amount (the cap errs toward spending less). A finished
-    // response is never broken by this, but the failure is not silent.
+    // The reservation then stays at its full amount. That is usually more than the cost, but a reported cost
+    // above the estimate is lost here. A finished response is never broken by this, and the failure is logged.
     logBudget('a call could not be settled and keeps its full reservation', error);
   }
 }

@@ -140,7 +140,9 @@ export async function handleSoniox(request, env) {
       if (env.LCT_SONIOX_DEBUG === 'true') logStatusCapabilities(request);
       // Not enabled whenever a shared session would be refused for the budget: it cannot cover one session,
       // the setting is not valid, or its table is missing. A personal key is reported apart (personal_enabled).
-      const { usable: budgetOk, budget, message: budgetMessage } = await sharedBudgetStatus(env, estimateSttReserveUsd(managed.maxSessionSeconds));
+      // A budget briefly held by map calls in progress does not switch transcription off: a session asked for
+      // in that moment is refused as "busy".
+      const { open: budgetOk, budget, message: budgetMessage } = await sharedBudgetStatus(env, estimateSttReserveUsd(managed.maxSessionSeconds));
       return sonioxJSON(200, {
         enabled: managed.enabled && budgetOk, audience: managed.audience, max_session_seconds: managed.maxSessionSeconds,
         ...(personalEnabled ? { personal_enabled: true } : {}),

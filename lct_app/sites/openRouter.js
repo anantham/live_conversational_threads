@@ -1,7 +1,7 @@
 import { buildOpenRouterGenerationRequest, recordingThreadsFromOpenRouterResponse } from '../src/services/cloud/openRouterGeneration.js';
 import { resolveIdentity } from './auth.js';
 import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, attemptLimitReached, outputCapFor } from './openRouterPolicy.js';
-import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus, smallestMapReserveUsd } from './sharedBudget.js';
+import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus } from './sharedBudget.js';
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { MAP_INPUT_WINDOW_MS, MAP_PROVIDER_WINDOW_MS } from '../src/services/cloud/generationDeadlines.js';
 import { mapStructure } from '../src/services/cloud/mapStructure.js';
@@ -30,7 +30,8 @@ const PROVIDER_STATUSES = new Set(['INVALID_ARGUMENT', 'UNAUTHENTICATED', 'PERMI
 // (400-403), is transient (429), or may follow provider work (502), so it never falls back.
 const ROUTE_UNAVAILABLE = new Set([404, 503]);
 // Refusals that come before any provider work, so a call that ends in one cannot have been billed.
-// 5xx replies may follow provider work and stay uncertain.
+// 5xx replies may follow provider work and stay uncertain. That includes 503: OpenRouter sends it when no
+// provider took the request (hence the model fallback above), but Gemini and Anthropic send it for overload.
 const UNBILLED_REFUSALS = new Set([400, 401, 402, 403, 404, 429]);
 
 // Public reason for a refusal, from the status code alone: provider bodies never reach the browser.
@@ -254,6 +255,26 @@ function orderedPolicies(routes, env) {
   });
 }
 
+// One finalized turn: the smallest source a map can be asked for.
+const SMALLEST_SOURCE = Object.freeze({ recordingId: 'smallest-request', startedAt: 0, complete: true,
+  finalTokens: Object.freeze([Object.freeze({ text: 'a', speaker: '1', startMs: 0, endMs: 1 })]) });
+
+/**
+ * The least a site-key request that starts a map can reserve on this route: one turn, the short output cap,
+ * and whichever of the two starting tasks (one-pass map, skeleton) has the shorter prompt. The request is
+ * built the way a real one is, so its fixed prompt and schema are counted. Status and health test the budget
+ * against it: they say "no" exactly when no map can be started. A longer transcript reserves more and can
+ * still be refused, before anything is counted. A route that is not set up cannot build a request; it gets
+ * the output cap alone (such a route is reported as not enabled anyway).
+ */
+export function smallestMapReserveUsd(policy) {
+  try {
+    const sizes = [{}, { task: 'skeleton' }].map(context =>
+      JSON.stringify(generationWires(policy, SMALLEST_SOURCE, policy.maxTokens, undefined, context)[0]).length);
+    return estimateMapReserveUsd(Math.min(...sizes), policy.maxTokens);
+  } catch { return estimateMapReserveUsd(0, policy?.maxTokens); }
+}
+
 async function generate(request, env, defaultPolicy, diagnostic = false) {
   const ordered = !defaultPolicy;
   const consentHeader = diagnostic ? 'x-lct-claude-diagnostic' : ordered ? 'x-lct-map-consent' : defaultPolicy.consentHeader;
@@ -302,33 +323,45 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
   if (request.signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was cancelled before an attempt was requested.');
 
   const id = crypto.randomUUID(), now = Date.now();
-  // The shared budget is reserved before an attempt is admitted, so a request the budget refuses (or whose
-  // budget storage is missing) counts no attempt and holds no concurrency slot. If admission then refuses,
-  // the reservation is given back: no provider was called. Only site-key wires concern the budget.
+  // Only site-key wires concern the shared budget, and it is reserved only when a site-key call is about to
+  // be made: here, before admission, when the order starts with the site key, so a request the budget refuses
+  // (or whose budget storage is missing) counts no attempt and holds no concurrency slot; and later, in
+  // executeWires, when the visitor's own key comes first and the site key is only reached if theirs is refused.
+  // While their own key is working, nothing is reserved and nobody else is refused for it.
   const firstSiteWire = wires.find(wire => !wire.policy.personal);
-  let usesSharedKey = Boolean(firstSiteWire);
-  if (usesSharedKey) {
-    const personalKeys = env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true';
+  const personalKeys = env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true';
+  let reserved = false;        // a ledger row exists for this request
+  let budgetRefused = false;   // the budget refused this request's site-key call: no site-key wire is asked
+  async function reserveForSiteKey() {
     const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'map', provider: firstSiteWire.policy.backend,
-      reservedUsd: estimateMapReserveUsd(JSON.stringify(firstSiteWire.body).length, maxTokens), now }), { personalKeys });
+      reservedUsd: estimateMapReserveUsd(JSON.stringify(firstSiteWire.body).length, maxTokens), now: Date.now() }), { personalKeys });
+    reserved = !refusal;
+    budgetRefused = Boolean(refusal);
+    return refusal;
+  }
+  if (firstSiteWire && !wires[0].policy.personal) {
+    const refusal = await reserveForSiteKey();
     if (refusal) {
       // The budget cannot cover a site-key call. A chain that also has the user's own key goes on with that
       // key alone; only a chain with nothing else is refused.
       wires = wires.filter(wire => wire.policy.personal);
       if (!wires.length) throw new OpenRouterError(refusal.status, refusal.code, refusal.message, { personal_keys: personalKeys });
-      usesSharedKey = false;
     }
   }
   // What the ledger may learn from this request: site-key calls only, never a call the user's own key paid for.
   const siteSpend = { calls: 0, unbilled: 0, costUsd: null };
   async function reconcileSharedBudget() {
-    if (!usesSharedKey) return;
+    if (!reserved) return;
     // A reported cost is the spend (at most one call per request returns a reply).
     if (siteSpend.costUsd != null) return settleSharedBudget(env, { id, actualUsd: siteSpend.costUsd });
     // No site-key call could have been billed: none was made, or each was refused before any work.
     if (siteSpend.calls === siteSpend.unbilled) return settleSharedBudget(env, { id, actualUsd: 0 });
     // Otherwise the site key may have been billed an amount nobody reported: the reservation stands.
   }
+  // An order that can reach the site key is admitted at the site key's pacing, whichever route is first:
+  // their own key may be refused, and the next call is then made with the Site's. Only an order made entirely
+  // of the visitor's own keys gets the personal pacing.
+  const pacing = policies.find(candidate => !candidate.personal) ?? policy;
   const { countSince, liveSince } = admissionCutoffs(policy, now);
   const countGuard = policy.attemptLimitEnabled
     ? '(SELECT COUNT(*) FROM lct_openrouter_attempts WHERE created_at > ?) < ? AND '
@@ -340,18 +373,18 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
     SELECT ?, ?, ? WHERE ${countGuard}NOT EXISTS (SELECT 1 FROM lct_openrouter_attempts WHERE created_at > ?)
       AND (SELECT COUNT(*) FROM lct_openrouter_attempts
            WHERE completed_at IS NULL AND recovery_released_at IS NULL AND created_at > ?) ${env.LCT_REPLAY_TEST_RECORDING_ID ? "+ (SELECT COUNT(*) FROM lct_audio_replay_attempts WHERE kind = 'map' AND state IN ('reserved','dispatching','uncertain'))" : ''} < ?
-    RETURNING id`).bind(id, now, maxTokens, ...countArgs, now - policy.admissionIntervalMs, liveSince, policy.maxConcurrent).first();
+    RETURNING id`).bind(id, now, maxTokens, ...countArgs, now - pacing.admissionIntervalMs, liveSince, pacing.maxConcurrent).first();
   } catch (error) {
     // A long cap set before migration 0019 widened the ledger: fail clearly, before any provider call.
-    if (usesSharedKey) await releaseSharedBudget(env, { id });
+    if (reserved) await releaseSharedBudget(env, { id });
     if (/CHECK constraint failed/i.test(String(error?.message))) {
       throw new OpenRouterError(503, 'schema_unavailable', 'Generation admission storage does not yet allow this output cap (apply migration 0019). No provider request was made.');
     }
     throw error;
   }
   if (!admitted) {
-    if (usesSharedKey) await releaseSharedBudget(env, { id });
-    throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(policy)} Wait before retrying.`);
+    if (reserved) await releaseSharedBudget(env, { id });
+    throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(pacing)} Wait before retrying.`);
   }
 
 // The browser-facing usage of an accepted reply: the same token counts as usageOf, plus total and cost.
@@ -385,6 +418,9 @@ function extractResponseUsage(completion, anthropic) {
     for (const [index, { policy, body }] of wires.entries()) {
       const authKey = `${policy.backend}:${policy.key}`;
       if (failedAuthKeys.has(authKey)) continue;
+      // The visitor's own key came first and did not answer. The Site's key is asked only if the shared budget
+      // covers the call; if not, its wires are passed over and the request ends with what their key returned.
+      if (!policy.personal && (budgetRefused || (!reserved && await reserveForSiteKey()))) continue;
       const anthropic = policy.backend === 'anthropic';
       const authentication = anthropic ? anthropicHeaders(policy.key) : { Authorization: `Bearer ${policy.key}` };
       const callStarted = Date.now();
@@ -608,11 +644,13 @@ async function handleMapSettings(request, env, path) {
     try { admission = await readOpenRouterAdmission(env, shared); } catch { /* Capacity is unavailable. */ }
     // `available` is capacity, which applies to every route. The shared budget concerns site-key routes only
     // and has its own flag, so a visitor using their own key is not told generation is unavailable.
-    const { usable: budgetOk, budget } = await sharedBudgetStatus(env, smallestMapReserveUsd(shared));
+    // The flag is false only for a budget that is used up or paused. A budget briefly held by calls in
+    // progress stays true: such a request is refused as "busy" and the browser tries again.
+    const { open: budgetOpen, budget } = await sharedBudgetStatus(env, smallestMapReserveUsd(shared));
     const ready = Boolean(admission && shared.audience && shared.attemptLimitConfigured && shared.longMaxTokens
       && !attemptLimitReached(shared, admission.attempts) && admission.unresolved < shared.maxConcurrent
       && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs));
-    return openRouterJSON(200, { available: ready, shared_budget_available: budgetOk,
+    return openRouterJSON(200, { available: ready, shared_budget_available: budgetOpen,
       audience: shared.audience, attempt_limit_enabled: shared.attemptLimitEnabled,
       personal: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true',
       ...(budget ? { budget } : {}),
@@ -641,7 +679,7 @@ export async function handleOpenRouter(request, env) {
       const capacity = enabled && !attemptLimitReached(policy, admission.attempts) && admission.unresolved < policy.maxConcurrent
         && (admission.latest == null || admission.latest <= Date.now() - policy.admissionIntervalMs);
       const available = capacity && sharedBudget.usable;
-      return openRouterJSON(200, { enabled, available, shared_budget_available: sharedBudget.usable,
+      return openRouterJSON(200, { enabled, available, shared_budget_available: sharedBudget.open,
         configured: policy.configured, schema_ready: Boolean(admission),
         backend: policy.backend, audience: policy.audience, model: policy.model, fallback_models: policy.fallbackModels,
         provider: policy.provider, max_output_tokens: policy.maxTokens, long_max_output_tokens: policy.longMaxTokens,

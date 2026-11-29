@@ -60,11 +60,12 @@ describe('shared budget ledger', () => {
     expect(await reserveSharedBudget(env, { id: 'm1', kind: 'map', provider: 'openrouter', reservedUsd: 6, now: 1000 })).toMatchObject({ admitted: true });
     await settleSharedBudget(env, { id: 'm1', actualUsd: 0.25, now: 2000 });
     expect(await readSharedBudget(env, 2500)).toEqual({ limit_usd: 10, spent_usd: 0.25, remaining_usd: 9.75, window_hours: null });
-    expect(await reserve(env, 9.7)).toMatchObject({ admitted: true }); // 9.95 of 10
-    const refused = await reserve(env, 0.1);
+    // A transcription session: its reserve is its cost, so 9.95 of 10 is now spent.
+    expect(await reserveSharedBudget(env, { id: 's1', kind: 'stt', provider: 'soniox', reservedUsd: 9.7, now: 3000 })).toMatchObject({ admitted: true });
+    const refused = await reserve(env, 0.1, 4000);
     expect(refused.admitted).toBe(false);
     expect(budgetRefusal(refused)).toMatchObject({ status: 429, code: 'budget_limit' });
-    expect(rows().map(row => row.id)).toEqual(['m1', 'synthetic-1']); // a refused reservation leaves no row
+    expect(rows().map(row => row.id)).toEqual(['m1', 's1']); // a refused reservation leaves no row
   });
 
   // 0.1 + 0.2 is 0.30000000000000004 in binary floating point: the cap is in dollars and cents, so that fits 0.30.
@@ -74,6 +75,44 @@ describe('shared budget ledger', () => {
     expect(await reserve(env, 0.2)).toMatchObject({ admitted: true });
     expect(await readSharedBudget(env, 2000)).toMatchObject({ spent_usd: 0.3, remaining_usd: 0 });
     expect((await reserve(env, 0.0001)).admitted).toBe(false);
+  });
+
+  // A reservation is usually many times the real cost and is replaced when the call settles. A request refused
+  // only because of such holds is told "busy", and a hold that can no longer be running counts as spent.
+  it('tells a budget held by map calls in progress apart from a budget that is used up', async () => {
+    const env = settings('1');
+    expect(await reserve(env, 0.9, 1000)).toMatchObject({ admitted: true });
+    expect(await reserve(env, 0.2, 2000)).toMatchObject({ admitted: false, busy: true });
+    expect(budgetRefusal(await reserve(env, 0.2, 2000))).toMatchObject({ status: 429, code: 'budget_busy' });
+    // Five minutes on the first call cannot still be running: unsettled, it is counted as spent.
+    const late = await reserve(env, 0.2, 1000 + 300_001);
+    expect(late.admitted).toBe(false);
+    expect(late.busy).toBeUndefined();
+    expect(budgetRefusal(late)).toMatchObject({ status: 429, code: 'budget_limit' });
+  });
+
+  it('never calls a settled call or a transcription session a hold', async () => {
+    const env = settings('1');
+    await reserveSharedBudget(env, { id: 'paid', kind: 'map', provider: 'synthetic', reservedUsd: 0.95, now: 1000 });
+    await settleSharedBudget(env, { id: 'paid', actualUsd: 0.9, now: 1500 });
+    expect((await reserve(env, 0.2, 2000)).busy).toBeUndefined(); // 0.9 was really spent
+    sqlite.exec('DELETE FROM lct_shared_budget_ledger');
+    await reserveSharedBudget(env, { id: 'session', kind: 'stt', provider: 'soniox', reservedUsd: 0.9, now: 1000 });
+    expect((await reserve(env, 0.2, 2000)).busy).toBeUndefined(); // a session is never settled: its reserve is its cost
+    sqlite.exec('DELETE FROM lct_shared_budget_ledger');
+    await reserveSharedBudget(env, { id: 'running', kind: 'map', provider: 'synthetic', reservedUsd: 0.5, now: 1000 });
+    await reserveSharedBudget(env, { id: 'paid', kind: 'map', provider: 'synthetic', reservedUsd: 0.45, now: 1000 });
+    await settleSharedBudget(env, { id: 'paid', actualUsd: 0.45, now: 1500 });
+    // 0.45 spent and 0.5 held: 0.6 does not fit even without the hold, so this is the cap, not a hold.
+    expect((await reserve(env, 0.6, 2000)).busy).toBeUndefined();
+    expect((await reserve(env, 0.5, 2000)).busy).toBe(true);
+  });
+
+  it('never settles a call below the cost the provider reported', async () => {
+    const env = settings('1');
+    await reserveSharedBudget(env, { id: 'tiny', kind: 'map', provider: 'synthetic', reservedUsd: 0.05, now: 1000 });
+    await settleSharedBudget(env, { id: 'tiny', actualUsd: 0.00004, now: 1500 });
+    expect(rows()).toEqual([{ id: 'tiny', reserved_usd: 0.05, actual_usd: 0.0001 }]);
   });
 
   it('counts only spending inside the window', async () => {
@@ -113,12 +152,21 @@ describe('shared budget status', () => {
         sqlite.exec('DELETE FROM lct_shared_budget_ledger');
         const env = settings('1');
         if (spent) expect(await reserve(env, spent)).toMatchObject({ admitted: true });
+        if (spent) await settleSharedBudget(env, { id: `synthetic-${next}`, actualUsd: spent, now: 1500 }); // really spent, not held
         const status = await sharedBudgetStatus(env, size, 2000);
         const admitted = (await reserve(env, size, 2000)).admitted;
         expect({ spent, size, usable: status.usable }).toEqual({ spent, size, usable: admitted });
         expect(status.state).toBe(admitted ? 'ok' : 'reached');
       }
     }
+  });
+
+  it('says busy, with the same test as the reservation, while map calls in progress hold the difference', async () => {
+    const env = settings('1');
+    await reserveSharedBudget(env, { id: 'running', kind: 'map', provider: 'synthetic', reservedUsd: 0.9, now: 1000 });
+    expect(await sharedBudgetStatus(env, 0.2, 2000)).toMatchObject({ usable: false, state: 'busy' });
+    expect(await sharedBudgetStatus(env, 0.05, 2000)).toMatchObject({ usable: true, state: 'ok' });
+    expect(await sharedBudgetStatus(env, 0.2, 1000 + 300_001)).toMatchObject({ usable: false, state: 'reached' });
   });
 
   it('names why shared calls cannot pass: no budget, not valid, or storage missing', async () => {

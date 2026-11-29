@@ -149,8 +149,9 @@ export const audioReplayAttempts = sqliteTable('lct_audio_replay_attempts', {
   check('audio_replay_attempt_state', sql`${t.state} in ('reserved','dispatching','completed','uncertain')`),
   check('audio_replay_input', sql`${t.inputBytes} >= 0 and ${t.inputBytes} <= 131072 and ${t.sourceEndMs} >= 0`)]);
 
-// Shared-key spending ledger (sites/sharedBudget.js): one row per site-key provider call, reserved at an
-// estimated cost before the call and settled to the provider's reported cost after it, when one is reported.
+// Shared-key spending ledger (sites/sharedBudget.js): one row per request that reaches a site key (a map
+// request, whatever number of models it tries, or a transcription session), reserved at an estimated cost
+// before the call and settled to the provider's reported cost after it, when one is reported.
 // The estimate is not a worst case (sites/README.md, "Shared USD budget"). Amounts and timestamps only; no
 // user content and no user identity.
 export const sharedBudgetLedger = sqliteTable('lct_shared_budget_ledger', {
