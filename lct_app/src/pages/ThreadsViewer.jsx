@@ -14,7 +14,7 @@ import PublicDriveThreadsGate from "../components/threads/PublicDriveThreadsGate
 import ThreadsViewerHeader from "../components/threads/ThreadsViewerHeader";
 import ThreadsViewerToolbar from "../components/threads/ThreadsViewerToolbar";
 import SpatialLandscapeCanvas from "../components/threads/SpatialLandscapeCanvas";
-import LostSaveAlert from "../components/threads/LostSaveAlert";
+import { reportLostSave } from "../services/lostSaveNotices";
 import { buildViewerFindGroups } from "../components/threads/viewerFindModel";
 import { buildConversationSearchDocuments } from "../services/conversationSearch";
 import { buildSpeakerContributions } from "../components/graph/speakerContributions";
@@ -78,15 +78,10 @@ const SHARE_LINK_ERRORS = {
 };
 
 export default function ThreadsViewer({ privateBundle, onPrivateClose }) {
-  // Held above the viewer's layouts, so it shows whichever map (or none) is open by then.
-  const [lostSave, setLostSave] = useState("");
-  return <CardDisplayProvider>
-    <ThreadsViewerContent privateBundle={privateBundle} onPrivateClose={onPrivateClose} onLostSave={setLostSave} />
-    <LostSaveAlert message={lostSave} onDismiss={() => setLostSave("")} />
-  </CardDisplayProvider>;
+  return <CardDisplayProvider><ThreadsViewerContent privateBundle={privateBundle} onPrivateClose={onPrivateClose} /></CardDisplayProvider>;
 }
 
-function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
+function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const privateMode = privateBundle !== undefined;
   const dataProvider = useDataProvider();
   const sitesRuntime = useSitesRuntime();
@@ -112,15 +107,16 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
   // always the latest map and `mapEpochRef` changes exactly when a different map (or none) is shown.
   const bundleRef = useRef(null);
   const mapEpochRef = useRef(0);
-  // Changes only when a different map (or none) is shown. Unlike the epoch it ignores unmounting, which
-  // StrictMode imitates on mount while the opening save is already running.
-  const shownMapRef = useRef(0);
+  // A new object each time a different map (or none) is shown; it counts that map's saves. Unlike the epoch
+  // it ignores unmounting, which StrictMode imitates on mount while the opening save is already running.
+  const shownMapRef = useRef({ saves: 0 });
+  const onScreenRef = useRef(true);
   const verifyControllerRef = useRef(null);
   const epistemicControllerRef = useRef(null);
   /** Show a different map, or none: cancels and forgets every background pass of the old one. */
   const replaceMap = useCallback((next) => {
     mapEpochRef.current += 1;
-    shownMapRef.current += 1;
+    shownMapRef.current = { saves: 0 };
     verifyControllerRef.current?.abort();
     epistemicControllerRef.current?.abort();
     verifyControllerRef.current = null;
@@ -137,10 +133,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
     setBundle(next);
   }, []);
   // Leaving the viewer is a switch to no map: results that arrive afterwards are dropped.
-  useEffect(() => () => {
-    mapEpochRef.current += 1;
-    verifyControllerRef.current?.abort();
-    epistemicControllerRef.current?.abort();
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+      mapEpochRef.current += 1;
+      verifyControllerRef.current?.abort();
+      epistemicControllerRef.current?.abort();
+    };
   }, []);
   const [graphNavigation, setGraphNavigation] = useState(null);
   const [graphRevision, setGraphRevision] = useState(0);
@@ -222,18 +222,21 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
   }, [focusMode]);
 
   // Every save on this device goes through here. The status line and link belong to the map that is shown,
-  // so a save that finishes after another map was opened (or none) leaves them alone. A failure then is
-  // still said, separately: that map's change is lost and it is no longer on screen to download.
+  // so a save that finishes after another map was opened (or none, or the viewer was left) leaves them
+  // alone. A failure then is still said, separately: that map is no longer on screen to download. Each save
+  // holds the whole map, so only a map's newest save speaks for it.
   const saveMap = useCallback((map, { saved, failed }, options) => {
     const shown = shownMapRef.current;
+    const save = (shown.saves += 1);
     void rememberThreadsArtifact(map, options).then((record) => {
-      if (shownMapRef.current === shown) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
+      if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
-      if (shownMapRef.current === shown) setLibraryStatus({ state: "error", message: failed(cause) });
-      else onLostSave(`“${map.conversation_title || map.conversation_name || "Untitled conversation"}”, which you had open before, could not be saved on this device. Anything not saved before is lost unless you downloaded it.`);
+      if (shown.saves !== save) return;
+      if (onScreenRef.current && shownMapRef.current === shown) setLibraryStatus({ state: "error", message: failed(cause) });
+      else reportLostSave(map.conversation_title || map.conversation_name || "Untitled conversation");
     });
-  }, [onLostSave]);
+  }, []);
 
   const ingest = useCallback((data, {
     sourceName = "",
@@ -700,7 +703,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
     if (!current || !epistemicRoutes.length || verifyingClaimId || epistemicRunning
       || verifyControllerRef.current || epistemicControllerRef.current) return false;
     if (findClaimIndex(current, claimId, claimText) < 0) {
-      setLibraryStatus((status) => ({ ...status, state: "error", message: "This claim could not be told apart from another one in this map. Nothing was sent. Run the lenses again to check it." }));
+      setLibraryStatus((status) => ({ ...status, state: "error", message: "This claim could not be matched to exactly one claim in this map. Nothing was sent. Run the lenses again to check it." }));
       return false;
     }
     const epoch = mapEpochRef.current;
@@ -1146,4 +1149,4 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
 }
 
 ThreadsViewer.propTypes = { privateBundle: PropTypes.object, onPrivateClose: PropTypes.func };
-ThreadsViewerContent.propTypes = { ...ThreadsViewer.propTypes, onLostSave: PropTypes.func.isRequired };
+ThreadsViewerContent.propTypes = ThreadsViewer.propTypes;

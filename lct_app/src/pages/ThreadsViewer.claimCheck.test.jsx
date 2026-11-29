@@ -49,7 +49,11 @@ vi.mock('../components/TimelineRibbon', () => ({ default: () => null }));
 const sourceStub = ({ onRenameSpeaker }) => <button type="button" onClick={() => onRenameSpeaker('fixture-a', 'Renamed')}>stub rename</button>;
 vi.mock('../components/threads/YouTubeSourcePanel', () => ({ default: props => sourceStub(props) }));
 vi.mock('../components/threads/TextSourcePanel', () => ({ default: props => sourceStub(props) }));
-import ThreadsViewer from './ThreadsViewer.jsx';
+import ThreadsViewerPage from './ThreadsViewer.jsx';
+import LostSaveAlert from '../components/threads/LostSaveAlert.jsx';
+import { dismissLostSaves } from '../services/lostSaveNotices.js';
+// As in main.jsx: the notice sits beside the page, so it outlives the viewer.
+const ThreadsViewer = () => <><ThreadsViewerPage /><LostSaveAlert /></>;
 
 const source = { recordingId: 'fixture-claim-check', startedAt: 1_790_000_000_000, complete: true,
   finalTokens: [{ text: 'The garden needs water.', speaker: 'fixture-a', startMs: 1000, endMs: 2000 },
@@ -64,7 +68,8 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   spies.remember = vi.fn(async () => ({ id: 'fixture-saved' }));
   spies.verify = vi.fn();
-  context.bundle = { ...createRecordingThreads({ ...source, graph }).bundle,
+  dismissLostSaves();
+  context.bundle = { ...createRecordingThreads({ ...source, graph }).bundle, conversation_title: 'First map',
     epistemic: { cruxes: [], normative_assumptions: [], factual_claims: [{ id: 'claim-1', node_id: 'garden', note: 'The garden needs water.' }] } };
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('No network request is expected'); }));
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
@@ -224,7 +229,7 @@ it.each(saves)('reports a failed late save of %s without changing the next map\'
   expect(host.textContent).toContain('Saved on this device');
   const alerts = [...host.querySelectorAll('[role="alert"]')].map(node => node.textContent);
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toContain(`“${context.bundle.conversation_title || 'Untitled conversation'}”`);
+  expect(alerts[0]).toContain(`“First map”`);
   expect(alerts[0]).toContain('could not be saved');
   await click('Dismiss');
   expect(host.querySelector('[role="alert"]')).toBeNull();
@@ -256,6 +261,62 @@ it('sends nothing when two claims cannot be told apart', async () => {
 });
 
 it('reports the opening save as this map\'s own under StrictMode, which runs cleanups once on mount', async () => {
+  const save = failing();
+  spies.remember.mockImplementation(() => save.promise);
   await act(async () => root.render(<StrictMode><ThreadsViewer /></StrictMode>));
+  expect(spies.remember).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain('Saving on this device');
+  await act(async () => save.resolve({ id: 'fixture-saved' }));
   expect(host.textContent).toContain('Saved on this device');
+});
+
+it('reports a failed opening save under StrictMode on the map itself, not as lost', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  spies.remember.mockRejectedValue(new Error('Synthetic storage failure'));
+  await act(async () => root.render(<StrictMode><ThreadsViewer /></StrictMode>));
+  const alerts = [...host.querySelectorAll('[role="alert"]')].map(node => node.textContent);
+  expect(alerts).toEqual(['Open, but not saved: Synthetic storage failure']);
+});
+
+it('keeps the newest save\'s status when an older save of the same map finishes after it', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const opening = await startSave(null);
+  const reaction = failing();
+  spies.remember.mockImplementationOnce(() => reaction.promise);
+  await click('stub react');
+  await act(async () => reaction.reject(new Error('Synthetic storage failure')));
+  await act(async () => opening.resolve({ id: 'fixture-saved' }));
+  expect(host.querySelector('[role="alert"]').textContent).toContain('Reaction added here but could not be saved.');
+});
+
+it('does not report an older save as lost when a newer save of that map holds its change', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const first = await startSave('stub react');
+  await click('stub react');
+  await openOther();
+  await act(async () => first.reject(new Error('Synthetic storage failure')));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('keeps the notice for every map whose late save failed, until it is dismissed', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const first = await startSave('stub react');
+  await openOther();
+  const second = failing();
+  spies.remember.mockImplementationOnce(() => second.promise);
+  await click('stub react');
+  await click('Open another file');
+  await act(async () => first.reject(new Error('Synthetic storage failure')));
+  await act(async () => second.reject(new Error('Synthetic storage failure')));
+  const text = host.querySelector('[role="alert"]').textContent;
+  expect(text).toContain('“First map”');
+  expect(text).toContain('“Other map”');
+});
+
+it('reports a save that fails after the viewer was left', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const save = await startSave('stub react');
+  await act(async () => root.render(<LostSaveAlert />));
+  await act(async () => save.reject(new Error('Synthetic storage failure')));
+  expect(host.querySelector('[role="alert"]').textContent).toContain('“First map”');
 });

@@ -28,6 +28,10 @@ describe('bundleFieldMerge', () => {
     const twins = { epistemic: { factual_claims: [{ id: 'c', note: 'One.' }, { id: 'c', statement: ' Two. ' }] } };
     expect(withClaimEvidence(twins, 'c', { claim_sent: 'Two.' }).epistemic.factual_claims.map(c => Boolean(c.external_evidence))).toEqual([false, true]);
     expect(findClaimIndex(twins, 'c', 'Three.')).toBe(-1);
+    // One id match is not enough when the text says it is a different claim.
+    expect(findClaimIndex(latest, 'c1', 'Two.')).toBe(-1);
+    // A claim with no written text was sent as its quote, which the claim itself does not hold.
+    expect(findClaimIndex({ epistemic: { factual_claims: [{ id: 'q' }] } }, 'q', 'A quote.')).toBe(0);
     expect(findClaimIndex({ epistemic: { factual_claims: [{ id: 'c', note: 'One.' }, { id: 'c', note: 'One.' }] } }, 'c', 'One.')).toBe(-1);
   });
 

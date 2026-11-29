@@ -52,7 +52,14 @@ describe('MapAuditPanel', () => {
       note: 'Switched to email.', utterance_ids: ['utterance-0002'], decision: 'pending' }] };
     view({ routes: [claude, gemini], bundle: audited, onAuditChange });
     act(() => buttonNamed('Accept').click());
-    expect(onAuditChange.mock.calls[0][0](audited).audit_signals[0].decision).toBe('accepted');
+    act(() => buttonNamed('Dismiss').click());
+    // Each change is applied to whatever the latest map is, not to the map that was rendered.
+    const newer = { ...audited, executive_summary: 'Edited since.' };
+    for (const [i, decision] of [[0, 'accepted'], [1, 'dismissed']]) {
+      const changed = onAuditChange.mock.calls[i][0](newer);
+      expect(changed.executive_summary).toBe('Edited since.');
+      expect(changed.audit_signals[0].decision).toBe(decision);
+    }
   });
 
   // The audited map is not saved yet; the import page records its quality row when the user saves it.
@@ -65,7 +72,7 @@ describe('MapAuditPanel', () => {
     act(() => [...host.querySelectorAll('label')].find(l => /I have permission/.test(l.textContent)).querySelector('input').click());
     await act(async () => { buttonNamed('Run audit').click(); });
     expect(auditMock.run).toHaveBeenCalledTimes(1);
-    expect(onAuditChange.mock.calls[0][0](built)).toEqual({ ...built, audit_signals: [found] });
+    expect(onAuditChange.mock.calls[0][0]({ ...built, epistemic: {} })).toEqual({ ...built, epistemic: {}, audit_signals: [found] });
     expect(recordQualitySnapshot).not.toHaveBeenCalled();
     auditMock.run = null;
   });
