@@ -3,12 +3,15 @@
 // file used a hand-written stand-in for the SQL, which admitted an over-limit reservation the real statement
 // refuses, so a change to the statement was either invisible to it or broke it for the wrong reason):
 // - no amount set means no budget; an amount or window that cannot be read is "invalid", never "off";
+// - the documented ranges (0.01 to 10000 dollars, 1 to 8760 hours) are accepted at both ends, and a value just
+//   outside them is "invalid" (2026-11-29: a mutation review found that no test held either end);
 // - a reservation is admitted while the window's total plus the reservation is within the cap, including one
 //   that fills the cap exactly (a decimal amount is never refused because of binary rounding);
 // - settling replaces a reservation with the reported cost; a settle that fails is logged and never thrown;
 // - the status test is the reservation test: "usable" is true exactly when a reservation of that size would
 //   be admitted at that moment;
-// - only spending inside the window counts;
+// - only spending inside the window counts, for the reservation, for the status test and for the figures shown
+//   (2026-11-29: only the reservation was tested, so a status that ignored the window went unnoticed);
 // - a live-transcription reserve is never below what the longest allowed session costs.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
@@ -51,6 +54,24 @@ describe('shared budget setting', () => {
     for (const env of [settings('abc'), settings('$10'), settings('0'), settings('10', { LCT_SHARED_BUDGET_WINDOW_HOURS: '720h' })]) {
       expect(sharedBudgetPolicy(env)).toMatchObject({ enabled: false, valid: false });
     }
+  });
+
+  // README: the amount is 0.01 to 10000 and the window 1 to 8760 hours.
+  const withWindow = (usd, hours) => settings(usd, hours ? { LCT_SHARED_BUDGET_WINDOW_HOURS: hours } : {});
+
+  it.each([
+    ['an amount of 0.01', '0.01'], ['an amount of 10000', '10000'],
+    ['a window of 1 hour', '10', '1'], ['a window of 8760 hours', '10', '8760'],
+  ])('accepts the ends of the documented ranges: %s', (_case, usd, hours) => {
+    expect(sharedBudgetPolicy(withWindow(usd, hours))).toMatchObject({ enabled: true, valid: true,
+      limitUsd: Number(usd), windowHours: hours ? Number(hours) : null });
+  });
+
+  it.each([
+    ['an amount of 0.009', '0.009'], ['an amount of 10000.01', '10000.01'],
+    ['a window of 0 hours', '10', '0'], ['a window of 8761 hours', '10', '8761'],
+  ])('calls a setting just outside the documented ranges invalid, never off: %s', (_case, usd, hours) => {
+    expect(sharedBudgetPolicy(withWindow(usd, hours))).toMatchObject({ enabled: false, valid: false });
   });
 });
 
@@ -121,6 +142,20 @@ describe('shared budget ledger', () => {
     expect(await reserve(env, 0.9, 10 * hour)).toMatchObject({ admitted: true });
     expect((await reserve(env, 0.9, 10 * hour + 60_000)).admitted).toBe(false); // the first one is a minute old
     expect(await reserve(env, 0.9, 11 * hour + 1)).toMatchObject({ admitted: true }); // and now outside the hour
+  });
+
+  // What a page is shown must use the same window as the reservation, or it reports a budget "reached" for good.
+  it('reports only spending inside the window, in the status test and in the figures', async () => {
+    const env = settings('1', { LCT_SHARED_BUDGET_WINDOW_HOURS: '1' });
+    const hour = 3_600_000;
+    expect(await reserve(env, 0.9, 10 * hour)).toMatchObject({ admitted: true });
+    await settleSharedBudget(env, { id: `synthetic-${next}`, actualUsd: 0.9, now: 10 * hour + 1000 }); // really spent, not held
+    const inside = 10 * hour + 60_000, outside = 11 * hour + 1;
+    expect(await sharedBudgetStatus(env, 0.9, inside)).toMatchObject({ usable: false, state: 'reached', budget: { spent_usd: 0.9, window_hours: 1 } });
+    expect(await readSharedBudget(env, inside)).toEqual({ limit_usd: 1, spent_usd: 0.9, remaining_usd: 0.1, window_hours: 1 });
+    expect(await sharedBudgetStatus(env, 0.9, outside)).toMatchObject({ usable: true, state: 'ok', budget: { spent_usd: 0, remaining_usd: 1 } });
+    expect(await readSharedBudget(env, outside)).toEqual({ limit_usd: 1, spent_usd: 0, remaining_usd: 1, window_hours: 1 });
+    expect(await reserve(env, 0.9, outside)).toMatchObject({ admitted: true }); // the reservation agrees
   });
 
   it('gives a released reservation back, and never removes a call that was already settled', async () => {
