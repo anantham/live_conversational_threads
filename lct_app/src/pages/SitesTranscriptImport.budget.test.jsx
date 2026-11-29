@@ -37,8 +37,8 @@ const button = text => [...host.querySelectorAll('button')].find(node => node.te
 const consent = () => host.querySelector('label input[type="checkbox"]');
 const text = () => host.textContent.replace(/\s+/g, ' ');
 const calls = path => fetch.mock.calls.filter(([url]) => url === path);
-async function mount() {
-  await act(async () => root.render(<SitesRuntimeContext.Provider value={siteOnly}><MemoryRouter>
+async function mount(runtime = siteOnly) {
+  await act(async () => root.render(<SitesRuntimeContext.Provider value={runtime}><MemoryRouter>
     <MultiWindowPipelinePanel parsed={parsed} onBundleReady={() => {}} /></MemoryRouter></SitesRuntimeContext.Provider>));
   await flush();
 }
@@ -127,6 +127,47 @@ describe('the transcript-import panel after a run is refused for the shared budg
 
     await act(async () => button('Check again').click());
     await flush();
+    expect(button('Build map').disabled).toBe(false);
+    expect(text()).not.toMatch(NOTICE);
+  });
+
+  // Saved keys are read again whenever a Settings tab refreshes them. That hands the panel a new order with
+  // the same contents; a latch tied to the old one would be lost, and the next click would be refused again.
+  it('still latches when saved keys are read again while the run is in progress', async () => {
+    let refuse;
+    replies['/api/cloud/map/status'] = () => json(status({}));
+    replies['/api/cloud/map/generate'] = () => new Promise(resolve => { refuse = () => resolve(json({ error: 'server text', code: 'budget_limit' }, 429)); });
+    await mount();
+    await act(async () => consent().click());
+    await act(async () => button('Build map').click());
+    await flush();
+    expect(calls('/api/cloud/map/generate')).toHaveLength(1);
+    await mount({ ...siteOnly, preferences: { ...siteOnly.preferences } });
+    refuse();
+    await flush(20);
+    expect(alertText()).toMatch(/shared budget for this Site has been reached, so nothing was sent/);
+    // Permission is asked again for a re-read order; with it, the button still does not invite the same run.
+    await act(async () => consent().click());
+    expect(consent().checked).toBe(true);
+    expect(button('Build map').disabled).toBe(true);
+    expect(text()).toMatch(NOTICE);
+  });
+
+  // The refusal belongs to the order that was sent. An order saved meanwhile that runs on the visitor's own
+  // key is not held back by it: the shared budget does not apply to that key.
+  it('does not carry the latch over to a different order saved while the run was in progress', async () => {
+    let refuse;
+    replies['/api/cloud/map/status'] = () => json(status({}));
+    replies['/api/cloud/map/generate'] = () => new Promise(resolve => { refuse = () => resolve(json({ error: 'server text', code: 'budget_limit' }, 429)); });
+    await mount();
+    await act(async () => consent().click());
+    await act(async () => button('Build map').click());
+    await flush();
+    await mount({ credentialsReady: true, keys: { openrouter: 'synthetic-own-key' },
+      preferences: { map: ['openrouter'], models: {}, guidance: '', mapChain: [{ backend: 'openrouter', model: 'vendor/own-model' }] } });
+    refuse();
+    await flush(20);
+    await act(async () => consent().click());
     expect(button('Build map').disabled).toBe(false);
     expect(text()).not.toMatch(NOTICE);
   });

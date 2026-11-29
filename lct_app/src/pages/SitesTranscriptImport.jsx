@@ -72,6 +72,10 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const runtime = useSitesRuntime();
   const navigate = useNavigate();
   const routes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
+  // What the order contains. The routes array is rebuilt whenever saved keys are read again (any Settings tab
+  // refreshing them), so a run in progress may end under a newer array holding the same order. Only a route
+  // on the visitor's own key names a model, so the model also tells such a route from one on the Site's key.
+  const routesKey = useMemo(() => routes.map(route => [route.backend, route.model || '', route.provider || ''].join(':')).join('|'), [routes]);
   const [readiness, setReadiness] = useState(null);
   // "Check again" reads setup once more; `checking` says so while the reply is on its way.
   const [readinessChecks, setReadinessChecks] = useState(0);
@@ -128,11 +132,11 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     const controller = new AbortController();
     setChecking(true);
     getOrderedMapStatus(controller.signal, routes)
-      .then(status => { if (!controller.signal.aborted) setReadiness({ routes, status }); })
-      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, error: 'Could not check provider readiness.' }); })
+      .then(status => { if (!controller.signal.aborted) setReadiness({ routes, key: routesKey, status }); })
+      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, key: routesKey, error: 'Could not check provider readiness.' }); })
       .finally(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
-  }, [routes, readinessChecks]);
+  }, [routes, routesKey, readinessChecks]);
 
   useEffect(() => {
     onBusyChange?.(running);
@@ -260,9 +264,10 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
         setPipelineError(cause?.message || 'Multi-tier pipeline did not finish.');
         // Setup can say yes for a run the shared budget then refuses (a long transcript reserves more than
         // the check tests). Stop inviting the same run until "Check again". A refusal that clears by itself
-        // (other requests holding the budget) does not do this.
+        // (other requests holding the budget) does not do this. The refused order is matched by what it
+        // contains, so a re-read of saved keys during the run does not lose this.
         if (isSharedBudgetRefusal(cause)) {
-          setReadiness(current => current?.routes === routes && current.status ? { ...current, status: afterSharedBudgetRefusal(current.status) } : current);
+          setReadiness(current => current?.key === routesKey && current.status ? { ...current, status: afterSharedBudgetRefusal(current.status) } : current);
         }
       }
     } finally {
