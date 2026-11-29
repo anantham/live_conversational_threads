@@ -105,6 +105,20 @@ describe('Cloud meeting journey', () => {
     expect(JSON.parse(creates()[0].options.body)).toMatchObject({ meetingUrl: 'https://meet.google.com/abc-defg-hij', consent: true });
     expect(container.textContent).toContain('Capturing captions and audio');
   });
+  it('opens with the shared page header: Home first, one title, what the page does, then the closed line', async () => {
+    server.canJoin = false; await mount();
+    const main = container.querySelector('main'), header = main.querySelector('[data-page-header]');
+    expect([...container.querySelectorAll('h1')].map(node => node.textContent)).toEqual(['Bring a meeting into Threads']);
+    expect(header.contains(container.querySelector('h1'))).toBe(true);
+    expect(header.textContent).toContain('Paste a Google Meet link.');
+    expect(container.textContent.split('Paste a Google Meet link.')).toHaveLength(2);
+    const nav = [...main.querySelectorAll('nav[aria-label="Page"] a')].map(link => [link.textContent, link.getAttribute('href')]);
+    expect(nav).toEqual([['Home', '/'], ['New conversation', '/new']]);
+    expect(main.querySelector('a')).toBe(main.querySelector('nav[aria-label="Page"] a'));
+    const after = (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const closed = container.querySelector('[role="status"]');
+    expect(after(header, closed)).toBe(true); expect(after(closed, container.querySelector('form'))).toBe(true);
+  });
   it('refuses a closed test window and shows sign-in failures without joining', async () => {
     server.canJoin = false; await mount(); await inputURL(); expect(button('Join and record').disabled).toBe(true);
     // Closed for now (owner ruling 2026-11-26): said at the top, and the form cannot be filled in.

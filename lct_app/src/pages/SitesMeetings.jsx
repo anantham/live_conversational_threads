@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
+import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import { meetingRequest, meetingStateText, startMeetingAccess } from '../services/cloud/sitesMeetings.js';
 import SitesMeetingView from './SitesMeetingView.jsx';
 import { useMeetingsOpen } from '../hooks/useMeetingsOpen.js';
@@ -51,12 +51,12 @@ function MeetingEntry() {
       else { request.current = null; setBusy(false); setError(failure); if ([401, 403].includes(failure.status)) setStatus(null); }
     }
   }
-  return <main className="min-h-[100dvh] bg-[#fdfdfb] px-5 py-6 text-slate-800">
-    <Link to="/new" aria-label="Back to conversation" className="inline-flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-100"><ArrowLeft size={21} /></Link>
-    <div className="mx-auto max-w-xl py-8">
-      <h1 className="text-2xl font-semibold">Bring a meeting into Threads</h1>
-      {closed && <p role="status" className="mt-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm leading-6 text-slate-700">Meetings are closed for now, so the recorder can&rsquo;t join a call. Any earlier recordings are listed below.</p>}
-      <p className="mt-3 text-sm leading-6 text-slate-600">Paste a Google Meet link. The recorder joins when allowed, or asks the host to admit it. Captions and threads appear here.</p>
+  return <main className="min-h-dvh bg-[linear-gradient(180deg,#fdfdfb_0%,#f4f2ee_100%)] px-4 pb-32 pt-8 font-sans text-slate-800 sm:px-8">
+    <div className="mx-auto max-w-2xl">
+      <PageHeader title="Bring a meeting into Threads"
+        description="Paste a Google Meet link. The recorder joins when allowed, or asks the host to admit it. Captions and threads appear here."
+        links={<Link to="/new" className={pageLinkClass}>New conversation</Link>} />
+      {closed && <p role="status" className="mt-6 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm leading-6 text-slate-700">Meetings are closed for now, so the recorder can&rsquo;t join a call. Any earlier recordings are listed below.</p>}
       <form onSubmit={join} className="mt-8 space-y-4">
         <label className="block text-sm font-medium" htmlFor="meet-url">Google Meet link</label>
         <input id="meet-url" type="url" required value={url} onChange={event => setURL(event.target.value)} disabled={busy || closed} placeholder="https://meet.google.com/abc-defg-hij" className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3" />
