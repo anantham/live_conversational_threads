@@ -16,10 +16,17 @@ function transcriptLines(tokens) {
   return lines;
 }
 
-const defaultSpeakerLabel = line => line.displaySpeaker
-  || (line.speaker.startsWith('segment-')
-    ? line.speaker.replace(/^segment-(\d+):(.+)$/, (_, seg, spk) => `${/^Speaker\b/i.test(spk) ? spk : `Speaker ${spk}`} · part ${seg}`)
-    : /^Speaker\b/i.test(line.speaker) ? line.speaker : `Speaker ${line.speaker}`);
+const numbered = id => (/^Speaker\b/i.test(id) ? id : `Speaker ${id}`);
+
+// Two internal prefixes keep reused speaker numbers apart, and neither is shown as it is. "segment-N:" is a
+// part of the recording whose numbers stand alone. "tracker-N:" is the numbering the M5 began again after its
+// speaker tracker was reset (a pause of over five minutes, or a server restart).
+function defaultSpeakerLabel(line) {
+  if (line.displaySpeaker) return line.displaySpeaker;
+  const [, kind, number, id] = /^(segment|tracker)-(\d+):(.+)$/.exec(line.speaker) || [];
+  if (!kind) return numbered(line.speaker);
+  return `${numbered(id)} · ${kind === 'segment' ? `part ${number}` : `after reset ${number}`}`;
+}
 
 const labelClass = 'mr-2 text-xs font-medium text-slate-500';
 

@@ -12,11 +12,19 @@
 //   then is abandoned (its request cancelled) and reported as a gap, and the audio is kept.
 // - Fails closed: a configured address that is not allowed is refused by the health check, never
 //   swapped for the default host; redirects are refused.
-// - The server labels speakers per request, so a label is only meaningful within its slice. Labels are
-//   namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for each resumed part.
+// - With diarization the session sends one recording id with every slice (and with a retry), so the server
+//   can keep its speaker ids across slices. A reply that says it is tracked and names its tracker keeps the
+//   server's ids: as they are for the first tracker, under "tracker-N:" for each later one, because a server
+//   restart or an expired tracker reuses the numbers for different people. Any other reply is labelled per
+//   request, so its labels are namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for
+//   each resumed part. No id is sent without diarization, or when the browser cannot make one.
+// - With diarization, a passage whose reply names no speaker for it is marked as not identified, never
+//   'Speaker 1', which the panel shows exactly like the tracked speaker "1". The marker takes no prefix: it
+//   is one id in every slice and tracker, and the dynamics view recognises it by that exact id.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 const DEFAULT_SLICE_MS = 6000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
@@ -246,7 +254,8 @@ export class M5TailnetLiveSession {
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
       const payload = await response.json();
       if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
-      const passages = parseM5Segments(payload);
+      // When speakers were asked for, a reply that names nobody is a passage nobody was identified for.
+      const passages = parseM5Segments(payload, { diarizationRequested: Boolean(this.diarize) });
       this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
       this.addPassages(passages, slice, {
@@ -291,7 +300,9 @@ export class M5TailnetLiveSession {
     }
     const shifted = parsed.map(token => ({
       ...token,
-      speaker: token.speaker ? `${speakerPrefix}${token.speaker}` : token.speaker,
+      // "Not identified" names nobody, so it takes no namespace: it is one marker in every slice and tracker,
+      // and the dynamics view recognises it by this exact id.
+      speaker: token.speaker && token.speaker !== UNATTRIBUTED_SPEAKER ? `${speakerPrefix}${token.speaker}` : token.speaker,
       startMs: token.startMs + slice.offsetMs,
       endMs: token.endMs + slice.offsetMs,
     }));
