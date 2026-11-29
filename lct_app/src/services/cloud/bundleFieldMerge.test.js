@@ -2,7 +2,7 @@
 // - Each background pass replaces only the field it owns, and keeps every other field of the latest map.
 // - A claim check for a claim that is no longer in the map returns null, so the caller can say so.
 import { describe, expect, it } from 'vitest';
-import { withAuditSignals, withClaimEvidence, withEpistemic } from './bundleFieldMerge.js';
+import { findClaimIndex, withClaimEvidence, withEpistemic, withNewAuditSignals } from './bundleFieldMerge.js';
 
 const latest = {
   conversation_id: 'map-1',
@@ -18,9 +18,17 @@ describe('bundleFieldMerge', () => {
     expect(withEpistemic(null, lenses)).toBeNull();
   });
 
-  it('replaces only the audit signals', () => {
-    expect(withAuditSignals(latest, [{ id: 's2' }])).toEqual({ ...latest, audit_signals: [{ id: 's2' }] });
-    expect(withAuditSignals(latest, undefined).audit_signals).toEqual([]);
+  it('adds audit signals and keeps the ones already there', () => {
+    expect(withNewAuditSignals(latest, [{ id: 's2' }])).toEqual({ ...latest, audit_signals: [{ id: 's1' }, { id: 's2' }] });
+    expect(withNewAuditSignals({ conversation_id: 'map-1' }, undefined).audit_signals).toEqual([]);
+    expect(withNewAuditSignals(null, [])).toBeNull();
+  });
+
+  it('tells claims with one id apart by the text that was sent, and matches none when it cannot', () => {
+    const twins = { epistemic: { factual_claims: [{ id: 'c', note: 'One.' }, { id: 'c', statement: ' Two. ' }] } };
+    expect(withClaimEvidence(twins, 'c', { claim_sent: 'Two.' }).epistemic.factual_claims.map(c => Boolean(c.external_evidence))).toEqual([false, true]);
+    expect(findClaimIndex(twins, 'c', 'Three.')).toBe(-1);
+    expect(findClaimIndex({ epistemic: { factual_claims: [{ id: 'c', note: 'One.' }, { id: 'c', note: 'One.' }] } }, 'c', 'One.')).toBe(-1);
   });
 
   it('attaches evidence to one claim, matching numeric and string ids, and keeps the rest', () => {

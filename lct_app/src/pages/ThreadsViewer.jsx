@@ -14,6 +14,7 @@ import PublicDriveThreadsGate from "../components/threads/PublicDriveThreadsGate
 import ThreadsViewerHeader from "../components/threads/ThreadsViewerHeader";
 import ThreadsViewerToolbar from "../components/threads/ThreadsViewerToolbar";
 import SpatialLandscapeCanvas from "../components/threads/SpatialLandscapeCanvas";
+import LostSaveAlert from "../components/threads/LostSaveAlert";
 import { buildViewerFindGroups } from "../components/threads/viewerFindModel";
 import { buildConversationSearchDocuments } from "../services/conversationSearch";
 import { buildSpeakerContributions } from "../components/graph/speakerContributions";
@@ -42,7 +43,7 @@ import { recordUserFlag } from "../services/cloud/mapAudit.js";
 import { recordQualitySnapshot } from "../services/cloud/qualityLedgerStore.js";
 import { addReactionMarker } from "../components/threads/conversationTimelineModel";
 import { runEpistemicAnalysis } from "../services/cloud/epistemicPipeline.js";
-import { withClaimEvidence, withEpistemic } from "../services/cloud/bundleFieldMerge.js";
+import { findClaimIndex, withClaimEvidence, withEpistemic } from "../services/cloud/bundleFieldMerge.js";
 import { configuredMapRoutes, MAP_PROVIDERS, verifyFactualClaim } from "../services/cloud/openRouterClient.js";
 import { useSitesRuntime } from "../contexts/SitesRuntimeContext";
 import { enrichGraphNodesWithProvenance } from "../components/graphProvenance";
@@ -77,10 +78,15 @@ const SHARE_LINK_ERRORS = {
 };
 
 export default function ThreadsViewer({ privateBundle, onPrivateClose }) {
-  return <CardDisplayProvider><ThreadsViewerContent privateBundle={privateBundle} onPrivateClose={onPrivateClose} /></CardDisplayProvider>;
+  // Held above the viewer's layouts, so it shows whichever map (or none) is open by then.
+  const [lostSave, setLostSave] = useState("");
+  return <CardDisplayProvider>
+    <ThreadsViewerContent privateBundle={privateBundle} onPrivateClose={onPrivateClose} onLostSave={setLostSave} />
+    <LostSaveAlert message={lostSave} onDismiss={() => setLostSave("")} />
+  </CardDisplayProvider>;
 }
 
-function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
+function ThreadsViewerContent({ privateBundle, onPrivateClose, onLostSave }) {
   const privateMode = privateBundle !== undefined;
   const dataProvider = useDataProvider();
   const sitesRuntime = useSitesRuntime();
@@ -106,11 +112,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // always the latest map and `mapEpochRef` changes exactly when a different map (or none) is shown.
   const bundleRef = useRef(null);
   const mapEpochRef = useRef(0);
+  // Changes only when a different map (or none) is shown. Unlike the epoch it ignores unmounting, which
+  // StrictMode imitates on mount while the opening save is already running.
+  const shownMapRef = useRef(0);
   const verifyControllerRef = useRef(null);
   const epistemicControllerRef = useRef(null);
   /** Show a different map, or none: cancels and forgets every background pass of the old one. */
   const replaceMap = useCallback((next) => {
     mapEpochRef.current += 1;
+    shownMapRef.current += 1;
     verifyControllerRef.current?.abort();
     epistemicControllerRef.current?.abort();
     verifyControllerRef.current = null;
@@ -211,6 +221,20 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [focusMode]);
 
+  // Every save on this device goes through here. The status line and link belong to the map that is shown,
+  // so a save that finishes after another map was opened (or none) leaves them alone. A failure then is
+  // still said, separately: that map's change is lost and it is no longer on screen to download.
+  const saveMap = useCallback((map, { saved, failed }, options) => {
+    const shown = shownMapRef.current;
+    void rememberThreadsArtifact(map, options).then((record) => {
+      if (shownMapRef.current === shown) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
+    }).catch((cause) => {
+      console.error("[ThreadsViewer] Could not save the map:", cause);
+      if (shownMapRef.current === shown) setLibraryStatus({ state: "error", message: failed(cause) });
+      else onLostSave(`“${map.conversation_title || map.conversation_name || "Untitled conversation"}”, which you had open before, could not be saved on this device. Anything not saved before is lost unless you downloaded it.`);
+    });
+  }, [onLostSave]);
+
   const ingest = useCallback((data, {
     sourceName = "",
     driveFileId: sourceDriveFileId = "",
@@ -240,30 +264,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       setMobileDeckState(null);
       if (remember && !privateMode) {
         setLibraryStatus({ state: "saving", message: "Saving on this device…" });
-        void rememberThreadsArtifact(validated, {
-          sourceName,
-          driveFileId: sourceDriveFileId,
-        })
-          .then((record) => {
-            setLibraryStatus({
-              state: "saved",
-              message: "Saved on this device",
-              recordId: record.id,
-            });
-          })
-          .catch((storageError) => {
-            console.error("[ThreadsViewer] Could not remember artifact:", storageError);
-            setLibraryStatus({
-              state: "error",
-              message: `Open, but not saved: ${String(storageError?.message || storageError)}`,
-            });
-          });
+        saveMap(validated, { saved: "Saved on this device",
+          failed: (cause) => `Open, but not saved: ${String(cause?.message || cause)}` },
+        { sourceName, driveFileId: sourceDriveFileId });
       }
     } catch (e) {
       replaceMap(null);
       setError(privateMode ? "This private conversation map cannot be displayed. Return to your files and try another copy." : String(e?.message || e));
     }
-  }, [privateMode, replaceMap]);
+  }, [privateMode, replaceMap, saveMap]);
 
   useEffect(() => {
     if (!privateMode) return;
@@ -573,10 +582,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     if (publicId) { setLibraryStatus({ state: "public", message: "Speaker names changed in this view only" }); return; }
     if (ephemeral) { setLibraryStatus({ state: "memory", message: "Speaker names changed in this view only · not saved" }); return; }
     setLibraryStatus({ state: "saving", message: "Saving speaker names…" });
-    void rememberThreadsArtifact(updated).then((record) => {
-      setLibraryStatus({ state: "saved", message: "Speaker names saved on this device", recordId: record.id });
-    }).catch(() => setLibraryStatus({ state: "error", message: "Names changed here but could not be saved. Download the reviewed file." }));
-  }, [publicId, privateMode, ephemeral, commitEdit]);
+    saveMap(updated, { saved: "Speaker names saved on this device",
+      failed: () => "Names changed here but could not be saved. Download the reviewed file." });
+  }, [publicId, privateMode, ephemeral, commitEdit, saveMap]);
 
   const handleBoundaryCorrection = useCallback(({ kind, sourceNodeId, targetNodeId, splitUtteranceId }) => {
     const current = bundleRef.current;
@@ -601,21 +609,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       ? `Split "${outcome.correction.source_title}" · preference learned`
       : `Linked "${outcome.correction.source_title}" → "${outcome.correction.target_title}" · preference learned`;
     setLibraryStatus({ state: "saving", message: label });
-    void rememberThreadsArtifact(outcome.bundle).then((record) => {
-      setLibraryStatus({ state: "saved", message: label, recordId: record.id });
-    }).catch(() => setLibraryStatus({ state: "error", message: `${label} (download to save)` }));
-  }, [privateMode, publicId, ephemeral, commitEdit]);
+    saveMap(outcome.bundle, { saved: label, failed: () => `${label} (download to save)` });
+  }, [privateMode, publicId, ephemeral, commitEdit, saveMap]);
 
   // Save an edit of a saved map and say what happened either way. Callers handle private, public and
   // unsaved maps before calling, because each of those keeps edits in this view only.
   const persistEdit = useCallback((updated, { saved, failed }) => {
-    void rememberThreadsArtifact(updated).then((record) => {
-      setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
-    }).catch((cause) => {
-      console.error("[ThreadsViewer] Could not save the edited map:", cause);
-      setLibraryStatus({ state: "error", message: `${failed} Download the map to keep it.` });
-    });
-  }, []);
+    saveMap(updated, { saved, failed: () => `${failed} Download the map to keep it.` });
+  }, [saveMap]);
 
   const handleAddReaction = useCallback((payload) => {
     if (!bundleRef.current) return;
@@ -698,6 +699,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     const current = bundleRef.current;
     if (!current || !epistemicRoutes.length || verifyingClaimId || epistemicRunning
       || verifyControllerRef.current || epistemicControllerRef.current) return false;
+    if (findClaimIndex(current, claimId, claimText) < 0) {
+      setLibraryStatus((status) => ({ ...status, state: "error", message: "This claim could not be told apart from another one in this map. Nothing was sent. Run the lenses again to check it." }));
+      return false;
+    }
     const epoch = mapEpochRef.current;
     // Evidence belongs to this set of claims; re-run lenses may reuse an id for a different claim.
     const analyzedAt = current.epistemic?.analyzed_at;
@@ -1141,4 +1146,4 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
 }
 
 ThreadsViewer.propTypes = { privateBundle: PropTypes.object, onPrivateClose: PropTypes.func };
-ThreadsViewerContent.propTypes = ThreadsViewer.propTypes;
+ThreadsViewerContent.propTypes = { ...ThreadsViewer.propTypes, onLostSave: PropTypes.func.isRequired };

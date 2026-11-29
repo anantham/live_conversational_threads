@@ -9,4 +9,6 @@
   decision (`pending`; represented points `not_needed`). The owner accepts or dismisses; owner flags
   (irrelevant, misfiled) are labelled false positives. `auditSummary` yields the counts for precision/recall.
 - Spans: uncovered turns first, then core topics; a bounded number of segments per audit.
+- Findings and decisions change only their own signals on the latest map: a decision made while an audit
+  runs is kept when its findings arrive, and a cancelled audit that answers anyway changes nothing.
 - Consent for the audit names its provider and the spans it receives, separately from map consent.

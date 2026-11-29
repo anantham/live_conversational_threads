@@ -8,9 +8,12 @@
 // - A check that finishes after the viewer has closed is dropped: it is not saved.
 // - Opening another file while a check runs cancels it, and a late answer never lands on the next map
 //   (which here has a claim with the same id): nothing is shown, saved or announced.
+// - A claim that cannot be told apart from another is never sent, and the reader is told why.
+// - A save that finishes after another map was opened (or none) never changes what that map says about
+//   itself, for opening, reactions, flags, boundary edits and speaker names; if it fails, the loss is still reported.
 // - A claim check whose save fails says so in a visible alert, not only inside the closed options menu.
 // The landscape canvas is replaced by buttons that call the viewer's own handlers; all content is synthetic.
-import { act } from 'react';
+import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
@@ -28,11 +31,14 @@ vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compac
 vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (...args) => spies.remember(...args),
   getThreadsLibraryRecord: () => null, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: () => {} }));
-vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ bundle, nodes, onAddReaction, onVerifyClaim, overflowMenu }) => (
+vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ bundle, nodes, onAddReaction, onVerifyClaim, onFlagNode, onBoundaryCorrection, onOpenVisit, overflowMenu }) => (
   <div>
     {overflowMenu}
     <button type="button" onClick={() => onVerifyClaim('claim-1', 'The garden needs water.')}>stub verify</button>
     <button type="button" onClick={() => onAddReaction({ nodeId: nodes[0].id, kind: 'revisit' })}>stub react</button>
+    <button type="button" onClick={() => onOpenVisit({ utteranceId: 'utterance-0001' })}>stub source</button>
+    <button type="button" onClick={() => onFlagNode(nodes[0].id, 'misfiled')}>stub flag</button>
+    <button type="button" onClick={() => onBoundaryCorrection({ kind: 'split', sourceNodeId: 'garden', splitUtteranceId: 'utterance-0002' })}>stub split</button>
     <output aria-label="reactions">{(bundle.reaction_markers || []).length}</output>
     <output aria-label="evidence">{bundle.epistemic?.factual_claims?.[0]?.external_evidence?.status || 'none'}</output>
   </div>) }));
@@ -40,13 +46,16 @@ vi.mock('../components/MinimalGraph', () => ({ default: () => null }));
 vi.mock('../components/MinimalLegend', () => ({ default: () => null }));
 vi.mock('../components/NodeDetail', () => ({ default: () => null }));
 vi.mock('../components/TimelineRibbon', () => ({ default: () => null }));
-vi.mock('../components/threads/YouTubeSourcePanel', () => ({ default: () => null }));
+const sourceStub = ({ onRenameSpeaker }) => <button type="button" onClick={() => onRenameSpeaker('fixture-a', 'Renamed')}>stub rename</button>;
+vi.mock('../components/threads/YouTubeSourcePanel', () => ({ default: props => sourceStub(props) }));
+vi.mock('../components/threads/TextSourcePanel', () => ({ default: props => sourceStub(props) }));
 import ThreadsViewer from './ThreadsViewer.jsx';
 
 const source = { recordingId: 'fixture-claim-check', startedAt: 1_790_000_000_000, complete: true,
-  finalTokens: [{ text: 'The garden needs water.', speaker: 'fixture-a', startMs: 1000, endMs: 2000 }] };
+  finalTokens: [{ text: 'The garden needs water.', speaker: 'fixture-a', startMs: 1000, endMs: 2000 },
+    { text: ' It is dry today.', speaker: 'fixture-b', startMs: 2000, endMs: 3000 }] };
 const graph = { nodes: [{ id: 'garden', node_name: 'Garden', semantic_type: 'chunk', semantic_level: 1,
-  source_ref: { utterance_ids: ['utterance-0001'] } }], edges: [] };
+  source_ref: { utterance_ids: ['utterance-0001', 'utterance-0002'] } }], edges: [] };
 const factCheck = { status: 'supported', note: 'Plants need water.', sources: [] };
 
 let host, root;
@@ -165,4 +174,88 @@ it('drops a claim check from a map that is no longer open, even when another map
   expect(shown('evidence')).toBe('none');
   expect(host.querySelector('[role="alert"]')).toBeNull();
   expect(spies.remember.mock.calls.some(([saved]) => saved.epistemic?.factual_claims?.[0]?.external_evidence)).toBe(false);
+});
+
+const openOther = async () => {
+  await click('Open another file');
+  const other = { ...context.bundle, conversation_id: 'fixture-other-map', conversation_title: 'Other map' };
+  await act(async () => {
+    const input = host.querySelector('input[type="file"]');
+    const file = new File([JSON.stringify(other)], 'other.threads');
+    file.text = async () => JSON.stringify(other);
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  for (let i = 0; i < 50 && !host.querySelector('[aria-label="evidence"]'); i += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  expect(host.querySelector('[aria-label="evidence"]')).not.toBeNull();
+};
+const failing = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+// Each entry leaves one save in flight on the first map.
+const saves = [['opening', null], ['a reaction', 'stub react'], ['a flag', 'stub flag'], ['a boundary edit', 'stub split'], ['a speaker name', 'stub rename']];
+const startSave = async (label) => {
+  const save = failing();
+  if (label) await act(async () => root.render(<ThreadsViewer />));
+  if (label === 'stub rename') await click('stub source');
+  const before = spies.remember.mock.calls.length;
+  spies.remember.mockImplementationOnce(() => save.promise);
+  if (label) await click(label); else await act(async () => root.render(<ThreadsViewer />));
+  expect(spies.remember.mock.calls.length).toBe(before + 1);
+  return save;
+};
+
+it.each(saves)('never shows the late save of %s on the map opened next', async (_name, label) => {
+  const save = await startSave(label);
+  // The next map's own save is still running, so the status must keep saying so.
+  spies.remember.mockImplementation(() => new Promise(() => {}));
+  await openOther();
+  const shownBefore = host.textContent;
+  await act(async () => save.resolve({ id: 'fixture-first-saved' }));
+  expect(host.textContent).toBe(shownBefore);
+});
+
+it.each(saves)('reports a failed late save of %s without changing the next map\'s own status', async (_name, label) => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const save = await startSave(label);
+  await openOther();
+  expect(host.textContent).toContain('Saved on this device');
+  await act(async () => save.reject(new Error('Synthetic storage failure')));
+  expect(host.textContent).toContain('Saved on this device');
+  const alerts = [...host.querySelectorAll('[role="alert"]')].map(node => node.textContent);
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toContain(`“${context.bundle.conversation_title || 'Untitled conversation'}”`);
+  expect(alerts[0]).toContain('could not be saved');
+  await click('Dismiss');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('reports a failed late save when no map is open', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const save = await startSave('stub react');
+  await click('Open another file');
+  await act(async () => save.reject(new Error('Synthetic storage failure')));
+  expect(host.querySelector('[role="alert"]').textContent).toContain('could not be saved');
+});
+
+it('attaches evidence only to the claim whose text was sent when a saved map has two with the same id', async () => {
+  context.bundle.epistemic.factual_claims.unshift({ id: 'claim-1', node_id: 'garden', note: 'The shed is locked.' });
+  spies.verify.mockResolvedValue({ factCheck, backend: 'anthropic', model: 'claude-test' });
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub verify');
+  const saved = spies.remember.mock.calls.at(-1)[0].epistemic.factual_claims;
+  expect(saved.map(c => [c.note, c.external_evidence?.status])).toEqual([['The shed is locked.', undefined], ['The garden needs water.', 'supported']]);
+});
+
+it('sends nothing when two claims cannot be told apart', async () => {
+  context.bundle.epistemic.factual_claims.push({ ...context.bundle.epistemic.factual_claims[0] });
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub verify');
+  expect(spies.verify).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]').textContent).toContain('Nothing was sent');
+});
+
+it('reports the opening save as this map\'s own under StrictMode, which runs cleanups once on mount', async () => {
+  await act(async () => root.render(<StrictMode><ThreadsViewer /></StrictMode>));
+  expect(host.textContent).toContain('Saved on this device');
 });

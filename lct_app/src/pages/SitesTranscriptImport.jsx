@@ -13,7 +13,7 @@ import { readTranscriptFile } from '../services/cloud/pdfTranscriptReader.js';
 import { splitSourceIntoWindows } from '../services/cloud/longTranscriptPipeline.js';
 import { runGlanceDetailPipeline } from '../services/cloud/glanceDetailPipeline.js';
 import { runEpistemicAnalysis } from '../services/cloud/epistemicPipeline.js';
-import { withAuditSignals, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
+import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { clearBoundaryCorrections, formatBoundaryPreferencesForPrompt, loadBoundaryCorrections } from '../services/cloud/boundaryLearningStore.js';
 import { MAP_GUIDANCE_LIMIT } from '../services/cloud/sitesProviderPreferences.js';
 import { stageGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
@@ -442,7 +442,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
 
       {completedBundle && !running && (
         <MapAuditPanel source={parsed.source} bundle={completedBundle} routes={routes}
-          onBundleChange={bundle => publishBundle(withAuditSignals(latestBundleRef.current || bundle, bundle.audit_signals))} />
+          onAuditChange={update => publishBundle(update(latestBundleRef.current || completedBundle))} />
       )}
 
       {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. */}

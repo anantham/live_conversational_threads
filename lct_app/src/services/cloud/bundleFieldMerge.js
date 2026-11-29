@@ -10,27 +10,47 @@ export function withEpistemic(latest, epistemic) {
   return { ...latest, epistemic };
 }
 
-/** The map audit owns `bundle.audit_signals`. */
-export function withAuditSignals(latest, auditSignals) {
+/**
+ * A map audit adds findings; it never replaces the list, because the user may have decided earlier
+ * findings while it ran.
+ */
+export function withNewAuditSignals(latest, added) {
   if (!latest) return latest;
-  return { ...latest, audit_signals: Array.isArray(auditSignals) ? auditSignals : [] };
+  const signals = Array.isArray(latest.audit_signals) ? latest.audit_signals : [];
+  return { ...latest, audit_signals: [...signals, ...(Array.isArray(added) ? added : [])] };
+}
+
+const claimText = claim => String(claim?.note || claim?.statement || '').trim();
+
+/**
+ * The position of the one claim this id and text name, or -1. Maps saved before ids were unique can hold
+ * several claims with one id; the text that was sent tells them apart, and if it cannot, none matches.
+ */
+export function findClaimIndex(bundle, claimId, text) {
+  const claims = bundle?.epistemic?.factual_claims;
+  if (!Array.isArray(claims)) return -1;
+  const matches = claims.flatMap((claim, i) => (String(claim.id) === String(claimId) ? [i] : []));
+  if (matches.length <= 1) return matches[0] ?? -1;
+  const exact = matches.filter(i => claimText(claims[i]) === String(text || '').trim());
+  return exact.length === 1 ? exact[0] : -1;
 }
 
 /**
  * An external claim check owns one claim's `external_evidence`. Returns null when the claim is no
- * longer in the latest bundle, or when the claims were re-analysed since the check started (pass the
- * `analyzed_at` seen then): a new analysis may reuse the id for a different claim. The caller can then
- * say so instead of saving a result attached to the wrong claim or to nothing.
+ * longer in the latest bundle, when it cannot be told apart from another (`evidence.claim_sent` is
+ * compared), or when the claims were re-analysed since the check started (pass the `analyzed_at` seen
+ * then): a new analysis may reuse the id for a different claim. The caller can then say so instead of
+ * saving a result attached to the wrong claim or to nothing.
  */
 export function withClaimEvidence(latest, claimId, evidence, options) {
-  const claims = latest?.epistemic?.factual_claims;
-  if (!Array.isArray(claims) || !claims.some((c) => String(c.id) === String(claimId))) return null;
+  const index = findClaimIndex(latest, claimId, evidence?.claim_sent);
+  if (index < 0) return null;
   if (options && 'analyzedAt' in options && latest.epistemic.analyzed_at !== options.analyzedAt) return null;
   return {
     ...latest,
     epistemic: {
       ...latest.epistemic,
-      factual_claims: claims.map((c) => (String(c.id) === String(claimId) ? { ...c, external_evidence: evidence } : c)),
+      factual_claims: latest.epistemic.factual_claims.map((c, i) => (i === index ? { ...c, external_evidence: evidence } : c)),
     },
   };
 }

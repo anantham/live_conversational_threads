@@ -105,8 +105,8 @@ it('keeps audit signals when the epistemic pass lands after an audit', async () 
   await render(onBundleReady);
   await act(async () => { button('Build map').click(); });
   await flush();
-  // The audit ran against the map without lenses and finished first.
-  await act(async () => { audit.props.onBundleChange({ id: 'map-1', audit_signals: [signal] }); });
+  // The audit finished first.
+  await act(async () => { audit.props.onAuditChange(latest => ({ ...latest, audit_signals: [signal] })); });
   await act(async () => { pass.resolve({ bundle: { id: 'map-1', epistemic: lenses }, epistemic: lenses }); });
   await flush();
   expect(onBundleReady).toHaveBeenLastCalledWith({ id: 'map-1', audit_signals: [signal], epistemic: lenses });
@@ -120,8 +120,8 @@ it('keeps the lenses when an audit that started before them finishes after them'
   await act(async () => { button('Build map').click(); });
   await flush();
   expect(onBundleReady).toHaveBeenLastCalledWith({ id: 'map-1', epistemic: lenses });
-  // runMapAudit returns the map it started from (no lenses) plus its signals.
-  await act(async () => { audit.props.onBundleChange({ id: 'map-1', audit_signals: [signal] }); });
+  // The panel passes a change of the latest map, which has the lenses by now.
+  await act(async () => { audit.props.onAuditChange(latest => ({ ...latest, audit_signals: [signal] })); });
   expect(onBundleReady).toHaveBeenLastCalledWith({ id: 'map-1', epistemic: lenses, audit_signals: [signal] });
 });
 

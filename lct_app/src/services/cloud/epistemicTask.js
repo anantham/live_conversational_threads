@@ -102,12 +102,22 @@ export function epistemicFromGeneratedText(utteranceIds, content, nodeIds) {
     return out;
   };
 
+  // Two findings can cite the same turn and node. An id names exactly one of them, because evidence from
+  // an external check is attached by id.
+  const taken = new Set();
+  const uniqueId = base => {
+    let id = base;
+    for (let n = 2; taken.has(id); n += 1) id = `${base}-${n}`;
+    taken.add(id);
+    return id;
+  };
+
   const cruxes = collect(reply.cruxes, (item, ids) => {
     const label = clip(item.label, 120);
     const note = clip(item.note);
     if (!label && !note) return null;
     return {
-      id: `crux-${ids[0]}-${item.node_id}`,
+      id: uniqueId(`crux-${ids[0]}-${item.node_id}`),
       node_id: item.node_id,
       label: label || 'Crux',
       note,
@@ -120,7 +130,7 @@ export function epistemicFromGeneratedText(utteranceIds, content, nodeIds) {
     const statement = clip(item.statement);
     if (!statement) return null;
     return {
-      id: `claim-${ids[0]}-${item.node_id}`,
+      id: uniqueId(`claim-${ids[0]}-${item.node_id}`),
       node_id: item.node_id,
       label: item.provenance === 'disputed' ? 'Disputed factual claim' : 'Factual claim',
       statement,
@@ -135,7 +145,7 @@ export function epistemicFromGeneratedText(utteranceIds, content, nodeIds) {
     const note = clip(item.note);
     if (!statement && !note) return null;
     return {
-      id: `norm-${ids[0]}-${item.node_id}`,
+      id: uniqueId(`norm-${ids[0]}-${item.node_id}`),
       node_id: item.node_id,
       label: 'Normative assumption',
       statement: statement || note,
