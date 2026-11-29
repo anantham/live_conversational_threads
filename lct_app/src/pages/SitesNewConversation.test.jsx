@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// Pin the build default so the default M5 address does not depend on a developer's VITE_STT_EDGE_URL.
+vi.hoisted(() => { vi.stubEnv('VITE_STT_EDGE_URL', 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions'); });
 const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic: false, voiceState: null, failStart: '' }));
 // The real indicator is tested on its own; this stand-in reports the voice state a test chooses and
 // shows which provider the page asked it to describe.
@@ -94,6 +96,10 @@ async function record(name = 'Record audio locally', { agreed = false } = {}) {
   await consent(); await click(enabled ? 'Start transcription' : 'Start recording');
 }
 const agreed = () => JSON.parse(localStorage.getItem('lct.recording_consent.v1'));
+const destination = () => container.querySelector('#recording-consent-destination').textContent;
+const M5_HOST = 'adityas-macbook-pro.tail4741ad.ts.net:5443';
+const TO_M5 = `Audio goes to your M5 Tailnet speech server at ${M5_HOST} for live transcription.`;
+const TO_M5_OR_SONIOX = `Audio goes to your M5 Tailnet speech server at ${M5_HOST} for live transcription, or to Soniox if that server cannot be reached.`;
 const shownVoiceService = () => container.querySelector('[aria-label="Service status"]').dataset.voiceService;
 function sitesRuntime(speech, m5TailnetUrl = '') {
   return { credentialsReady: true, keys: {}, preferences: { speech, map: ['openrouter'], models: {}, mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl } };
@@ -1060,8 +1066,8 @@ it('falls back to Soniox for live transcription when the M5 server cannot be rea
   fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
   await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   await click('Start session');
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription, or to Soniox if that server cannot be reached.');
-  expect(container.querySelector('dialog details').textContent).toContain('6-second parts to https://adityas-macbook-pro.tail4741ad.ts.net:5443');
+  expect(destination()).toBe(TO_M5_OR_SONIOX);
+  expect(container.querySelector('dialog details').textContent).toContain('Audio is sent in 6-second parts.');
   expect(container.querySelector('dialog').textContent).not.toContain('2 MiB');
   await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
@@ -1079,7 +1085,7 @@ it('does not fall back to Soniox when the consent dialog did not name it, even i
   fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
   await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   await click('Start session');
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+  expect(destination()).toBe(TO_M5);
   transcribe = true; await click('Check connections'); // Soniox becomes available while the dialog is open
   await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
@@ -1094,10 +1100,10 @@ it('sends audio only to the provider the consent dialog named, even if another b
   fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
   await mountSites(sitesRuntime(['soniox', 'm5_tailnet']));
   await click('Start session');
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+  expect(destination()).toBe(TO_M5);
   await consent(); // ticked while the dialog names the M5
   transcribe = true; await click('Check connections'); // Soniox becomes available, and it is first in the order
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+  expect(destination()).toBe(TO_M5);
   expect(container.querySelector('dialog').textContent).not.toContain('Soniox');
   await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
@@ -1115,14 +1121,14 @@ function m5Reachable() {
 const tsNetCalls = () => fetch.mock.calls.map(call => String(call[0])).filter(path => path.includes('.ts.net'));
 const OTHER_M5 = 'https://other-mac.tail4741ad.ts.net:5443/v1/audio/transcriptions';
 
-it('asks again when the audio would go somewhere not yet agreed to: another provider, a new fallback, or another M5 server', async () => {
+it('asks again when the audio would go somewhere not yet agreed to: another provider, or another M5 server', async () => {
   // Agreed earlier in this browser: Soniox only.
   localStorage.setItem('lct.recording_consent.v1', JSON.stringify({ version: 1, recipients: ['soniox'], agreedAt: 1 }));
   m5Reachable();
   // Soniox is closed, so the M5 alone would receive the audio: a new destination.
   await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   await click('Start session');
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+  expect(destination()).toBe(TO_M5);
   expect(tsNetCalls()).toEqual([]);
   await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
@@ -1135,11 +1141,11 @@ it('asks again when the audio would go somewhere not yet agreed to: another prov
   expect(container.querySelector('dialog')).toBeNull();
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(tsNetCalls().length).toBeGreaterThan(before);
-  // An M5 server at another address is another destination.
+  // An M5 server at another address is another destination, and the sentence shows which.
   await act(async () => root.unmount()); root = createRoot(container);
   await mountSites(sitesRuntime(['m5_tailnet'], OTHER_M5));
   await click('Start session');
-  expect(container.querySelector('dialog details').textContent).toContain('https://other-mac.tail4741ad.ts.net:5443');
+  expect(destination()).toBe('Audio goes to your M5 Tailnet speech server at other-mac.tail4741ad.ts.net:5443 for live transcription.');
   expect(tsNetCalls().some(path => path.includes('other-mac'))).toBe(false);
 });
 
@@ -1148,12 +1154,12 @@ it('asks again when a Soniox fallback becomes possible after only the M5 was agr
   transcribe = true; m5Reachable();
   await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   await click('Start session');
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription, or to Soniox if that server cannot be reached.');
+  expect(destination()).toBe(TO_M5_OR_SONIOX);
   expect(tsNetCalls()).toEqual([]);
   expect(fixture.sessions).toHaveLength(0);
 });
 
-it('uses the M5 for live transcription when it is first, without contacting Soniox', async () => {
+it('starts with the M5 server when it is first, without contacting Soniox', async () => {
   transcribe = true; m5Reachable();
   await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   expect(shownVoiceService()).toBe('m5_tailnet');
@@ -1177,7 +1183,7 @@ it('does not leave the status on Soniox after a Soniox start fails and the M5 be
   await act(async () => fixture.report('limited'));
   expect(shownVoiceService()).toBe('m5_tailnet');
   await click('Start session');
-  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+  expect(destination()).toBe(TO_M5);
 });
 
 it('keeps the status on the provider transcribing a recording in progress, whatever becomes first meanwhile', async () => {
@@ -1195,10 +1201,11 @@ it('records to the M5 server the dialog named when Settings change the address w
   m5Reachable();
   await mountSites(sitesRuntime(['m5_tailnet']));
   await click('Start session');
-  expect(container.querySelector('dialog details').textContent).toContain('https://adityas-macbook-pro.tail4741ad.ts.net:5443');
-  // Another tab saves a different address; the open page receives it (SitesRuntimeProvider's storage listener).
+  expect(destination()).toBe(TO_M5);
+  // Another tab saves a different address and the open page receives it. (That path, through
+  // SitesRuntimeProvider's storage listener, is tested in SitesRuntimeSettings.test.jsx.)
   await mountSites(sitesRuntime(['m5_tailnet'], OTHER_M5));
-  expect(container.querySelector('dialog details').textContent).toContain('https://adityas-macbook-pro.tail4741ad.ts.net:5443');
+  expect(destination()).toBe(TO_M5);
   await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(tsNetCalls().length).toBeGreaterThan(0);
@@ -1206,7 +1213,7 @@ it('records to the M5 server the dialog named when Settings change the address w
   expect(agreed().recipients).toEqual(['m5_tailnet:https://adityas-macbook-pro.tail4741ad.ts.net:5443']);
   // The new address was never agreed to, so the next Start asks about it.
   await click('Start session');
-  expect(container.querySelector('dialog details').textContent).toContain('https://other-mac.tail4741ad.ts.net:5443');
+  expect(destination()).toContain('at other-mac.tail4741ad.ts.net:5443');
   expect(tsNetCalls().some(path => path.includes('other-mac'))).toBe(false);
 });
 
@@ -1225,4 +1232,51 @@ it('lets a later recording start after one whose start never settled was stopped
   await click('Start session');
   expect(fixture.sessions).toHaveLength(3);
   expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('does not treat "Soniox if my server cannot be reached" as agreement to record straight to Soniox', async () => {
+  transcribe = true; m5Reachable();
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
+  await click('Start session');
+  expect(destination()).toBe(TO_M5_OR_SONIOX);
+  await consent(); await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(agreed().recipients).toEqual([`m5_tailnet:https://${M5_HOST}`, 'soniox:fallback']);
+  // Soniox becomes the provider every recording goes to: that was never the question.
+  await act(async () => root.unmount()); root = createRoot(container);
+  await mountSites(sitesRuntime(['soniox']));
+  await click('Start session');
+  expect(destination()).toBe('Audio goes to Soniox for live transcription.');
+  expect(fixture.sessions).toHaveLength(0);
+  await consent(); await click('Start transcription');
+  expect(fixture.sessions).toHaveLength(1);
+  expect(agreed().recipients).toEqual([`m5_tailnet:https://${M5_HOST}`, 'soniox:fallback', 'soniox']);
+});
+
+it('closes a dialog that named Soniox when Soniox closes, even though the M5 keeps transcription available', async () => {
+  transcribe = true;
+  await mountSites(sitesRuntime(['soniox', 'm5_tailnet']));
+  await click('Start session');
+  expect(destination()).toBe('Audio goes to Soniox for live transcription.');
+  await act(async () => fixture.report('limited'));
+  expect(container.querySelector('dialog')).toBeNull();
+  expect(fixture.sessions).toHaveLength(0);
+  // Start again asks about the provider that is available now.
+  await click('Start session');
+  expect(destination()).toBe(TO_M5);
+});
+
+it('sends the M5 server the token that was saved when Start was pressed, not one saved since', async () => {
+  m5Reachable();
+  const runtime = sitesRuntime(['m5_tailnet']);
+  await mountSites({ ...runtime, keys: { m5_tailnet: 'token-for-the-named-server' } });
+  await click('Start session');
+  await mountSites({ ...sitesRuntime(['m5_tailnet'], OTHER_M5), keys: { m5_tailnet: 'token-for-another-server' } });
+  await consent(); await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  const m5Calls = fetch.mock.calls.filter(call => String(call[0]).includes('.ts.net'));
+  expect(m5Calls.length).toBeGreaterThan(0);
+  expect(m5Calls.every(call => String(call[0]).includes(M5_HOST))).toBe(true);
+  expect(JSON.stringify(m5Calls.map(call => call[1]?.headers))).not.toContain('token-for-another-server');
+  expect(JSON.stringify(m5Calls.map(call => call[1]?.headers))).toContain('token-for-the-named-server');
 });

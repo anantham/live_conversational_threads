@@ -24,7 +24,7 @@ describe('recordingRecipients', () => {
     expect(recordingRecipients({ transcribe: false, voiceProvider: 'm5_tailnet', sonioxFallback: true })).toEqual([]);
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'soniox' })).toEqual(['soniox']);
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet' })).toEqual([M5]);
-    expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet', sonioxFallback: true })).toEqual([M5, 'soniox']);
+    expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet', sonioxFallback: true })).toEqual([M5, 'soniox:fallback']);
   });
 
   it('tells one M5 server from another, and treats an empty address as the default server', () => {
@@ -45,10 +45,21 @@ describe('remembered agreement', () => {
     expect(hasRecordingConsent(['soniox'])).toBe(false);
     rememberRecordingConsent([M5]);
     expect(hasRecordingConsent([M5])).toBe(true);
-    expect(hasRecordingConsent([M5, 'soniox'])).toBe(false);
+    expect(hasRecordingConsent([M5, 'soniox:fallback'])).toBe(false);
     rememberRecordingConsent(['soniox']);
     expect(hasRecordingConsent([M5, 'soniox'])).toBe(true);
     expect(hasRecordingConsent(['m5_tailnet:https://other-mac.tail4741ad.ts.net:5443'])).toBe(false);
+  });
+
+  it('lets agreement to Soniox cover Soniox as a fallback, and not the other way round', () => {
+    rememberRecordingConsent([M5, 'soniox:fallback']);
+    expect(hasRecordingConsent([M5, 'soniox:fallback'])).toBe(true);
+    expect(hasRecordingConsent(['soniox'])).toBe(false);
+    localStorage.clear();
+    rememberRecordingConsent(['soniox']);
+    expect(hasRecordingConsent(['soniox:fallback'])).toBe(true);
+    // Soniox alone still says nothing about any M5 server.
+    expect(hasRecordingConsent([M5, 'soniox:fallback'])).toBe(false);
   });
 
   it('stores the version, the destinations and a time, and nothing else', () => {

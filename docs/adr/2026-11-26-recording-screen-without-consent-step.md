@@ -86,12 +86,14 @@ once and be much shorter and clearler". This does not undo the first amendment. 
 shown less often and says less.
 
 - **One sentence, one checkbox.** The dialog states where the audio goes (nowhere for audio only; Soniox;
-  the M5 server; or the M5 server with Soniox if it cannot be reached) and asks for one tick: "I will only
-  record people who have agreed to this." Limits and storage detail moved into a closed "Limits and
-  storage" disclosure. The privacy link stays visible.
+  the M5 server, named by its address; or that server with Soniox if it cannot be reached) and asks for
+  one tick: "I will only record people who have agreed to this." Limits and storage detail moved into a
+  closed "Limits and storage" disclosure. The privacy link stays visible.
 - **Asked once per destination, per browser.** `recordingConsent.js` keeps one `localStorage` entry,
-  `lct.recording_consent.v1`: the wording version, the destinations agreed to (`soniox`, or
-  `m5_tailnet:<server origin>`) and a time. Start skips the dialog only when every destination of the new
+  `lct.recording_consent.v1`: the wording version, the destinations agreed to (`soniox`,
+  `soniox:fallback`, or `m5_tailnet:<server origin>`) and a time. `soniox:fallback` is what "or to Soniox
+  if that server cannot be reached" agrees to; it does not cover recording straight to Soniox, while
+  `soniox` covers both. Start skips the dialog only when every destination of the new
   recording is in that list. It is shown again for a destination not in the list (another provider, a
   Soniox fallback not named before, an M5 server at another address), when `RECORDING_CONSENT_VERSION`
   is raised, and whenever the entry is missing or unreadable (blocked storage asks every time).
@@ -106,7 +108,7 @@ shown less often and says less.
   (test fails with two sessions without it). The flag is cleared when the first stage arrives as well as
   when the start settles, so a start that never settles cannot block later recordings.
 - **Consent integrity is kept, and now covers the M5 address.** A recording uses only the provider,
-  fallback and M5 address that were agreed to when Start was pressed. The address had to be frozen as
+  fallback, M5 address and M5 token that were fixed when Start was pressed. The address had to be frozen as
   well because settings saved in another tab now reach an open page (`SitesRuntimeProvider.jsx`).
 
 Positions considered: ask before every recording (the state before this; the owner found it too much);

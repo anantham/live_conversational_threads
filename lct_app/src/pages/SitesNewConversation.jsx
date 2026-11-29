@@ -219,8 +219,10 @@ export default function SitesNewConversation() {
     // dialog is open, and the recording must go to the server that was named, not a newer address.
     const voiceProvider = transcribe ? liveVoiceProvider : null;
     const sonioxFallback = transcribe && livePlan.sonioxFallback;
-    const m5Url = voiceProvider === 'm5_tailnet' ? runtime?.preferences.m5TailnetUrl || '' : '';
-    const plan = { transcribe, voiceProvider, sonioxFallback, m5Url };
+    const viaM5 = voiceProvider === 'm5_tailnet';
+    const m5Url = viaM5 ? runtime?.preferences.m5TailnetUrl || '' : '';
+    // The server's token travels with its address, so a token saved for another server cannot be sent here.
+    const plan = { transcribe, voiceProvider, sonioxFallback, m5Url, m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '' };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
     if (hasRecordingConsent(recipients)) { void start(plan); return; }
@@ -237,7 +239,7 @@ export default function SitesNewConversation() {
     try { await begin(plan); } finally { starting.current = false; }
   }
 
-  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '' }) {
+  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '', m5Token = '' }) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     setPendingRecording(null);
     const id = globalThis.crypto?.randomUUID?.();
@@ -255,7 +257,7 @@ export default function SitesNewConversation() {
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
       url: m5Url,
-      token: runtime?.keys.m5_tailnet,
+      token: m5Token,
       onStage: value => { if (alive.current && session.current === m5) { setActivity(value); archive.update({ stage: value.stage }); if (value.stage === 'stopped' && recoverableError.current) { const cleared = recoverableError.current; recoverableError.current = ''; setError(current => current === cleared ? '' : current); setVoiceHealth(current => current?.ok === false && current.detail === cleared ? null : current); } } },
       onAudio: value => { if (alive.current && session.current === m5) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
       onAudioChunk: chunk => { if (alive.current && session.current === m5) archive.append(chunk); },
@@ -340,7 +342,12 @@ export default function SitesNewConversation() {
   const transcribe = voiceLimited && !m5Live ? false : transcriptionChoice ?? Boolean(live);
   // If transcription closes while its consent dialog is open, Confirm would do nothing; close the
   // dialog so the page can say why and offer audio only.
-  useEffect(() => { if (pendingRecording?.transcribe && !live) setPendingRecording(null); }, [pendingRecording, live]);
+  // The same goes for a dialog that named Soniox when Soniox has closed since, even though the M5 keeps
+  // transcription available: confirming would replace the current recording and start a session that is
+  // known to be refused. Pressing Start again asks about the provider that is available now.
+  useEffect(() => {
+    if (pendingRecording?.transcribe && (!live || (pendingRecording.voiceProvider === 'soniox' && !sonioxLive))) setPendingRecording(null);
+  }, [pendingRecording, live, sonioxLive]);
   useEffect(() => { starting.current = false; }, [activity]);
   useEffect(() => { if (active) stopControl.current?.focus(); }, [active]);
   useEffect(() => { if (activity?.stage === 'paused') resumeControl.current?.focus(); }, [activity?.stage]);
@@ -629,6 +636,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => { rememberRecordingConsent(pendingRecording.recipients); void start(pendingRecording); }} />}
+    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); void start(plan); }} />}
   </main>;
 }

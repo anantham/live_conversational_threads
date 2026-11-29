@@ -9,6 +9,11 @@
 // (a different provider, a Soniox fallback that was not named before, or an M5 server at a different
 // address), the wording version below changes, or the entry cannot be read or was never written
 // (blocked storage asks every time).
+//
+// Soniox has two entries because the dialog says two different things. "soniox:fallback" is "to Soniox
+// only if my M5 server cannot be reached"; "soniox" is "to Soniox". Agreeing to the second covers the
+// first. Agreeing to the first does not cover the second: someone who accepted Soniox as a last resort
+// is asked before Soniox becomes where every recording goes.
 import { DEFAULT_TAILNET_STT_URL, normalizeTailnetUrl } from '../tailnetEndpoint.js';
 
 const KEY = 'lct.recording_consent.v1';
@@ -22,11 +27,13 @@ export function m5ServerOrigin(url) {
   try { return new URL(address).origin; } catch { return address; }
 }
 
+const SONIOX = 'soniox', SONIOX_FALLBACK = 'soniox:fallback';
+
 // Every place this recording's audio may be sent. Audio only sends it nowhere, so the list is empty.
 export function recordingRecipients({ transcribe, voiceProvider, sonioxFallback = false, m5Url = '' }) {
   if (!transcribe) return [];
-  if (voiceProvider === 'm5_tailnet') return [`m5_tailnet:${m5ServerOrigin(m5Url)}`, ...(sonioxFallback ? ['soniox'] : [])];
-  return ['soniox'];
+  if (voiceProvider === 'm5_tailnet') return [`m5_tailnet:${m5ServerOrigin(m5Url)}`, ...(sonioxFallback ? [SONIOX_FALLBACK] : [])];
+  return [SONIOX];
 }
 
 function readAgreed() {
@@ -40,7 +47,8 @@ function readAgreed() {
 // True only when the person has already agreed, in this browser, to everything this recording would do.
 export function hasRecordingConsent(recipients) {
   const agreed = readAgreed();
-  return Boolean(agreed) && recipients.every(recipient => agreed.includes(recipient));
+  return Boolean(agreed) && recipients.every(recipient => agreed.includes(recipient)
+    || (recipient === SONIOX_FALLBACK && agreed.includes(SONIOX)));
 }
 
 export function rememberRecordingConsent(recipients) {
