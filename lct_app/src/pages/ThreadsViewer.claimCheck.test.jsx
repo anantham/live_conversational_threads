@@ -18,9 +18,9 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 
-const context = vi.hoisted(() => ({ bundle: null }));
+const context = vi.hoisted(() => ({ bundle: null, params: {}, record: null }));
 const spies = vi.hoisted(() => ({ remember: null, verify: null, lenses: null }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () => ({}),
+vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () => context.params,
   useLocation: () => ({ pathname: '/view', search: '', state: { threadsBundle: context.bundle, remember: true, sourceName: 'fixture.threads' } }) }));
 vi.mock('../contexts/SitesRuntimeContext', () => ({ useSitesRuntime: () => ({
   preferences: { map: ['anthropic'], models: { anthropic: 'claude-test' } }, keys: { anthropic: 'synthetic-map-key' } }) }));
@@ -30,7 +30,7 @@ vi.mock('../services/cloud/epistemicPipeline.js', () => ({ runEpistemicAnalysis:
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => false }));
 vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (...args) => spies.remember(...args),
-  getThreadsLibraryRecord: () => null, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
+  getThreadsLibraryRecord: async () => context.record, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: () => {} }));
 vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ bundle, nodes, onAddReaction, onVerifyClaim, onFlagNode, onBoundaryCorrection, onOpenVisit, onRunEpistemic, overflowMenu }) => (
   <div>
@@ -69,6 +69,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   spies.remember = vi.fn(async () => ({ id: 'fixture-saved' }));
+  context.params = {}; context.record = null;
   spies.verify = vi.fn();
   spies.lenses = vi.fn();
   dismissLostSaves();
@@ -424,4 +425,32 @@ it('clears a refusal when the lenses are run again, and keeps it when that run f
   await click('stub lenses');
   expect(spies.lenses).toHaveBeenCalledTimes(2);
   expect(alerts().some(text => text.includes('Nothing was sent'))).toBe(false);
+});
+
+// The opening save is the only one given the file name and Drive link. A later edit's save stands in for it,
+// so it must carry them too; another map must not inherit them.
+it('saves the source of a map again with each edit, and not with the next map', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const opening = await startSave(null);
+  const source = spies.remember.mock.calls[0][1];
+  expect(source.sourceName).toBe('fixture.threads');
+  await click('stub react');
+  expect(spies.remember.mock.calls.at(-1)[1]).toEqual(source);
+  await act(async () => opening.reject(new Error('Synthetic storage failure')));
+  expect(alerts()).toEqual([]);
+  await openOther();
+  await click('stub react');
+  expect(spies.remember.mock.calls.at(-1)[1].sourceName).toBe('other.threads');
+});
+
+it('does not give a saved map the source of the map opened before it', async () => {
+  await act(async () => root.render(<ThreadsViewer />));
+  context.params = { artifactId: 'saved-1' };
+  context.record = { id: 'saved-1', sourceName: 'saved.threads', bundle: { ...context.bundle, conversation_id: 'fixture-saved', conversation_title: 'Saved map' } };
+  await act(async () => root.render(<ThreadsViewer />));
+  await act(async () => { await Promise.resolve(); });
+  await click('stub react');
+  const [saved, source] = spies.remember.mock.calls.at(-1);
+  expect(saved.conversation_id).toBe('fixture-saved');
+  expect(source?.sourceName).toBeUndefined();
 });

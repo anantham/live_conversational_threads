@@ -233,7 +233,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const saveMap = useCallback((map, { saved, failed }, options) => {
     const shown = shownMapRef.current;
     const save = (shown.saves += 1);
-    void rememberThreadsArtifact(map, options).then((record) => {
+    // Where the map came from, given when it is opened. An edit's save stands in for the opening one, so it
+    // carries this too.
+    if (options) shown.source = options;
+    void rememberThreadsArtifact(map, shown.source).then((record) => {
       if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
