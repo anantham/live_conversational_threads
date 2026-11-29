@@ -5,15 +5,26 @@ import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
 import ProviderKeyForm from './ProviderKeyForm';
 import { MAP_PROVIDERS } from '../../services/cloud/openRouterClient';
 import { ANTHROPIC_PRICING_URL, anthropicModelPriceLabel } from '../../services/cloud/anthropicModelPrices';
-import { MAP_PROVIDER_IDS, MAX_MAP_ROUTES, SPEECH_PROVIDERS, validModelId } from '../../services/cloud/sitesProviderPreferences';
+import { MAP_PROVIDER_IDS, MAX_MAP_ROUTES, SPEECH_PROVIDERS, enableSpeechProvider, liveSpeechPlan, validModelId } from '../../services/cloud/sitesProviderPreferences';
 import { DEFAULT_M5_TAILNET_URL, probeM5TailnetEndpoint } from '../../services/cloud/m5TailnetFileSession';
 import { TAILNET_POLICY, normalizeTailnetUrl } from '../../services/tailnetEndpoint';
 
 const speechGroup = {
   title: 'Speech-to-text',
-  intro: 'Drag to set priority for live recording and audio files. Enabled providers run in order from top to bottom.',
+  intro: 'Drag to set the order. Audio files try the enabled providers from top to bottom.',
   providers: SPEECH_PROVIDERS,
 };
+
+// What a live recording will do with this order, from the same rule the recording page uses
+// (liveSpeechPlan), so this sentence cannot promise a provider that Start would not use.
+function liveRecordingSentence(order) {
+  const plan = liveSpeechPlan(order);
+  const name = id => SPEECH_PROVIDERS[id].name;
+  if (!plan.provider) return 'Live recording saves audio only: none of the enabled providers can transcribe live.';
+  if (plan.sonioxFallback) return `Live recording uses ${name('m5_tailnet')}, or ${name('soniox')} if that server cannot be reached when you start.`;
+  if (plan.m5WhenSonioxClosed) return `Live recording uses ${name('soniox')}, or ${name('m5_tailnet')} whenever ${name('soniox')} is unavailable.`;
+  return `Live recording uses ${name(plan.provider)}.`;
+}
 const input = 'min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-slate-500 focus:outline-none';
 const button = 'min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-35';
 const iconBtn = 'inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-30';
@@ -94,6 +105,7 @@ function SpeechOrder() {
     <header>
       <h3 className="text-lg font-semibold text-slate-900">{speechGroup.title}</h3>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{speechGroup.intro}</p>
+      <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{liveRecordingSentence(order)}</p>
     </header>
     <ol className="space-y-2.5">
       {ids.map(id => {
@@ -145,7 +157,7 @@ function SpeechOrder() {
               )}
               <label className="flex min-h-10 cursor-pointer items-center gap-3">
                 <input type="checkbox" checked={enabled} disabled={index === 0 && order.length === 1}
-                  onChange={event => save({ speech: event.target.checked ? [...order, id] : order.filter(provider => provider !== id) })} />
+                  onChange={event => save({ speech: event.target.checked ? enableSpeechProvider(order, id) : order.filter(provider => provider !== id) })} />
                 <span>
                   <span className="flex flex-wrap items-center gap-2 font-medium text-slate-900">
                     {name}

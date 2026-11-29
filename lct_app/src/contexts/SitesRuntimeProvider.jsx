@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
-import { normalizeProviderPreferences, readProviderPreferences, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
 
 export default function SitesRuntimeProvider({ children }) {
@@ -39,6 +39,18 @@ export default function SitesRuntimeProvider({ children }) {
       channel.current = null;
     };
   }, [reloadCredentials]);
+
+  // Settings changed in another tab reach this one at once. Without this, a recording page left open
+  // kept the provider order it loaded with until it was reloaded, and a later save from this tab wrote
+  // that stale order back. The browser fires `storage` only in the other tabs, never in the one that wrote.
+  useEffect(() => {
+    const sync = event => {
+      if (event.storageArea !== window.localStorage) return;
+      if (event.key === null || event.key === PROVIDER_PREFERENCES_KEY) setPreferences(readProviderPreferences());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
 
   const refreshProvider = useCallback(async (id, revision) => {
     const { entries } = await readSavedProviderCredentials();

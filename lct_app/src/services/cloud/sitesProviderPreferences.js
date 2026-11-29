@@ -7,11 +7,14 @@ export const SPEECH_PROVIDERS = {
   soniox: { name: 'Soniox', detail: 'Live recording and audio files' },
   openai: { name: 'OpenAI', detail: 'Audio files with speaker labels' },
   gemini: { name: 'Gemini', detail: 'Audio files with speaker labels (Google AI Studio)' },
-  m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Local Mac STT over Tailscale (free, diarized, requires tailnet)' },
+  m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Live recording, and audio files with speaker labels, on your own Mac over Tailscale (free)' },
 };
+// The providers that can transcribe a live recording. The others take audio files only.
+export const LIVE_SPEECH_PROVIDERS = ['m5_tailnet', 'soniox'];
+export const PROVIDER_PREFERENCES_KEY = 'lct.sites.provider-preferences.v1';
 export const MAP_GUIDANCE_LIMIT = 3000;
 
-const STORAGE_KEY = 'lct.sites.provider-preferences.v1';
+const STORAGE_KEY = PROVIDER_PREFERENCES_KEY;
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/;
 const providerPattern = /^[a-z0-9][a-z0-9-]{0,79}$/i;
 
@@ -78,6 +81,30 @@ export function normalizeProviderPreferences(value) {
     m5TailnetUrl,
     guidance: typeof value?.guidance === 'string' ? value.guidance.slice(0, MAP_GUIDANCE_LIMIT) : '',
   };
+}
+
+// Which enabled provider a live recording uses. The recording page and the sentence in Settings both
+// read this, so what Settings says cannot drift from what Start does. sonioxAvailable is false when the
+// Site has Soniox switched off or its shared limit is reached; Settings cannot know that and assumes true.
+export function liveSpeechPlan(order, { sonioxAvailable = true } = {}) {
+  const enabled = (Array.isArray(order) ? order : []).filter(id => LIVE_SPEECH_PROVIDERS.includes(id));
+  const usable = enabled.filter(id => id !== 'soniox' || sonioxAvailable);
+  const provider = usable[0] || null;
+  return {
+    provider,
+    // Only the M5 hands over: its server is checked before anything is recorded. A Soniox start that
+    // fails does not move on to the M5.
+    sonioxFallback: provider === 'm5_tailnet' && usable.includes('soniox'),
+    // The M5 is enabled below Soniox, so it is used only while Soniox is closed.
+    m5WhenSonioxClosed: enabled[0] === 'soniox' && enabled.includes('m5_tailnet'),
+  };
+}
+
+// Where a provider lands when its box is ticked. The M5 is the person's own server and costs nothing,
+// so turning it on puts it first; the arrows move it afterwards. Everything else joins at the end.
+export function enableSpeechProvider(order, id) {
+  const rest = order.filter(provider => provider !== id);
+  return id === 'm5_tailnet' ? [id, ...rest] : [...rest, id];
 }
 
 export function readProviderPreferences() {
