@@ -642,11 +642,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 do {
     server.listenAddressIPv4 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
     try server.start(port, forceIPv4: true)
-    log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting) live_text=\(liveTextClient?.url.absoluteString ?? "off"))")
+    log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
 } catch {
     log("FATAL: failed to bind port \(port): \(error)")
     exit(1)
 }
+log("live text for marked slices: \(liveTextClient?.url.absoluteString ?? "off")")
 
 // Step 1: Load diarizer models (downloads from HuggingFace on first run,
 // uses local cache thereafter). Block main thread here so enforceOffline is
