@@ -3371,3 +3371,9 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Audio that diarizes as speech but never transcribes (music, a television) queues every slice for the retry at Stop**, so Stop re-uploads them all before finishing; the failed-upload retry has the same shape. No cap. Next step: decide a limit, or retry only the most recent few.
 - **Merge gate not met for the later fixes on `fix/live-slice-whisper-text`:** Gemini (Antigravity) hit its quota until about 2026-12-03 and Grok returned 402 on 2026-11-29, so only the first version of that change had an independent-family review (see WORKLOG). Blocking for merging that branch; next step: re-run the review when either is available.
 - **Deployment drift:** the LaunchAgent runs `.build/release/fluidaudio-stt` inside the `deploy/origin-main` checkout, whose source is `main` and does not contain the installed build's code; a `swift build` there would silently replace it. The installed build also lacks `integ/sites-combined`'s `Cache-Control: no-store` on `/health` (`05332a91`).
+
+## 2026-11-29 — Found while installing the live-text build on the M5
+
+- **A slow Whisper costs a live recording a minute of words.** On an overloaded M5 (load 135 to 226) Whisper ran past the 15 s limit three times in 79 slices and the 60 s pause after each sent 49 more to Parakeet: 77% of words, 5 empty slices. Impact: live text is only as good as the machine is free. Not blocking. Next: a shorter pause, or a single probe slice, measured under load.
+- **Under that load the diarizer holds replies back**: one live slice's reply took 52 s while a whole-file import was being diarized. Not blocking. Next: measure the diarizer queue before choosing between a separate instance and skipping diarization for late slices.
+- **Deployed page does not mark live slices**, so production recordings do not use live text until #291's frontend is published. Owner's call.
