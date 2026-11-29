@@ -10,7 +10,7 @@ const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic:
 // shows which provider the page asked it to describe.
 vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
   const { useEffect } = await import('react');
-  return { default: function ServiceStatusStub({ onVoiceState, voiceService }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" data-voice-service={voiceService} />; } };
+  return { default: function ServiceStatusStub({ onVoiceState, voiceService, watchSoniox }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" data-voice-service={voiceService} data-watch-soniox={String(Boolean(watchSoniox))} />; } };
 });
 vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => {} }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
@@ -1279,4 +1279,31 @@ it('sends the M5 server the token that was saved when Start was pressed, not one
   expect(m5Calls.every(call => String(call[0]).includes(M5_HOST))).toBe(true);
   expect(JSON.stringify(m5Calls.map(call => call[1]?.headers))).not.toContain('token-for-another-server');
   expect(JSON.stringify(m5Calls.map(call => call[1]?.headers))).toContain('token-for-the-named-server');
+});
+
+it('learns that its Soniox fallback is closed while the M5 is the provider shown, and stops naming it', async () => {
+  transcribe = true;
+  const watching = () => container.querySelector('[aria-label="Service status"]').dataset.watchSoniox;
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
+  // The indicator shows the M5, so the page asks the status component to keep checking Soniox.
+  expect(shownVoiceService()).toBe('m5_tailnet');
+  expect(watching()).toBe('true');
+  await click('Start session');
+  expect(destination()).toBe(TO_M5_OR_SONIOX);
+  await click('Cancel');
+  await act(async () => fixture.report('limited'));
+  await click('Start session');
+  expect(destination()).toBe(TO_M5);
+  await click('Cancel');
+  // The limit lifts: the fallback is offered again without a reload.
+  await act(async () => fixture.report('idle'));
+  await click('Start session');
+  expect(destination()).toBe(TO_M5_OR_SONIOX);
+  // Nothing to watch when Soniox is not enabled, or when it has the visitor's own key.
+  await act(async () => root.unmount()); root = createRoot(container);
+  await mountSites(sitesRuntime(['m5_tailnet']));
+  expect(watching()).toBe('false');
+  await act(async () => root.unmount()); root = createRoot(container);
+  await mountSites({ ...sitesRuntime(['m5_tailnet', 'soniox']), keys: { soniox: 'personal-key' } });
+  expect(watching()).toBe('false');
 });

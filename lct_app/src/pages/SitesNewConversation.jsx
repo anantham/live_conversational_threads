@@ -626,6 +626,7 @@ export default function SitesNewConversation() {
           micStream={micStream}
           onMicSilentChange={setMicSilent}
           onVoiceState={setVoiceState}
+          watchSoniox={speechOrder.includes('soniox') && !runtime?.keys.soniox}
         />
         <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => requestRecording(transcribe)} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
         {settled && map && <div className="flex min-w-0 justify-end">

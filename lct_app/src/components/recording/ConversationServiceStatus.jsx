@@ -82,16 +82,14 @@ function TelemetryRows({ service, metrics }) {
 }
 TelemetryRows.propTypes = { service: PropTypes.string.isRequired, metrics: PropTypes.object };
 
-function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, micStream, onMicSilentChange, onState }) {
-  const [check, setCheck] = useState(null), [open, setOpen] = useState(false), [revision, setRevision] = useState(0), [now, setNow] = useState(Date.now());
-  const [micSilent, setMicSilent] = useState(false);
-  const reportMicSilent = useCallback(value => { setMicSilent(value); onMicSilentChange?.(value); }, [onMicSilentChange]);
-  const micLabel = micStream?.getAudioTracks?.()[0]?.label || '';
-  const isLocalM5 = service === 'm5_tailnet';
+// One provider's public check, repeated every minute while the page is visible. `skip` is for a provider
+// that has no public check (a personal key, or the M5).
+function useServiceCheck(service, { skip = false, revision = 0 } = {}) {
+  const [check, setCheck] = useState(null), [now, setNow] = useState(Date.now());
   useEffect(() => {
     let alive = true, pending;
     setCheck(null);
-    if (personal || isLocalM5) return undefined;
+    if (skip) return undefined;
     async function refresh() {
       if (document.visibilityState === 'hidden' || pending) return;
       const controller = new AbortController(); pending = controller;
@@ -113,7 +111,32 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
     const visible = () => { setNow(Date.now()); void refresh(); };
     document.addEventListener('visibilitychange', visible);
     return () => { alive = false; pending?.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [service, revision, personal, isLocalM5]);
+  }, [service, revision, skip]);
+  return { check, now };
+}
+
+const exhausted = check => check?.capacity === 'exhausted' || check?.allowance === 'exhausted';
+
+// Keeps asking about Soniox while the indicator shows another provider, so the page still learns when
+// Soniox's shared limit is reached and when it lifts. The indicator only checks the provider it shows;
+// without this, a page that had moved to the M5 at the limit stayed there until it was reloaded, and a
+// page with the M5 first never learned that its Soniox fallback was closed.
+function SonioxLimitWatch({ onState }) {
+  const { check } = useServiceCheck('soniox');
+  const current = check?.service === 'soniox' ? check : null;
+  const state = current ? (current.enabled && exhausted(current) ? 'limited' : 'idle') : null;
+  useEffect(() => { if (state) onState?.(state); }, [state, onState]);
+  return null;
+}
+SonioxLimitWatch.propTypes = { onState: PropTypes.func };
+
+function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, micStream, onMicSilentChange, onState }) {
+  const [open, setOpen] = useState(false), [revision, setRevision] = useState(0);
+  const [micSilent, setMicSilent] = useState(false);
+  const reportMicSilent = useCallback(value => { setMicSilent(value); onMicSilentChange?.(value); }, [onMicSilentChange]);
+  const micLabel = micStream?.getAudioTracks?.()[0]?.label || '';
+  const isLocalM5 = service === 'm5_tailnet';
+  const { check, now } = useServiceCheck(service, { skip: Boolean(personal) || isLocalM5, revision });
   const current = check?.service === service ? check : null;
   const result = evidence?.service === service && Date.now() - evidence.at < 120_000 ? evidence : null;
   const stale = current && now - current.receivedAt > 120_000;
@@ -121,7 +144,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   // Soniox keys may lack permission to list models; that says nothing about transcription.
   const listingOnly = current?.probe === 'model_listing' && current?.access === 'permission_denied';
   const verified = result?.ok === true && (!current || current.receivedAt < result.at || (current.enabled && (current.capacity === 'busy' || (current.available && (current.reachable || listingOnly) && current.allowance !== 'exhausted'))));
-  const limited = current?.capacity === 'exhausted' || current?.allowance === 'exhausted';
+  const limited = exhausted(current);
   const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited ? 'limited' : stale || current.capacity === 'busy' ? 'uncertain' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
   const busy = state === 'uncertain' && !stale;
   // The page uses this to stop promising a transcript once the shared limit is reached. A failed
@@ -154,7 +177,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   </div>;
 }
 ServiceIndicator.propTypes = { service: PropTypes.string.isRequired, label: PropTypes.string.isRequired, Icon: PropTypes.elementType.isRequired, evidence: PropTypes.object, personal: PropTypes.bool, metrics: PropTypes.object, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onState: PropTypes.func };
-export default function ConversationServiceStatus({ backend, voiceService = 'soniox', voice, inference, voiceMetrics, mapMetrics, personalVoice, personalInference, micStream, onMicSilentChange, onVoiceState }) {
-  return <div aria-label="Service status" className="flex shrink-0 items-center gap-1"><ServiceIndicator service={voiceService} label="Live transcription" Icon={Mic} evidence={voice} personal={personalVoice} metrics={voiceMetrics} micStream={micStream} onMicSilentChange={onMicSilentChange} onState={voiceService === "soniox" ? onVoiceState : undefined} /><ServiceIndicator service={backend} label="Map making" Icon={Sparkles} evidence={inference} personal={personalInference} metrics={mapMetrics} /></div>;
+export default function ConversationServiceStatus({ backend, voiceService = 'soniox', voice, inference, voiceMetrics, mapMetrics, personalVoice, personalInference, micStream, onMicSilentChange, onVoiceState, watchSoniox = false }) {
+  return <div aria-label="Service status" className="flex shrink-0 items-center gap-1">{watchSoniox && voiceService !== 'soniox' && <SonioxLimitWatch onState={onVoiceState} />}<ServiceIndicator service={voiceService} label="Live transcription" Icon={Mic} evidence={voice} personal={personalVoice} metrics={voiceMetrics} micStream={micStream} onMicSilentChange={onMicSilentChange} onState={voiceService === "soniox" ? onVoiceState : undefined} /><ServiceIndicator service={backend} label="Map making" Icon={Sparkles} evidence={inference} personal={personalInference} metrics={mapMetrics} /></div>;
 }
-ConversationServiceStatus.propTypes = { backend: PropTypes.string.isRequired, voiceService: PropTypes.string, voice: PropTypes.object, inference: PropTypes.object, voiceMetrics: PropTypes.object, mapMetrics: PropTypes.object, personalVoice: PropTypes.bool, personalInference: PropTypes.bool, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onVoiceState: PropTypes.func };
+ConversationServiceStatus.propTypes = { backend: PropTypes.string.isRequired, voiceService: PropTypes.string, voice: PropTypes.object, inference: PropTypes.object, voiceMetrics: PropTypes.object, mapMetrics: PropTypes.object, personalVoice: PropTypes.bool, personalInference: PropTypes.bool, micStream: PropTypes.object, onMicSilentChange: PropTypes.func, onVoiceState: PropTypes.func, watchSoniox: PropTypes.bool };

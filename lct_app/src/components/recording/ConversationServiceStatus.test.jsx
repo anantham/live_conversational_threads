@@ -111,6 +111,27 @@ it('reports a fresh shared limit even right after a failed attempt', async () =>
   // The indicator itself still describes the failed attempt.
   expect(host.querySelector('button[aria-label="Live transcription: Last attempt failed"]')).toBeTruthy();
 });
+it('keeps asking about Soniox while another provider is shown, so the page learns when the shared limit is reached and when it lifts', async () => {
+  vi.useFakeTimers();
+  const onVoiceState = vi.fn();
+  let soniox = { capacity: 'exhausted' };
+  fetch.mockImplementation(async path => new Response(JSON.stringify({ service: path.split('/').at(-1), enabled: true, available: true, reachable: true, allowance: 'unknown', checked_at: Date.now(), ...(path.includes('soniox') ? soniox : {}) })));
+  await render({ voiceService: 'm5_tailnet', personalVoice: true, watchSoniox: true, onVoiceState });
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(fetch.mock.calls.map(call => call[0])).toContain('/api/cloud/health/soniox');
+  expect(onVoiceState).toHaveBeenLastCalledWith('limited');
+  // The indicator itself still describes the M5.
+  expect(host.querySelector('button[aria-label="Live transcription: M5 Tailnet selected"]')).toBeTruthy();
+  soniox = {};
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(onVoiceState).toHaveBeenLastCalledWith('idle');
+});
+it('does not ask about Soniox behind another provider unless the page wants it', async () => {
+  const onVoiceState = vi.fn();
+  await render({ voiceService: 'm5_tailnet', personalVoice: true, onVoiceState });
+  expect(fetch.mock.calls.map(call => call[0])).not.toContain('/api/cloud/health/soniox');
+  expect(onVoiceState).not.toHaveBeenCalled();
+});
 it('lets a newer successful attempt outrank an older exhausted check', async () => {
   const onVoiceState = vi.fn();
   fetch.mockImplementation(async path => new Response(JSON.stringify(path.includes('soniox')
