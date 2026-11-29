@@ -1074,6 +1074,28 @@ describe('glance re-ask', () => {
       expect(requests).toHaveLength(1);
     });
 
+    // Shared-budget refusals are 429s too, but the Worker names them. Waiting does not bring a used-up budget back,
+    // and a busy one is shown at once on the overview (ISSUES.md, merge of bcba7a5d).
+    const budget = (status, code) => () => json(status, { code, error: 'x' });
+    it.each([['reached', 429, 'budget_limit'], ['not set up', 503, 'budget_invalid'], ['unavailable', 503, 'budget_unavailable'], ['held by requests in progress', 429, 'budget_busy']])(
+      'fails at once, without waiting or re-asking, when the shared budget is %s', async (_what, status, code) => {
+        const { outcome, requests, events } = await run([budget(status, code), skeletonReply]);
+        expect(requests).toHaveLength(1);
+        expect(outcome).toMatchObject({ status, code });
+        expect(events.some(e => e.phase === 'glance_refused' || (e.phase === 'log' && /retrying in/.test(e.entry.text)))).toBe(false);
+      });
+
+    it.each([['for good', 'budget_limit', 'The shared budget for this Site has been reached'], ['for now', 'budget_busy', 'Other shared requests are in progress']])(
+      'keeps the first overview at once when the shared budget refuses its coverage re-ask %s', async (_how, code, why) => {
+      const { outcome, requests, events } = await run([noIntro, budget(429, code), skeletonReply]);
+      expect(requests).toHaveLength(2);
+      expect(gapTopic(outcome.bundle).source_ref.utterance_ids).toEqual([u(1)]);
+      expect(events.filter(e => e.phase === 'overview_kept')).toHaveLength(1);
+      const said = events.find(e => e.phase === 'log' && /second overview failed/.test(e.entry.text)).entry.text;
+      expect(said).toContain(`(${why}`);
+      expect(said).toMatch(/keeping the first/);
+    });
+
     it('retries a 429 from the Site, then fails with it when the budget is used up', async () => {
       const ok = await run([atLimit, skeletonReply]);
       expect(ok.requests).toHaveLength(2);
@@ -1081,7 +1103,8 @@ describe('glance re-ask', () => {
       const never = await run([atLimit, atLimit, atLimit, atLimit]);
       expect(never.requests).toHaveLength(3);
       expect(never.outcome).toMatchObject({ status: 429 });
-      // ISSUES.md 2026-11-29: nothing the client passes on tells "limit reached" from "busy", so both are retried.
+      expect(never.events.filter(e => e.phase === 'log' && /\(every slot is busy or another call was starting\); retrying in/.test(e.entry.text))).toHaveLength(2);
+      // ISSUES.md 2026-11-29: nothing the client passes on tells the attempt limit from a busy Site, so both are retried.
       expect(never.outcome.code).toBeUndefined();
       expect(never.outcome.message).toMatch(/limit is reached or another attempt is starting/);
     });

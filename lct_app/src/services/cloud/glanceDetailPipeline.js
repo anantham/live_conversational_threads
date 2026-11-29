@@ -535,7 +535,7 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
  * `partialBundle`, as a cancelled detail run does.
  * Pacing and admission follow runSegments: a call starts no sooner than `intervalMs` after the previous
  * call started, and a call refused at admission (429, nothing spent) waits out the admission backoff
- * (or the pacing gap, if longer) and tries again. A cancelled run rejects quietly, never as a failure.
+ * (or the pacing gap, if longer) and tries again; a shared-budget refusal is not waited out. A cancelled run rejects quietly, never as a failure.
  * Returns the kept reply, its skeleton, when the step started (for its "done in" time), and whether that
  * skeleton was already emitted (`shown`) or replaces one that was (`replaces`).
  */
@@ -556,7 +556,10 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
         return await generate(source, signal, routes, note, { task: 'skeleton',
           onEvent: streamEvent => onProgress?.({ phase: 'stream', task: 'skeleton', streamEvent }) });
       } catch (error) {
-        if (aborted(error) || error?.status !== 429 || tries >= admissionDelays.length) throw error;
+        // A shared-budget refusal is also a 429. A final one does not clear by waiting, and "budget_busy" on an
+        // overview is shown at once (only detail segments wait it out), so neither is retried here.
+        const budget = isSharedBudgetRefusal(error) || isSharedBudgetBusy(error);
+        if (aborted(error) || error?.status !== 429 || budget || tries >= admissionDelays.length) throw error;
         // The wait reported is the real one: the backoff step, or what is left of the pacing gap if longer.
         const wait = Math.max(admissionDelays[tries], lastStart + intervalMs - Date.now());
         activity(onProgress, 'warn', `Overview was not admitted yet (every slot is busy or another call was starting); retrying in ${seconds(wait)} (try ${tries + 1} of ${admissionDelays.length}).`);

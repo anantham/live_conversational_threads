@@ -12,7 +12,8 @@ const generate = vi.fn();
 const runtime = { preferences: { guidance: '' } };
 const routes = [{ backend: 'anthropic', model: 'claude-synthetic', key: 'synthetic' }];
 vi.mock('../contexts/SitesRuntimeContext', () => ({ useSitesRuntime: () => runtime }));
-vi.mock('../services/cloud/openRouterClient.js', () => ({
+vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
+  ...await importOriginal(),
   configuredMapRoutes: () => routes, getOrderedMapStatus: async () => ({ enabled: true, available: true }),
   generateOrderedRecordingMap: (...args) => generate(...args), MAP_PROVIDERS: { anthropic: { name: 'Claude', recipient: 'Anthropic' } },
 }));
