@@ -3480,8 +3480,15 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
 
-## 2026-11-29 — Leave-warning tests fail intermittently (OPEN, cause not found)
+## 2026-11-29 — Browser Back leaves a recording without asking (OPEN, owner decides the behaviour)
 
-- **What:** in `SitesNewConversation.test.jsx`, "offers Explore map beside Start…" and "asks before the map panel's own Explore button…" failed in 3 of 3 full-suite runs and 2 of 2 two-file runs at a load average of roughly 300, with assertion failures (not timeouts): the page had navigated when the test answered "stay", or the confirm was called once instead of twice. Right after, `main` passed 2 of 2 two-file runs, then the file passed 8 of 8 alternating runs on each of `main` and `fix/release-test-timeout` (load 85–202). That branch changes only another test file and docs. `SettingsLayout.test.jsx` "returns to the page the visitor came from" also failed in 1 of the 3 full runs.
-- **Impact:** unknown. Either the tests race, or the leave warning can be skipped while the page is slow, which would discard an unsaved recording. Not blocking CI (green on `5b9a7f1e`).
-- **Next step:** find out whether the guard can be absent when Explore is clicked (log confirm calls and when the guard is installed under artificial delay) before changing the tests.
+- **What:** on `/new`, the leave warning covers link clicks, Explore map, and reload/close. Nothing handles in-app browser Back (`SitesNewConversation.jsx` has no history handling; `BrowserRouter` has no `useBlocker`). ADR-011 promises that Back warns.
+- **Evidence:** real Chromium on the Sites build, fake microphone, audio only, on this branch's code: Back left without asking in 4 of 4 cases (recording/stopped × saving on/off). Links and reload asked in all 6 cases with a recording running or unsaved; the 2 others were saved and stopped, where not asking is intended. With saving off, nothing was stored after Back. With saving on, the conversation was stored, but Back ends capture at once. Live transcription was not tested in a real browser.
+- **Impact:** data loss: an accidental Back (including a swipe) during or after an unsaved recording discards it. Predates #279; the same code is in `158e0ca2`.
+- **Next step:** ask before Back with the same warning. Options: a history guard for this page, or moving the app to a data router for `useBlocker`.
+
+## 2026-11-29 — Leave-warning tests depend on the 200 ms autosave (OPEN, test-only)
+
+- **What:** two `SitesNewConversation.test.jsx` Explore tests failed in 3 of 3 full runs at load ~300. Their saver is a stub that always succeeds, so 200 ms after the last change the recording is saved and Explore rightly stops asking.
+- **Evidence:** a 250 ms or longer wait before the click reproduces it every time (4 of 4); with a pending save, a failed save or saving off, Explore asked in 24 of 24 at waits up to 600 ms. A randomised test of `ConversationArchive` found no false "saved" in 35,838 reports and caught both planted bugs.
+- **Next step:** hold the stub's save pending in those tests. `SettingsLayout.test.jsx` "returns to the page the visitor came from" waits a fixed 20 ms for Back; likely too short under load, not proven.
