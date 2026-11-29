@@ -1,3 +1,11 @@
+## 2026-11-29 14:40 IST — The Meet page gets the shared page header
+
+Branch `fix/meet-page-header`, on top of PR #283's branch (`c387d9ab`). Finishes the one-page-header work (PR #273), which left Meet out until PR #270 landed.
+
+- `lct_app/src/pages/SitesMeetings.jsx` (`MeetingEntry`): the icon-only "Back to conversation" arrow, its own h1 and description become `PageHeader` (Home on the left; a "New conversation" link keeps the old way to `/new`). Page ground and column width match the other standalone pages. The closed line sits between the header and the form. No change to joining, consent, closure or error handling. `/meeting/:id` keeps its recorder toolbar.
+- `SitesMeetings.test.jsx`: one new test (header, Home and New conversation targets, one h1, order of header, closed line and form); fails on the old page. Intent: `tests/intent/sites-meetings.md`.
+- Observed, not changed: `SitesAccessPanel` hides nothing here, but its floating Sign in chip can cover part of a page at phone width until you scroll; `pb-32` leaves room at the end, as on the other pages.
+
 ## 2026-11-29 02:40 IST — Consolidation: codex/anthropic-sites 5311280a merged; fourth and fifth review rounds fixed
 
 - **New work merged.** The session that owned the uncommitted Anthropic Sites work pushed it as `5311280a` (00:07 IST). It came in at `71cc35d1`, merged against the snapshot both sides grew from (`92bf2066`, rebuilt from the imported patch) rather than git's older base, so only 5 files truly conflicted. Two defects the merge would have shipped were fixed in the merge: cache figures read field names the Worker never sends, and the new overlap loops dropped the latest-ending-turn rule. An unfinished OpenRouter Audio provider in that session's folder was left out.
