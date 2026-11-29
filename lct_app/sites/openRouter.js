@@ -1,7 +1,7 @@
 import { buildOpenRouterGenerationRequest, recordingThreadsFromOpenRouterResponse } from '../src/services/cloud/openRouterGeneration.js';
 import { resolveIdentity } from './auth.js';
 import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, attemptLimitReached, outputCapFor } from './openRouterPolicy.js';
-import { budgetLimitMessage, estimateMapReserveUsd, readSharedBudget, reserveSharedBudget, settleSharedBudget } from './sharedBudget.js';
+import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus } from './sharedBudget.js';
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { MAP_INPUT_WINDOW_MS, MAP_PROVIDER_WINDOW_MS } from '../src/services/cloud/generationDeadlines.js';
 import { mapStructure } from '../src/services/cloud/mapStructure.js';
@@ -299,6 +299,16 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
   if (request.signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was cancelled before an attempt was requested.');
 
   const id = crypto.randomUUID(), now = Date.now();
+  // The shared budget is reserved before an attempt is admitted, so a request the budget refuses (or whose
+  // budget storage is missing) counts no attempt and holds no concurrency slot. If admission then refuses,
+  // the reservation is given back: no provider was called.
+  const usesSharedKey = policies.some(p => !p.personal);
+  if (usesSharedKey) {
+    const inputChars = wires[0]?.body ? JSON.stringify(wires[0].body).length : 0;
+    const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'map', provider: policy.backend,
+      reservedUsd: estimateMapReserveUsd(inputChars, maxTokens), now }));
+    if (refusal) throw new OpenRouterError(refusal.status, refusal.code, refusal.message);
+  }
   const { countSince, liveSince } = admissionCutoffs(policy, now);
   const countGuard = policy.attemptLimitEnabled
     ? '(SELECT COUNT(*) FROM lct_openrouter_attempts WHERE created_at > ?) < ? AND '
@@ -313,25 +323,15 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
     RETURNING id`).bind(id, now, maxTokens, ...countArgs, now - policy.admissionIntervalMs, liveSince, policy.maxConcurrent).first();
   } catch (error) {
     // A long cap set before migration 0019 widened the ledger: fail clearly, before any provider call.
+    if (usesSharedKey) await releaseSharedBudget(env, { id });
     if (/CHECK constraint failed/i.test(String(error?.message))) {
       throw new OpenRouterError(503, 'schema_unavailable', 'Generation admission storage does not yet allow this output cap (apply migration 0019). No provider request was made.');
     }
     throw error;
   }
-  if (!admitted) throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(policy)} Wait before retrying.`);
-  const usesSharedKey = policies.some(p => !p.personal);
-  if (usesSharedKey) {
-    const inputChars = wires[0]?.body ? JSON.stringify(wires[0].body).length : 0;
-    const budgetCheck = await reserveSharedBudget(env, {
-      id,
-      kind: 'map',
-      provider: policy.backend,
-      reservedUsd: estimateMapReserveUsd(inputChars, maxTokens),
-      now,
-    });
-    if (!budgetCheck.admitted) {
-      throw new OpenRouterError(429, 'budget_limit', budgetLimitMessage(budgetCheck.limitUsd));
-    }
+  if (!admitted) {
+    if (usesSharedKey) await releaseSharedBudget(env, { id });
+    throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(policy)} Wait before retrying.`);
   }
 
 // The browser-facing usage of an accepted reply: the same token counts as usageOf, plus total and cost.
@@ -577,10 +577,9 @@ async function handleMapSettings(request, env, path) {
     const policies = Object.entries(mapPolicies).map(([id, build]) => [id, build(env)]);
     const shared = policies[0][1];
     let admission;
-    let budget = null;
     try { admission = await readOpenRouterAdmission(env, shared); } catch { /* Capacity is unavailable. */ }
-    try { budget = await readSharedBudget(env); } catch { /* Budget table optional until migration 0021 is applied. */ }
-    const budgetOk = !budget || budget.remaining_usd > 0;
+    // Not available whenever a shared call would be refused for the budget: spent, not valid, or its table missing.
+    const { usable: budgetOk, budget } = await sharedBudgetStatus(env);
     const ready = Boolean(admission && shared.audience && shared.attemptLimitConfigured && shared.longMaxTokens
       && !attemptLimitReached(shared, admission.attempts) && admission.unresolved < shared.maxConcurrent
       && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs)

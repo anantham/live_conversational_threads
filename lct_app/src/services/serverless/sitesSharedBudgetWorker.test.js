@@ -1,0 +1,192 @@
+// @vitest-environment node
+// Test intent (shared USD budget on the Sites map and live-transcription routes; the real Worker on fully
+// migrated in-memory SQLite, synthetic source and keys, no provider is ever contacted):
+// - a request the budget refuses costs nothing else: no attempt is counted, no concurrency slot is held and no
+//   provider is called (2026-11-29: the attempt was admitted first and stayed counted after the refusal);
+// - a budget that is switched on before its table exists fails with a clear message, again before any attempt;
+// - when attempt admission refuses, the budget reserved for that request is given back;
+// - a completed call settles its reservation to the cost the provider reported;
+// - a call made only with the user's own key never touches the shared budget;
+// - the same holds for a live-transcription session: a budget refusal uses up no session of the lifetime limit;
+// - a budget setting that cannot be read as an amount or a window refuses shared calls. It never switches the
+//   cap off (2026-11-29: "720h" as the window disabled the cap silently);
+// - the status routes say "unavailable" whenever a shared call would be refused for the budget.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+
+const SITE = 'https://synthetic-budget.example.chatgpt.site';
+const journal = JSON.parse(readFileSync(new URL('../../../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
+const source = { recordingId: 'synthetic', startedAt: Date.UTC(2026, 9, 9), complete: true,
+  finalTokens: [{ text: 'An exact synthetic turn.', speaker: 'S1', startMs: 0, endMs: 1000 }] };
+const graph = { metadata: { conversation_title: 'Synthetic map', executive_summary: 'One turn.' },
+  nodes: [{ id: 'moment', semantic_level: 1, semantic_type: 'chunk', node_name: 'A moment', summary: 'A synthetic turn.',
+    source_ref: { utterance_ids: ['utterance-0001'] }, source_excerpt: '', parent_id: null,
+    children_ids: [], thread_id: null, memberships: [] }], edges: [], conversation_threads: [] };
+const completion = usage => new Response(JSON.stringify({
+  choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(graph) } }], ...(usage ? { usage } : {}),
+}), { headers: { 'content-type': 'application/json' } });
+let sqlite, worker, fetchMock;
+
+beforeEach(async () => {
+  sqlite = new DatabaseSync(':memory:');
+  for (const entry of journal.entries) sqlite.exec(readFileSync(new URL(`../../../drizzle/${entry.tag}.sql`, import.meta.url), 'utf8'));
+  fetchMock = vi.fn(async () => { throw Error('No provider call is permitted in this case'); });
+  vi.stubGlobal('fetch', fetchMock);
+  worker = (await import('../../../sites/worker.js')).default;
+}, 30_000); // The first Worker import transforms the whole Sites bundle.
+afterEach(() => { sqlite?.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const env = (budgetUsd, extra = {}) => ({ ...extra, LCT_OPENROUTER_ENABLED: 'true', LCT_OPENROUTER_PROJECT_BUDGET_CONFIRMED: 'true',
+  LCT_OPENROUTER_MODEL: 'provider/synthetic-model', LCT_OPENROUTER_PROVIDER: 'synthetic-provider',
+  LCT_OPENROUTER_DATA_COLLECTION: 'deny', LCT_OPENROUTER_AUDIENCE: 'public', LCT_OPENROUTER_MAX_REQUESTS: '20',
+  LCT_OPENROUTER_MAX_OUTPUT_TOKENS: '2048', OPENROUTER_API_KEY: 'synthetic-key', LCT_PERSONAL_PROVIDERS_ENABLED: 'true',
+  LCT_SONIOX_ENABLED: 'true', LCT_SONIOX_PROJECT_BUDGET_CONFIRMED: 'true', LCT_SONIOX_MAX_SESSIONS: '4',
+  LCT_SONIOX_MAX_SESSION_SECONDS: '300', LCT_SONIOX_AUDIENCE: 'public', SONIOX_API_KEY: 'synthetic-main-key',
+  ...(budgetUsd ? { LCT_SHARED_BUDGET_USD: budgetUsd } : {}),
+  DB: { prepare(sql) { let values = []; return { bind(...args) { values = args; return this; },
+    async first() { return sqlite.prepare(sql).get(...values) || null; },
+    async run() { sqlite.prepare(sql).run(...values); return { success: true }; } }; } } });
+const generate = settings => worker.fetch(new Request(SITE + '/api/cloud/openrouter/generate', { method: 'POST',
+  headers: { origin: SITE, 'content-type': 'application/json', 'x-lct-openrouter-consent': 'generate-v1' },
+  body: JSON.stringify({ source }) }), settings);
+const session = settings => worker.fetch(new Request(SITE + '/api/cloud/soniox/session', { method: 'POST',
+  headers: { origin: SITE, 'x-lct-soniox-consent': 'transcribe-v1' } }), settings);
+const get = (path, settings) => worker.fetch(new Request(SITE + path, { headers: { origin: SITE } }), settings).then(r => r.json());
+const sessions = () => sqlite.prepare('SELECT COUNT(*) AS n FROM lct_soniox_sessions').get().n;
+const spend = usd => sqlite.prepare("INSERT INTO lct_shared_budget_ledger (id, kind, provider, created_at, reserved_usd, actual_usd) VALUES (?, 'map', 'synthetic', ?, ?, ?)")
+  .run(`synthetic-spent-${usd}`, Date.now() - 5000, usd, usd);
+const attempts = () => sqlite.prepare('SELECT COUNT(*) AS n FROM lct_openrouter_attempts').get().n;
+const ledger = () => sqlite.prepare('SELECT kind, reserved_usd, actual_usd FROM lct_shared_budget_ledger ORDER BY created_at').all().map(row => ({ ...row }));
+const counted = () => sqlite.prepare('SELECT COALESCE(SUM(COALESCE(actual_usd, reserved_usd)), 0) AS usd FROM lct_shared_budget_ledger').get().usd;
+
+describe('shared USD budget on the map route', () => {
+  it('refuses over the cap without counting an attempt, holding a slot or calling a provider', async () => {
+    const response = await generate(env('0.01')); // one map reserves more than a cent
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ code: 'budget_limit' });
+    expect(attempts()).toBe(0);
+    expect(ledger()).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('fails clearly, before any attempt, when the budget is on but its table does not exist', async () => {
+    sqlite.exec('DROP TABLE lct_shared_budget_ledger');
+    const response = await generate(env('5'));
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body.code).toBe('budget_unavailable');
+    expect(body.error).toMatch(/migration 0021/);
+    expect(attempts()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('gives the reservation back when attempt admission refuses the request', async () => {
+    // Another attempt started a moment ago, so admission refuses this one (the 10 s interval).
+    sqlite.prepare('INSERT INTO lct_openrouter_attempts (id, created_at, max_output_tokens, completed_at) VALUES (?, ?, ?, ?)')
+      .run('synthetic-recent', Date.now() - 1000, 2048, Date.now() - 500);
+    const response = await generate(env('5'));
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ code: 'attempt_limit' });
+    expect(counted()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('settles a completed call to the cost the provider reported', async () => {
+    fetchMock.mockImplementation(async () => completion({ prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, cost: 0.0123 }));
+    const settings = env('5');
+    const response = await generate(settings);
+    expect(response.status).toBe(200);
+    const rows = ledger();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: 'map', actual_usd: 0.0123 });
+    expect(rows[0].reserved_usd).toBeGreaterThan(0.0123);
+    expect(counted()).toBe(0.0123);
+  });
+
+  it('never touches the shared budget for a call made only with the user\'s own key', async () => {
+    fetchMock.mockImplementation(async () => new Response('{}', { status: 500 }));
+    const response = await worker.fetch(new Request(SITE + '/api/cloud/map/generate', { method: 'POST',
+      headers: { origin: SITE, 'content-type': 'application/json', 'x-lct-map-consent': 'generate-v1' },
+      body: JSON.stringify({ source, routes: [{ backend: 'anthropic', key: 'sk-ant-synthetic-personal-key-000000', model: 'claude-synthetic' }] }) }), env('0.01'));
+    expect((await response.json()).code).not.toBe('budget_limit'); // a cent would refuse any shared call
+    expect(ledger()).toEqual([]);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+});
+
+describe('shared USD budget on the live-transcription route', () => {
+  it('refuses over the cap without using up a session of the lifetime limit', async () => {
+    spend(0.01); // the whole one-cent budget is already spent
+    const response = await session(env('0.01'));
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ code: 'budget_limit' });
+    expect(sessions()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('gives the reservation back when the session limit refuses the request', async () => {
+    sqlite.prepare('INSERT INTO lct_soniox_sessions (id, created_at, max_session_seconds, lease_until) VALUES (?, ?, ?, ?)')
+      .run('synthetic-recent', Date.now() - 1000, 300, Date.now() - 500);
+    const response = await session(env('5'));
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ code: 'session_limit' });
+    expect(counted()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reserves a session at its maximum length and keeps that when the key is issued', async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ api_key: 'snx_temp_synthetic', expires_at: new Date(Date.now() + 60_000).toISOString() }), { status: 201 }));
+    const response = await session(env('5'));
+    expect(response.status).toBe(201);
+    expect(ledger()).toEqual([{ kind: 'stt', reserved_usd: 0.01, actual_usd: null }]); // 300 s at $0.12 an hour
+  });
+});
+
+describe('a shared budget that cannot be applied refuses shared calls', () => {
+  it.each([
+    ['a window that is not a number of hours', { LCT_SHARED_BUDGET_WINDOW_HOURS: '720h' }, '10'],
+    ['an amount with a currency sign', {}, '$10'],
+  ])('refuses map and transcription calls when the setting is %s', async (_case, extra, usd) => {
+    const settings = env(usd, extra);
+    const map = await generate(settings);
+    expect(map.status).toBe(503);
+    expect(await map.json()).toMatchObject({ code: 'budget_invalid' });
+    const stt = await session(settings);
+    expect(stt.status).toBe(503);
+    expect(await stt.json()).toMatchObject({ code: 'budget_invalid' });
+    expect(attempts()).toBe(0);
+    expect(sessions()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: false });
+    expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: false });
+  });
+
+  // A cap that was never asked for is not an invalid cap: a stray window value alone changes nothing.
+  it('stays off, and refuses nothing, when no amount is set even if the window value is unreadable', async () => {
+    fetchMock.mockImplementation(async () => completion());
+    const settings = env(null, { LCT_SHARED_BUDGET_WINDOW_HOURS: '24h' });
+    expect((await generate(settings)).status).toBe(200);
+    expect(ledger()).toEqual([]);
+    expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: true });
+  });
+
+  it('reports shared calls unavailable while the budget is on but its table does not exist', async () => {
+    sqlite.exec('DROP TABLE lct_shared_budget_ledger');
+    const settings = env('5');
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: false });
+    expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: false });
+    const stt = await session(settings);
+    expect(stt.status).toBe(503);
+    expect(await stt.json()).toMatchObject({ code: 'budget_unavailable' });
+    expect(sessions()).toBe(0);
+  });
+
+  it('reports available with the budget figures when the budget is on and has room', async () => {
+    spend(1.25);
+    const settings = env('5');
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: true, budget: { limit_usd: 5, spent_usd: 1.25, remaining_usd: 3.75 } });
+    expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: true, budget: { remaining_usd: 3.75 } });
+    expect(await get('/api/cloud/map/status', env())).not.toHaveProperty('budget'); // budget off: nothing to show
+  });
+});
