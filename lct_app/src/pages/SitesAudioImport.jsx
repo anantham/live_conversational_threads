@@ -22,6 +22,10 @@ export default function SitesAudioImport() {
   const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
   const { archive, recording, audio, transcript, map, activity, busy, capability } = flow;
   const privateFiles = useImportPrivateFiles(busy || generating);
+  // Every party that may receive the recording, in the order they are tried. A provider that passes the audio on
+  // (OpenRouter Audio) names where it passes it.
+  const speechRecipients = flow.speechProviders.map(id => SPEECH_PROVIDERS[id].recipient).join(', ')
+    || 'a transcription provider (none is available right now)';
   const artifact = useMemo(() => {
     if (!recording || !transcript.finalTokens.length) return null;
     const source = { recordingId: recording.id, startedAt: recording.startedAt, finalTokens: transcript.finalTokens,
@@ -74,7 +78,7 @@ export default function SitesAudioImport() {
           </>}
           <label className="flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={flow.consent} onChange={event => flow.setConsent(event.target.checked)} />
             {flow.mapRoutes
-              ? `I have permission to send this audio to the listed transcription providers and its transcript to ${flow.mapRoutes.map(({ backend }) => MAP_PROVIDERS[backend].recipient).join(', ')} in the configured order as needed to create threads.`
+              ? `I have permission to send this audio to ${speechRecipients} for transcription and its transcript to ${flow.mapRoutes.map(({ backend }) => MAP_PROVIDERS[backend].recipient).join(', ')} in the configured order as needed to create threads.`
               : `I have permission to send this audio to Soniox for transcription and its transcript to ${MAP_PROVIDERS[flow.backend].recipient} to create threads.`}
           </label>
           <p className="text-xs leading-5 text-slate-500">{archive.preference === 'local' ? 'Audio, transcript and threads save in this browser. Nothing is published automatically.' : 'Ephemeral mode: download your files before closing this tab.'}</p>
