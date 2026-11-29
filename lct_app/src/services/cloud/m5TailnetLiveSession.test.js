@@ -392,6 +392,52 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     expect(events.failures).toEqual([]);
     expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
   });
+
+  // Review fix, 2026-11-29 (seventh review): two properties of the Stop deadline that no test held.
+  it('drops a reply that arrives after Stop gave up on it, so a part reported as a gap stays a gap', async () => {
+    vi.useFakeTimers({ now: 6_000_000 });
+    let release;
+    const late = () => Response.json({ segments: [{ start: 0, end: 1, speaker: 'SPEAKER_00', text: 'Too late.' }] });
+    const { session, events } = setup({ sliceTimeoutMs: 60_000, fetchImpl: u => String(u).endsWith('/health')
+      ? Promise.resolve(healthy()) : new Promise(resolve => { release = () => resolve(late()); }) }); // ignores the abort
+    await session.start();
+    void session.stop();
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS + 1);
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures.at(-1)).toMatch(/^One part of this recording could not be transcribed/);
+    const reported = { stages: [...events.stages], audio: events.audio.length, failures: events.failures.length };
+    release();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(events.transcripts).toEqual([]);
+    expect({ stages: events.stages, audio: events.audio.length, failures: events.failures.length }).toEqual(reported);
+  });
+
+  it('counts the deadline from Stop, so a recorder slow to hand over its last data does not extend it', async () => {
+    vi.useFakeTimers({ now: 7_000_000 });
+    class SlowRecorder {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+      start() { this.state = 'recording'; }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob([new Uint8Array([1])], { type: 'audio/webm' }) });
+        setTimeout(() => this.onstop?.(), 4000); // inside the 5 s the session allows a recorder
+      }
+    }
+    SlowRecorder.isTypeSupported = () => true;
+    const { session, events } = setup({ sliceTimeoutMs: 60_000, fetchImpl: u => String(u).endsWith('/health')
+      ? Promise.resolve(healthy()) : new Promise(() => {}) }); // the server never answers
+    vi.stubGlobal('MediaRecorder', SlowRecorder);
+    await session.start();
+    void session.stop();
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS - 1);
+    expect(events.stages.at(-1)).toBe('finalizing');
+    await vi.advanceTimersByTimeAsync(2);
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.audio.at(-1).segments.map(segment => segment.number)).toEqual([1]);
+  });
 });
 
 // Review fixes, 2026-11-29 (seventh review, live speaker tracking). Synthetic replies with the fields the speech
@@ -401,6 +447,10 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
 //   which the panel shows exactly like the tracked speaker "1". A recording that did not ask keeps 'Speaker 1'.
 // - The not-identified marker never takes a 'tracker-N:' or 'segment-N:' prefix: the dynamics view recognises
 //   it by its exact id, so a prefixed marker would be counted as a person.
+// - Speaker ids are kept across slices only for a reply that both says it is tracked and names its tracker.
+//   Each tracker has its own prefix, and a tracker that returns gets the prefix it had.
+// - The recording id goes out only with a diarization request, is the same for every slice and for a retry,
+//   differs between recordings, and is left out when the browser cannot make one.
 describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
   const healthy = () => Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' });
@@ -500,5 +550,62 @@ describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
       reply([['Three.', '1'], ['Unknown three.']], { tracked: false, at: 20 }),
     ]);
     expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER, 'tracker-1:1', UNATTRIBUTED_SPEAKER, 'segment-3:1', UNATTRIBUTED_SPEAKER]);
+  });
+
+  it('gives each tracker its own prefix, and a tracker that returns the prefix it had', async () => {
+    const { speakers } = await record([
+      reply([['a', '1']], { epoch: 'E1' }),
+      reply([['b', '1']], { epoch: 'E2', at: 10 }),
+      reply([['c', '1']], { epoch: 'E3', at: 20 }),
+      reply([['d', '1']], { epoch: 'E2', at: 30 }),
+      reply([['e', '1']], { epoch: 'E1', at: 40 }),
+    ]);
+    expect(speakers).toEqual(['1', 'tracker-1:1', 'tracker-2:1', 'tracker-1:1', '1']);
+  });
+
+  // A reply that cannot be placed in a tracker keeps its labels to its slice, and does not use up the
+  // unprefixed first tracker: the tracked reply after it is still the first.
+  it.each([
+    ['says it is tracked but names no tracker', { _session_tracking_epoch: undefined }],
+    ['says it is tracked with a null tracker', { _session_tracking_epoch: null }],
+    ['says it is tracked with an empty tracker name', { _session_tracking_epoch: '' }],
+    ['says it is tracked with a tracker that is not text', { _session_tracking_epoch: 7 }],
+    ['names a tracker but does not say it is tracked', { _session_tracked: false, _session_tracking_epoch: 'E0' }],
+    ['names a tracker and says "true" as text, not as a flag', { _session_tracked: 'true', _session_tracking_epoch: 'E0' }],
+  ])('keeps labels to their slice for a reply that %s', async (_case, fields) => {
+    const { speakers } = await record([
+      { ...reply([['a', '1']]), ...fields },
+      reply([['b', '1']], { epoch: 'E1', at: 10 }),
+    ]);
+    expect(speakers).toEqual(['segment-1:1', '1']);
+  });
+
+  it('sends the recording id only with a diarization request', async () => {
+    const plain = await record([reply([['a']], { diarized: false, tracked: false })], { diarize: false });
+    expect(plain.fields).toEqual([['file', 'response_format']]);
+    const diarized = await record([reply([['a', '1']])]);
+    expect(diarized.fields).toEqual([['diarize', 'file', 'response_format', 'session_id']]);
+    expect(diarized.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+  });
+
+  it('sends the same recording id when a failed slice is retried at Stop, and a different one for another recording', async () => {
+    const first = await record([BUSY, reply([['Second slice.', '2']], { at: 10 }), reply([['First slice.', '1']])], { slices: 2 });
+    expect(first.posts.map(body => body.get('file').name)).toEqual(['slice-1.webm', 'slice-2.webm', 'slice-1.webm']);
+    expect(first.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(first.ids).toEqual([first.ids[0], first.ids[0], first.ids[0]]);
+    expect(first.speakers).toEqual(['1', '2']);
+    expect(first.gaps).toBe(0);
+    const second = await record([reply([['Another recording.', '1']])]);
+    expect(second.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(second.ids[0]).not.toBe(first.ids[0]);
+  });
+
+  // Without an id the server tracks nothing, so the labels stay per slice. A placeholder id would be worse:
+  // every such browser would share one tracker on the server.
+  it('sends no recording id when the browser cannot make one', async () => {
+    vi.stubGlobal('crypto', {});
+    const { fields, speakers } = await record([reply([['a', '1']], { tracked: false })]);
+    expect(fields).toEqual([['diarize', 'file', 'response_format']]);
+    expect(speakers).toEqual(['segment-1:1']);
   });
 });
