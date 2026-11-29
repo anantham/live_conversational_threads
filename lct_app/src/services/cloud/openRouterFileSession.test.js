@@ -4,6 +4,7 @@ import {
   OpenRouterFileSession,
   parseOpenRouterTranscriptPayload,
 } from './openRouterFileSession.js';
+import { createRecordingTranscript } from './recordingTranscript.js';
 
 describe('openRouterFileSession', () => {
   it('maps audio MIME types and extensions to OpenRouter input_audio formats', () => {
@@ -190,6 +191,91 @@ describe('openRouterFileSession', () => {
       expect(notJson).toMatchObject({ canTryNext: true, reason: 'bad_reply' });
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  // 2026-11-29 review: a time the parser could not read as a number became 0, so a reply with clock strings was
+  // saved as a finished transcript with every passage at 0:00 and nothing said so. A time that is given but is not
+  // a plain number of seconds makes the reply unreadable; it is not guessed at.
+  const passages = segments => reply(typeof segments === 'string' ? segments : JSON.stringify({ segments }));
+  const timesOrFailure = async payload => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => payload }));
+    try {
+      const onTranscript = vi.fn();
+      const outcome = await new OpenRouterFileSession({ key: 'or-synthetic-key', onTranscript }).start({ file: clip() })
+        .then(transcript => transcript.finalTokens.map(token => [token.startMs, token.endMs]), error => error);
+      return { outcome, saved: onTranscript.mock.calls.length };
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+  it.each([
+    ['clock strings', passages([
+      { start: '00:04', end: '00:09', speaker: 'Speaker 1', text: 'Synthetic first line.' },
+      { start: '01:30', end: '01:42', speaker: 'Speaker 2', text: 'Synthetic second line.' }])],
+    ['seconds with a unit', passages([{ start: '4.2s', end: '9.8s', speaker: 'Speaker 1', text: 'Synthetic line.' }])],
+    ['an end that is words', passages([{ start: 1, end: 'later', speaker: 'Speaker 1', text: 'Synthetic line.' }])],
+    ['an empty string', passages([{ start: '', end: 2, speaker: 'Speaker 1', text: 'Synthetic line.' }])],
+    ['a negative start', passages([{ start: -3, end: 2, speaker: 'Speaker 1', text: 'Synthetic line.' }])],
+    ['true', passages([{ start: true, end: 2, speaker: 'Speaker 1', text: 'Synthetic line.' }])],
+    ['a list holding a number', passages([{ start: [5], end: 9, speaker: 'Speaker 1', text: 'Synthetic line.' }])],
+    ['a number too large to be a time', passages('{"segments":[{"start":1e999,"end":2,"speaker":"Speaker 1","text":"Synthetic line."}]}')],
+    ['unreadable in a later passage only', passages([
+      { start: 0, end: 4, speaker: 'Speaker 1', text: 'Synthetic first line.' },
+      { start: 4, end: '0:09', speaker: 'Speaker 2', text: 'Synthetic second line.' }])],
+  ])('hands over a reply whose timestamp is %s instead of saving it as zero', async (_case, payload) => {
+    const { outcome, saved } = await timesOrFailure(payload);
+    expect(outcome).toMatchObject({ reason: 'bad_reply', canTryNext: true });
+    expect(outcome.message).toContain('timestamp that is not a plain number of seconds');
+    expect(outcome.message).toContain('next provider');
+    expect(saved).toBe(0);
+  });
+
+  it('still reads seconds written as number strings, and keeps the defaults for a missing or backwards end', async () => {
+    const { outcome } = await timesOrFailure(passages([
+      { start: '1.5', end: ' 2.5 ', speaker: 'Speaker 1', text: 'Synthetic one.' },
+      { start: 3, end: 2, speaker: 'Speaker 1', text: 'Synthetic two.' },
+      { start: 4, speaker: 'Speaker 1', text: 'Synthetic three.' },
+      { start: 5, end: null, speaker: 'Speaker 1', text: 'Synthetic four.' },
+      // No times at all: the passage keeps its words and is placed at the start, as before (the agreed scope of
+      // this fix is a time that is given but unreadable).
+      { speaker: 'Speaker 1', text: 'Synthetic five.' },
+    ]));
+    expect(outcome).toEqual([[1500, 2500], [3000, 3000], [4000, 4000], [5000, 5000], [0, 0]]);
+  });
+
+  // 2026-11-29 review: a label longer than the transcript file allows (128 characters) made the session report
+  // success and the page then fail with "Invalid recording transcript" and no file to download.
+  it('shortens a speaker label the transcript file would refuse, and says so in the console', async () => {
+    const long = 'Speaker 1 ' + 'x'.repeat(190);
+    const atLimit = 'y'.repeat(128);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => passages([
+      { start: 0, end: 2, speaker: long, text: 'Synthetic first line.' },
+      { start: 2, end: 3, speaker: atLimit, text: 'Synthetic second line.' },
+      { start: 3, end: 4, speaker: 'Speaker 2', text: 'Synthetic third line.' }]) }));
+    try {
+      const transcript = await new OpenRouterFileSession({ key: 'or-synthetic-key' }).start({ file: clip() });
+      expect(transcript.finalTokens.map(token => token.speaker)).toEqual([long.slice(0, 128), atLimit, 'Speaker 2']);
+      // The check the import page runs on these tokens before it offers the transcript file.
+      expect(() => createRecordingTranscript({ recordingId: 'synthetic-recording', startedAt: 1000,
+        finalTokens: transcript.finalTokens, complete: true })).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('longer than 128 characters were shortened to fit the transcript file: 1 of 3 passages');
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says nothing in the console when no speaker label had to be shortened', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { outcome } = await timesOrFailure(passages([{ start: 0, end: 2, speaker: 'z'.repeat(128), text: 'Synthetic line.' }]));
+      expect(outcome).toEqual([[0, 2000]]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
     }
   });
 

@@ -7,6 +7,9 @@
 //   limit, prose (a refusal, for instance), JSON without passages, passages without text, an error
 //   object or a body that is not JSON all raise reason 'bad_reply' and hand over to the next provider.
 //   A well-formed reply with no passages stays a no-speech result for this provider.
+// - A time that is given but is not a plain number of seconds ("01:30", "4.2s", a negative number) is never saved
+//   as zero: the reply is 'bad_reply' and hands over. A missing time keeps its default (start 0, end = start).
+// - A speaker label longer than the transcript file allows is shortened to fit, and the console says so.
 // - Marks auth/quota/rate-limit/5xx/network/timeout errors with canTryNext=true for clean STT fallback.
 // - Each failure to get a transcript from OpenRouter names its reason for the cost ledger (no_key, network,
 //   timeout, http, bad_reply, no_speech) instead of all being recorded as 'stt_failed'. A request left
@@ -24,6 +27,9 @@ const MAX_INLINE_BYTES = 20 * 1024 * 1024;
 const REQUEST_MS = 180_000;
 const REPLY_READ_MS = 60_000;
 const NEXT_PROVIDER = 'The next provider in your order will be tried, if there is one. Your original audio is preserved.';
+// recordingTranscript.js refuses a longer speaker label, and the page then cannot prepare the transcript file.
+const MAX_SPEAKER_LABEL = 128;
+const PLAIN_SECONDS = /^\d+(?:\.\d+)?$/;
 
 function openRouterFailure(reason, message, cause) {
   const failure = new Error(message);
@@ -71,6 +77,18 @@ export function audioFormatFromMime(mimeType, fileName = '') {
   return 'wav';
 }
 
+/**
+ * Seconds as the prompt asks for them: a number, or that number written as a string.
+ * A time that was not given is undefined. Anything else is NaN: it is not guessed at and never read as zero.
+ */
+function readSeconds(value) {
+  if (value == null) return undefined;
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : NaN;
+  if (typeof value !== 'string') return NaN;
+  const written = value.trim();
+  return PLAIN_SECONDS.test(written) ? Number(written) : NaN;
+}
+
 export function parseOpenRouterTranscriptPayload(payload) {
   const choice = payload?.choices?.[0];
   const rawContent = choice?.message?.content;
@@ -100,18 +118,30 @@ export function parseOpenRouterTranscriptPayload(payload) {
     throw openRouterFailure('bad_reply', `OpenRouter's passages had no transcript text. ${NEXT_PROVIDER}`);
   }
 
-  return spoken
+  let shortened = 0;
+  const tokens = spoken
     .map((row, index) => {
-      const start = Number.isFinite(Number(row.start)) && Number(row.start) >= 0 ? Number(row.start) : 0;
-      const end = Number.isFinite(Number(row.end)) && Number(row.end) >= start ? Number(row.end) : start;
+      const givenStart = readSeconds(row.start);
+      const givenEnd = readSeconds(row.end);
+      if (Number.isNaN(givenStart) || Number.isNaN(givenEnd)) {
+        throw openRouterFailure('bad_reply', `OpenRouter's transcript had a timestamp that is not a plain number of seconds. ${NEXT_PROVIDER}`);
+      }
+      const start = givenStart ?? 0;
+      // No end, or one before the start: the passage ends where it starts.
+      const end = givenEnd >= start ? givenEnd : start;
       const speaker = String(row.speaker || 'Speaker 1').trim() || 'Speaker 1';
+      if (speaker.length > MAX_SPEAKER_LABEL) shortened += 1;
       return {
         text: (index ? '\n' : '') + row.text.trim(),
-        speaker,
+        speaker: speaker.slice(0, MAX_SPEAKER_LABEL),
         startMs: Math.round(start * 1000),
         endMs: Math.round(end * 1000),
       };
     });
+  if (shortened) {
+    console.warn(`[openRouterFileSession] Speaker labels longer than ${MAX_SPEAKER_LABEL} characters were shortened to fit the transcript file: ${shortened} of ${tokens.length} passages.`);
+  }
+  return tokens;
 }
 
 export class OpenRouterFileSession {

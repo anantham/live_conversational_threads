@@ -633,3 +633,19 @@ it('records why OpenRouter Audio failed in the cost ledger and gives the file to
     + 'It was transcribed by Soniox instead, the next provider in the order you agreed to.');
   expect(container.textContent).not.toContain('synthetic provider text');
 });
+
+// 2026-11-29 review: a speaker label longer than the transcript file allows (128 characters) made OpenRouter Audio
+// report success and the page then fail: "Invalid recording transcript", no transcript file and no threads.
+it('finishes an OpenRouter Audio import whose reply carries an over-long speaker label', async () => {
+  const speaker = 'Speaker 1 ' + 'x'.repeat(190);
+  withOpenRouterAudio(async () => response({ choices: [{ finish_reason: 'stop', message: { role: 'assistant',
+    content: JSON.stringify({ segments: [{ start: 0, end: 2, speaker, text: 'Gardens need water.' }] }) } }] }));
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mount('/import-audio', openRouterRuntime(['openrouter']));
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect([...container.querySelectorAll('[role=alert]')].map(node => node.textContent)).toEqual([]);
+  expect(ledger('openrouter')).toEqual([{ kind: 'stt', outcome: 'ok', errorCode: undefined }]);
+  expect(posts.map(post => post.source.finalTokens)).toEqual([
+    [{ text: 'Gardens need water.', speaker: speaker.slice(0, 128), startMs: 0, endMs: 2000 }]]);
+  expect(container.textContent).toContain('Garden watering');
+});
