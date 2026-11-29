@@ -1,6 +1,7 @@
 import { buildOpenRouterGenerationRequest, recordingThreadsFromOpenRouterResponse } from '../src/services/cloud/openRouterGeneration.js';
 import { resolveIdentity } from './auth.js';
 import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, outputCapFor } from './openRouterPolicy.js';
+import { budgetLimitMessage, estimateMapReserveUsd, readSharedBudget, reserveSharedBudget, settleSharedBudget } from './sharedBudget.js';
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { MAP_INPUT_WINDOW_MS, MAP_PROVIDER_WINDOW_MS } from '../src/services/cloud/generationDeadlines.js';
 import { mapStructure } from '../src/services/cloud/mapStructure.js';
@@ -301,6 +302,20 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
     throw error;
   }
   if (!admitted) throw new OpenRouterError(429, 'attempt_limit', `The shared generation limit is reached (${limitText(policy)}) or another attempt is starting. Wait before retrying.`);
+  const usesSharedKey = policies.some(p => !p.personal);
+  if (usesSharedKey) {
+    const inputChars = wires[0]?.body ? JSON.stringify(wires[0].body).length : 0;
+    const budgetCheck = await reserveSharedBudget(env, {
+      id,
+      kind: 'map',
+      provider: policy.backend,
+      reservedUsd: estimateMapReserveUsd(inputChars, maxTokens),
+      now,
+    });
+    if (!budgetCheck.admitted) {
+      throw new OpenRouterError(429, 'budget_limit', budgetLimitMessage(budgetCheck.limitUsd));
+    }
+  }
 
 function extractResponseUsage(completion, anthropic) {
   const raw = completion?.usage;
@@ -464,6 +479,9 @@ function extractResponseUsage(completion, anthropic) {
     if (request.signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was interrupted. The attempt remains counted.');
     const acknowledged = await env.DB.prepare('UPDATE lct_openrouter_attempts SET completed_at = ? WHERE id = ? RETURNING id').bind(Date.now(), id).first();
     if (!acknowledged) throw new OpenRouterError(503, 'completion_unknown', 'Completion could not be acknowledged. The attempt remains counted; no map was saved.');
+    if (usesSharedKey && usage?.cost_usd != null) {
+      await settleSharedBudget(env, { id, actualUsd: usage.cost_usd });
+    }
     if (diagnostic) return { diagnostic: 'passed', model, minimal_request_id: minimalId, map_request_id: mapId };
     if (audit) {
       return { request_id: id, task: 'audit', backend, model, attempts: attempts.map(publicAttempt), findings: audit.findings,
@@ -529,12 +547,17 @@ async function handleMapSettings(request, env, path) {
     const policies = Object.entries(mapPolicies).map(([id, build]) => [id, build(env)]);
     const shared = policies[0][1];
     let admission;
+    let budget = null;
     try { admission = await readOpenRouterAdmission(env, shared); } catch { /* Capacity is unavailable. */ }
+    try { budget = await readSharedBudget(env); } catch { /* Budget table optional until migration 0021 is applied. */ }
+    const budgetOk = !budget || budget.remaining_usd > 0;
     const ready = Boolean(admission && shared.audience && shared.maxRequests && shared.windowValid && shared.longMaxTokens
       && admission.attempts < shared.maxRequests && admission.unresolved < shared.maxConcurrent
-      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs));
+      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs)
+      && budgetOk);
     return openRouterJSON(200, { available: ready, audience: shared.audience,
       personal: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true',
+      ...(budget ? { budget } : {}),
       providers: Object.fromEntries(policies.map(([id, policy]) => [id, { enabled: policy.enabled, model: policy.model,
         provider: policy.provider, fallback_models: policy.fallbackModels }])) });
   }

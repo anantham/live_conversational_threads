@@ -148,6 +148,13 @@
       "when": 1795619441871,
       "tag": "0020_public_unlisted_larger",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1795915000000,
+      "tag": "0021_shared_usd_budget",
+      "breakpoints": true
     }
   ]
 }
