@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { LIVE_CHECKS_MAX_SESSION_FACTS, countEpistemicFindings, countVerifiedClaims, decideLiveChecks, runParallelLiveChecks, shouldStopLiveChecksRun } from './liveChecksRunner.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LIVE_CHECKS_MAX_SESSION_FACTS, countEpistemicFindings, countVerifiedClaims, decideLiveChecks, nextLiveChecksFailure, runParallelLiveChecks, shouldStopLiveChecksRun, standingLiveChecksFailure } from './liveChecksRunner.js';
 
 describe('liveChecksRunner', () => {
   const routes = [{ backend: 'anthropic', model: 'claude-haiku-4-5', key: 'synthetic-key' }];
@@ -171,12 +171,12 @@ describe('live checks stay bounded', () => {
   // Mirrors the SitesNewConversation live-checks effect, which re-runs whenever the map (or the
   // recording transcript) changes. The start cap only keeps a broken decision from running away
   // inside the test; the assertions catch it.
-  function pageEffect({ runEpistemic, verifyClaim, initialMap, wantEpistemic = true, wantFacts = true }) {
+  function pageEffect({ runEpistemic, verifyClaim, initialMap, wantEpistemic = true, wantFacts = true, checkedClaims = new Set() }) {
     const state = { map: initialMap, lastCheckedLength: -1, failed: null, inFlight: null, starts: 0, wantEpistemic, wantFacts };
-    const checkedClaims = new Set();
     const runs = [];
     const effect = () => {
       const wants = { wantEpistemic: state.wantEpistemic, wantFacts: state.wantFacts };
+      state.failed = standingLiveChecksFailure(state.failed, wants);
       if (state.inFlight && shouldStopLiveChecksRun(state.inFlight, wants)) { state.inFlight.controller.abort(); state.inFlight = null; }
       const decision = decideLiveChecks({ ...wants, bundle: state.map, lastCheckedLength: state.lastCheckedLength,
         failed: state.failed, inFlightLength: state.inFlight?.length ?? null, checkedClaims });
@@ -194,8 +194,8 @@ describe('live checks stay bounded', () => {
         const current = state.inFlight === run;
         if (current) state.inFlight = null;
         // Recorded against the checks wanted when the run settles, as the page does.
-        if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) {
-          state.failed = { length: decision.length, wantEpistemic: state.wantEpistemic, wantFacts: state.wantFacts };
+        if (!controller.signal.aborted) {
+          state.failed = nextLiveChecksFailure(state.failed, { decision, result, wants: { wantEpistemic: state.wantEpistemic, wantFacts: state.wantFacts } });
         }
         if (current) effect(); // the page decides again once a run settles
       }));
@@ -302,22 +302,155 @@ describe('live checks stay bounded', () => {
   // and report their real results; and the page settles a run only when this promise resolves, so it never rejects.
   it('keeps checking when a status callback throws, and reports the real results', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const onStatus = () => { throw new Error('synthetic status failure'); };
+    const statuses = [];
+    const onStatus = status => { statuses.push(status); throw new Error('synthetic status failure'); };
     const verifyClaim = verified();
     const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: true, checkFacts: true,
       checkedClaims: new Set(), runEpistemic: async () => ({ bundle: claimsBundle(2) }), verifyClaim, onStatus });
     expect(verifyClaim).toHaveBeenCalledTimes(2);
     expect(countVerifiedClaims(res.bundle)).toBe(2);
     expect(res).toMatchObject({ epistemicError: '', factError: '' });
-    expect(warn).toHaveBeenCalled(); // said out loud, not swallowed
+    expect(warn).toHaveBeenCalledTimes(statuses.length); // said out loud, not swallowed
+    expect(statuses.map(s => [s.epistemicRunning, s.factCheckRunning])).toEqual([[true, false], [false, false], [false, true], [false, false]]);
     warn.mockRestore();
   });
 
-  it('turns an unexpected internal error into a failed analysis instead of rejecting', async () => {
-    const throwingClaims = { size: 0, has: () => false, delete: () => true, add: () => { throw new Error('synthetic internal failure'); } };
-    const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFallacies: false, checkFacts: true,
-      checkedClaims: throwingClaims, verifyClaim: verified() });
-    // Reported as an analysis failure on purpose: the page then waits instead of retrying a paid call.
-    expect(res).toMatchObject({ epistemicError: 'synthetic internal failure', factError: '' });
+  // 2026-11-29 (#283 final review): the backstop for an error nobody foresaw returned the map the run started from,
+  // named the wrong check, left the spinner on, and did not stop the page from starting the run again on every settle.
+  describe('an unexpected internal error', () => {
+    class ThrowingClaims extends Set {
+      constructor(failures = Infinity) { super(); this.failures = failures; this.attempts = 0; }
+      add(key) {
+        if (this.failures !== undefined) { // the Set constructor may add before the fields exist
+          this.attempts += 1;
+          if (this.attempts <= this.failures) throw new Error('synthetic internal failure');
+        }
+        return super.add(key);
+      }
+    }
+
+    beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}); });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('resolves with the finished analysis, names the check that stopped, and turns the spinner off', async () => {
+      const analysed = claimsBundle(2);
+      const statuses = [];
+      const res = await runParallelLiveChecks({ source, bundle: claimsBundle(0), routes, checkFallacies: true, checkFacts: true,
+        checkedClaims: new ThrowingClaims(), runEpistemic: async () => ({ bundle: analysed }), verifyClaim: verified(), onStatus: s => statuses.push(s) });
+      expect(res).toMatchObject({ epistemicError: '', factError: 'synthetic internal failure', crashed: true });
+      expect(res.bundle.epistemic.factual_claims.map(c => c.id)).toEqual(['f0', 'f1']);
+      expect(statuses.at(-1)).toEqual({ epistemicRunning: false, factCheckRunning: false, error: 'synthetic internal failure' });
+    });
+
+    it('turns the fact-check spinner off when it was already showing', async () => {
+      const statuses = [];
+      const brokenPool = { valueOf() { throw new Error('synthetic pool failure'); } };
+      const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFacts: true, checkedClaims: new Set(),
+        maxConcurrentFacts: brokenPool, verifyClaim: verified(), onStatus: s => statuses.push(s) });
+      expect(statuses.map(s => s.factCheckRunning)).toEqual([true, false]);
+      expect(res).toMatchObject({ factError: 'synthetic pool failure', crashed: true });
+    });
+
+    // An error whose message cannot be read breaks out of the per-claim handler: the one way in with a real Set.
+    it('keeps a claim already verified, and the refused analysis, when a later check breaks', async () => {
+      const unreadable = Object.defineProperty(new Error(), 'message', { get() { throw new Error('synthetic unreadable error'); } });
+      const verifyClaim = vi.fn().mockResolvedValueOnce({ factCheck: { status: 'supported' } }).mockRejectedValueOnce(unreadable);
+      const res = await runParallelLiveChecks({ source, bundle: claimsBundle(2), routes, checkFallacies: true, checkFacts: true, checkedClaims: new Set(),
+        maxConcurrentFacts: 1, runEpistemic: async () => { throw new Error('refused'); }, verifyClaim });
+      expect(res).toMatchObject({ epistemicError: 'refused', factError: 'synthetic unreadable error', crashed: true });
+      expect(countVerifiedClaims(res.bundle)).toBe(1);
+      expect(console.error).toHaveBeenCalledTimes(1);
+    });
+
+    const unreadableError = () => Object.defineProperty(new Error(), 'message', { get() { throw new Error('synthetic unreadable error'); } });
+
+    it('gives back the claims it never checked, keeps the ones it did, and checks the rest on the next run', async () => {
+      const checkedClaims = new Set();
+      const verifyClaim = vi.fn().mockResolvedValueOnce({ factCheck: { status: 'supported' } }).mockRejectedValueOnce(unreadableError());
+      await runParallelLiveChecks({ source, bundle: claimsBundle(4), routes, checkFacts: true, checkedClaims, maxConcurrentFacts: 1, verifyClaim });
+      expect([...checkedClaims]).toEqual(['synthetic claim 0.', 'synthetic claim 1.']);
+      const next = verified();
+      await runParallelLiveChecks({ source, bundle: claimsBundle(4), routes, checkFacts: true, checkedClaims, verifyClaim: next });
+      expect(next.mock.calls.map(([text]) => text)).toEqual(['Synthetic claim 2.', 'Synthetic claim 3.']);
+    });
+
+    it('waits for a check still in flight, so it is neither lost nor paid for twice', async () => {
+      let finish;
+      const checkedClaims = new Set();
+      const verifyClaim = vi.fn().mockRejectedValueOnce(unreadableError()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      let settledRun = false;
+      const run = runParallelLiveChecks({ source, bundle: claimsBundle(2), routes, checkFacts: true, checkedClaims, verifyClaim }).then(res => { settledRun = true; return res; });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect(settledRun).toBe(false);
+      finish({ factCheck: { status: 'supported' } });
+      const res = await run;
+      expect(res.crashed).toBe(true);
+      expect(countVerifiedClaims(res.bundle)).toBe(1);
+      expect(checkedClaims.size).toBe(2);
+    });
+
+    it('gives its claims back when it is stopped by the user and breaks as well', async () => {
+      const controller = new AbortController();
+      const checkedClaims = new Set();
+      const brokenPool = { valueOf() { controller.abort(); throw new Error('synthetic pool failure'); } };
+      const res = await runParallelLiveChecks({ source, bundle: claimsBundle(2), routes, checkFacts: true, checkedClaims, signal: controller.signal, maxConcurrentFacts: brokenPool, verifyClaim: verified() });
+      expect(res).toMatchObject({ epistemicError: '', factError: '' });
+      expect(res.crashed).toBeUndefined();
+      expect(checkedClaims.size).toBe(0);
+    });
+
+    it('resolves even when the status callback also throws', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const res = await runParallelLiveChecks({ source, bundle: claimsBundle(1), routes, checkFacts: true,
+        checkedClaims: new ThrowingClaims(), verifyClaim: verified(), onStatus: () => { throw new Error('synthetic status failure'); } });
+      expect(res).toMatchObject({ factError: 'synthetic internal failure', crashed: true });
+      warn.mockRestore();
+    });
+
+    it.each([['facts only', false, 1], ['both checks', true, 1]])('does not start the run again on settle (%s)', async (_label, wantEpistemic, starts) => {
+      const claims = new ThrowingClaims();
+      const runEpistemic = vi.fn().mockImplementation(async () => ({ bundle: claimsBundle(2) }));
+      const page = pageEffect({ runEpistemic, verifyClaim: verified(), wantEpistemic, initialMap: claimsBundle(2), checkedClaims: claims });
+      page.effect();
+      await page.settle();
+      for (let i = 0; i < 5; i += 1) { page.effect(); await page.settle(); }
+      expect(page.state.starts).toBe(starts);
+      expect(runEpistemic).toHaveBeenCalledTimes(wantEpistemic ? 1 : 0);
+    });
+
+    it('tries again when the transcript grows, and is not held back by the old failure', async () => {
+      const verifyClaim = verified();
+      const page = pageEffect({ runEpistemic: vi.fn(), verifyClaim, wantEpistemic: false, initialMap: claimsBundle(2), checkedClaims: new ThrowingClaims(1) });
+      page.effect();
+      await page.settle();
+      expect(verifyClaim).not.toHaveBeenCalled();
+      page.state.map = claimsBundle(2, 'synthetic transcript, now longer');
+      page.effect();
+      await page.settle();
+      expect(verifyClaim).toHaveBeenCalledTimes(2);
+      expect(page.state.failed).toBeNull();
+    });
+  });
+
+  it('remembers what a finished run means for the next decision', () => {
+    const wants = { wantEpistemic: true, wantFacts: true };
+    const analysis = { length: 20, checkFallacies: true, checkFacts: true };
+    const factsOnly = { length: 20, checkFallacies: false, checkFacts: true };
+    const refused = { epistemicError: 'refused', factError: '' }, fine = { epistemicError: '', factError: '' };
+    expect(nextLiveChecksFailure(null, { decision: analysis, result: refused, wants })).toEqual({ length: 20, ...wants, message: 'refused' });
+    // An ordinary failed claim is already marked as checked, so it holds nothing back.
+    expect(nextLiveChecksFailure(null, { decision: factsOnly, result: { epistemicError: '', factError: 'no reply' }, wants })).toBeNull();
+    const crash = nextLiveChecksFailure(null, { decision: factsOnly, result: { ...fine, factError: 'broke', crashed: true }, wants });
+    expect(crash).toEqual({ length: 20, ...wants, message: 'broke', crashed: true });
+    expect(nextLiveChecksFailure(crash, { decision: factsOnly, result: fine, wants })).toBeNull();
+    // A facts-only run says nothing about an analysis that was refused.
+    const kept = { length: 20, ...wants, message: 'refused' };
+    expect(nextLiveChecksFailure(kept, { decision: factsOnly, result: fine, wants })).toBe(kept);
+    expect(nextLiveChecksFailure(kept, { decision: analysis, result: { ...refused, crashed: true }, wants })).toMatchObject({ crashed: true, message: 'refused' });
+    // Changing the checks forgets a failure for good, so turning a check off and on again tries again.
+    expect(standingLiveChecksFailure(crash, wants)).toBe(crash);
+    expect(standingLiveChecksFailure(crash, { wantEpistemic: true, wantFacts: false })).toBeNull();
+    expect(standingLiveChecksFailure(crash, { wantEpistemic: false, wantFacts: true })).toBeNull();
+    expect(standingLiveChecksFailure(null, wants)).toBeNull();
   });
 });

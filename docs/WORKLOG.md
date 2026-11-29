@@ -1,3 +1,13 @@
+## 2026-11-29 16:10 IST — Follow-up to #283's final review: live-checks backstop, M5 intervals, tests
+
+Branch `fix/consolidation-review-followup` from `main` (`5b9a7f1e`). #283's last two code commits (`74a13150`, `88a9d7da`) were reviewed after CI (Gemini `gemini-4-argon-high`, NO-GO); the owner merged knowing that and asked for this follow-up.
+
+- `lct_app/src/services/cloud/liveChecksRunner.js`: the backstop for an unexpected error keeps the finished analysis and verified claims, names the check that stopped, turns the spinner off, waits for checks still in flight, and gives back claims it never sent. The result is marked `crashed`; `nextLiveChecksFailure` records it so the page does not start the run again on settle, and `standingLiveChecksFailure` forgets a failure once the checks change. A real `Set` can reach the backstop (an error whose `message` throws); I had told the owner the trigger was impossible, which was wrong.
+- `lct_app/src/pages/SitesNewConversation.jsx`: uses both helpers. Also fixes bugs that were there before: turning a failed check off and on again did not retry it while another check stayed on, and its message stayed on screen. Turning a check off while claims were being checked could leave the rest unchecked for good: the stopped run gives them back only when its last call ends, so the page now decides again then.
+- `lct_app/src/services/cloud/m5TailnetFileSession.js`: an interval with a missing, empty, boolean or sentinel start is not trusted (`Number(null)` is 0); a start up to 0.5 s before zero is held at zero. A text-only reply that was diarized is "Speaker not identified", not "Speaker 1".
+- Declined: a speaker label on a blank passage still counts as diarization, so its unlabelled neighbour stays "Speaker not identified". Pinned by a test.
+- Tests: `SitesNewConversation.liveChecksCrash.test.jsx` (new, real runner, 9 cases; 8 are red on `main`, the ninth guards against an unwanted restart), cases in the three existing files, and the overlap count beside an unidentified passage. Independent review: Gemini `gemini-4-argon-high`, two rounds on code-only packets, both NO-GO; their findings were fixed or answered on the PR. The answers to round two have NOT been reviewed: Gemini's quota ran out (about 102 h) and Grok returned 402. Mutation checks: 35 of 35 turn a test red.
+
 ## 2026-11-29 14:40 IST — The Meet page gets the shared page header
 
 Branch `fix/meet-page-header`, on top of PR #283's branch (`c387d9ab`). Finishes the one-page-header work (PR #273), which left Meet out until PR #270 landed.
