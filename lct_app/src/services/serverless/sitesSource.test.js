@@ -34,7 +34,7 @@ function fixture() {
     'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
     'sites/hostedAttendee.js', 'sites/hostedTrial.js',
     'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
-    'sites/youtubeImport.js', 'sites/buildInfo.js',
+    'sites/youtubeImport.js', 'sites/buildInfo.js', 'sites/sharedBudget.js',
     'db/schema.ts', 'drizzle.config.ts',
     'src/main.jsx', 'src/index.css', 'src/services/serverless/prompts.json',
   ]) file(name);

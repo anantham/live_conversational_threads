@@ -1,4 +1,5 @@
 import { SonioxError, sonioxJSON, sonioxPolicy, readSonioxJSON } from './sonioxPolicy.js';
+import { budgetLimitMessage, estimateSttReserveUsd, readSharedBudget, reserveSharedBudget, settleSharedBudget } from './sharedBudget.js';
 import { validPersonalKey } from '../src/services/cloud/sitesProviderPreferences.js';
 import { resolveIdentity } from './auth.js';
 
@@ -35,7 +36,7 @@ function logStatusCapabilities(request) {
   } catch { try { console.error('[soniox] status capabilities unavailable'); } catch { /* Status remains available without logs. */ } }
 }
 
-async function mint(request, env, policy, diagnostic, key) {
+async function mint(request, env, policy, diagnostic, key, isPersonal = false) {
   if (request.headers.get('origin') !== new URL(request.url).origin || request.headers.get('x-lct-soniox-consent') !== 'transcribe-v1') {
     throw new SonioxError(403, 'consent', 'Start transcription from this Site after confirming permission to send the audio to Soniox.');
   }
@@ -51,6 +52,19 @@ async function mint(request, env, policy, diagnostic, key) {
       AND (SELECT COUNT(*) FROM lct_soniox_sessions WHERE lease_until IS NULL OR lease_until > ?) ${env.LCT_REPLAY_TEST_RECORDING_ID ? "+ (SELECT COUNT(*) FROM lct_audio_replay_attempts WHERE kind = 'stt' AND (state IN ('reserved','dispatching','uncertain') OR lease_until > strftime('%s','now') * 1000))" : ''} < ?
     RETURNING id`).bind(id, now, policy.maxSessionSeconds, policy.maxSessions, now - policy.mintIntervalMs, now, policy.maxConcurrent).first();
   if (!reserved) throw new SonioxError(429, 'session_limit', 'The shared transcription session limit is reached or another session is starting. Wait before trying again; the lifetime limit needs an owner review.');
+  if (!isPersonal) {
+    const budgetCheck = await reserveSharedBudget(env, {
+      id,
+      kind: 'stt',
+      provider: 'soniox',
+      reservedUsd: estimateSttReserveUsd(policy.maxSessionSeconds),
+      now,
+    });
+    if (!budgetCheck.admitted) {
+      await env.DB.prepare('UPDATE lct_soniox_sessions SET lease_until = ? WHERE id = ?').bind(now, id).run();
+      throw new SonioxError(429, 'budget_limit', budgetLimitMessage(budgetCheck.limitUsd));
+    }
+  }
 
   diagnostic.phase = 'request_setup';
   const controller = new AbortController();
@@ -85,6 +99,7 @@ async function mint(request, env, policy, diagnostic, key) {
         // A definitive refusal cannot create a usable key. Lifetime count stays.
         diagnostic.phase = 'refusal_lease_update';
         await env.DB.prepare('UPDATE lct_soniox_sessions SET lease_until = ? WHERE id = ? RETURNING id').bind(Date.now(), id).first();
+        if (!isPersonal) await settleSharedBudget(env, { id, actualUsd: 0 });
         throw new SonioxError(502, 'provider_refused', 'Soniox could not issue a session key. Check provider billing or availability before starting another attempt.');
       }
       diagnostic.phase = 'response_body';
@@ -120,10 +135,18 @@ export async function handleSoniox(request, env) {
       && managed.maxSessions && managed.maxSessionSeconds && env.DB?.prepare);
     if (path === PREFIX + '/status' && request.method === 'GET') {
       if (env.LCT_SONIOX_DEBUG === 'true') logStatusCapabilities(request);
+      let budget = null;
+      try { budget = await readSharedBudget(env); } catch { /* Budget table optional until migration 0021 is applied. */ }
+      const budgetOk = !budget || budget.remaining_usd > 0;
       return sonioxJSON(200, {
-        enabled: managed.enabled, audience: managed.audience, max_session_seconds: managed.maxSessionSeconds,
+        enabled: managed.enabled && budgetOk, audience: managed.audience, max_session_seconds: managed.maxSessionSeconds,
         ...(personalEnabled ? { personal_enabled: true } : {}),
-        message: managed.enabled ? 'Live transcription is available within shared session limits.' : 'Live transcription is waiting for confirmed spending limits and provider setup.',
+        ...(budget ? { budget } : {}),
+        message: !managed.enabled
+          ? 'Live transcription is waiting for confirmed spending limits and provider setup.'
+          : budgetOk
+            ? 'Live transcription is available within shared session limits.'
+            : budgetLimitMessage(budget.limit_usd),
       });
     }
     if (path !== PREFIX + '/session') throw new SonioxError(404, 'route', 'This transcription endpoint does not exist.');
@@ -132,7 +155,7 @@ export async function handleSoniox(request, env) {
       throw new SonioxError(503, 'transcription_inactive', 'A personal Soniox key cannot be used with the current settings.');
     }
     const policy = personalKey ? { ...managed, enabled: true } : managed;
-    return await mint(request, env, policy, diagnostic, personalKey || env.SONIOX_API_KEY?.trim());
+    return await mint(request, env, policy, diagnostic, personalKey || env.SONIOX_API_KEY?.trim(), Boolean(personalKey));
   } catch (error) {
     if (error instanceof SonioxError) return sonioxJSON(error.status, { error: error.message, code: error.code });
     if (env.LCT_SONIOX_DEBUG === 'true') {

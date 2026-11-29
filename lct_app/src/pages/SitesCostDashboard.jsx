@@ -107,6 +107,7 @@ export default function SitesCostDashboard() {
           <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">
             <span className="font-medium text-slate-900">Site generation capacity:</span>{' '}
             {siteStatus.available ? 'Available' : 'At shared limit or paused'}
+            {siteStatus.budget ? ` · Shared budget: ${formatUsd(siteStatus.budget.remaining_usd)} / ${formatUsd(siteStatus.budget.limit_usd)} remaining` : ''}
             {siteStatus.personal ? ' · Personal provider keys enabled' : ''}
           </section>
         )}

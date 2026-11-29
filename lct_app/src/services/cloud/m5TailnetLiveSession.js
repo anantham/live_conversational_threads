@@ -78,6 +78,8 @@ export class M5TailnetLiveSession {
     // Aborts the uploads: on cancel (through the controller), or when Stop's deadline gives up on them.
     this.uploadController = new AbortController();
     this.controller.signal.addEventListener('abort', () => this.uploadController.abort(), { once: true });
+    this.sessionId = globalThis.crypto?.randomUUID?.() ?? null;
+    this.trackingEpochs = new Map();
     this.stream = null;
     this.recorder = null;
     this.sliceTimer = null;
@@ -235,7 +237,10 @@ export class M5TailnetLiveSession {
       const form = new FormData();
       form.append('file', slice.blob, `slice-${slice.number}.${extensionForMime(slice.mimeType)}`);
       form.append('response_format', 'verbose_json');
-      if (this.diarize) form.append('diarize', 'true');
+      if (this.diarize) {
+        form.append('diarize', 'true');
+        if (this.sessionId) form.append('session_id', this.sessionId);
+      }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
@@ -244,7 +249,10 @@ export class M5TailnetLiveSession {
       const passages = parseM5Segments(payload);
       this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
-      this.addPassages(passages, slice);
+      this.addPassages(passages, slice, {
+        sessionTracked: payload?._session_tracked === true,
+        trackingEpoch: payload?._session_tracking_epoch,
+      });
       this.onMetrics?.({
         provider: 'm5_tailnet',
         ttftMs: this.ttftMs,
@@ -269,12 +277,21 @@ export class M5TailnetLiveSession {
     }
   }
 
-  addPassages(parsed, slice) {
+  addPassages(parsed, slice, { sessionTracked = false, trackingEpoch } = {}) {
     if (!parsed.length) return;
     if (this.ttftMs == null) this.ttftMs = Math.max(0, Date.now() - this.recordingStartedAt);
+    let speakerPrefix = `segment-${slice.number}:`;
+    if (sessionTracked && typeof trackingEpoch === 'string' && trackingEpoch.length > 0) {
+      // A server restart or expired tracker can reuse numeric IDs for different speakers.
+      if (!this.trackingEpochs.has(trackingEpoch)) {
+        this.trackingEpochs.set(trackingEpoch, this.trackingEpochs.size);
+      }
+      const epochIndex = this.trackingEpochs.get(trackingEpoch);
+      speakerPrefix = epochIndex === 0 ? '' : `tracker-${epochIndex}:`;
+    }
     const shifted = parsed.map(token => ({
       ...token,
-      speaker: token.speaker ? `segment-${slice.number}:${token.speaker}` : token.speaker,
+      speaker: token.speaker ? `${speakerPrefix}${token.speaker}` : token.speaker,
       startMs: token.startMs + slice.offsetMs,
       endMs: token.endMs + slice.offsetMs,
     }));
