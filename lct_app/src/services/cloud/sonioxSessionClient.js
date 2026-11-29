@@ -1,4 +1,6 @@
-const error = message => new Error('Recording ' + message);
+// Every sentence built here is fixed copy this file chose itself (never the Worker's or a provider's text).
+// The mark lets the live recording session show it as it is instead of its general "authorization failed".
+const error = message => Object.assign(new Error('Recording ' + message), { fixedCopy: true });
 
 async function readSessionResponse(response, signal) {
   if (!response.body?.getReader) {
