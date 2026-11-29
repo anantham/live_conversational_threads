@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Mic, FolderOpen, FileAudio, FileText, Bookmark, BarChart3, Settings, Video } from "lucide-react";
+import { Mic, FolderOpen, FileAudio, FileText, Bookmark, BarChart3, Settings, Video, Link2 } from "lucide-react";
 import ServiceStatus from "../components/ServiceStatus";
 import TooltipButton from "../components/TooltipButton";
 import { loadLatestDraft, summarizeLocalDraft } from "../services/localDraftStore";
@@ -102,6 +102,12 @@ export default function Home() {
             className={`${secondaryAction} ${neutral}`}>
             <FileAudio aria-hidden="true" className={secondaryIcon} />
           </TooltipButton>
+          {import.meta.env.VITE_SITES_MODE === "true" && (
+            <TooltipButton compact align="center" aria-label="Import YouTube" tooltip="Import the transcript of a YouTube video or playlist"
+              onClick={() => navigate("/import-youtube")} className={`${secondaryAction} ${neutral}`}>
+              <Link2 aria-hidden="true" className={secondaryIcon} />
+            </TooltipButton>
+          )}
           {import.meta.env.VITE_SITES_MODE !== "true" && (
             <TooltipButton compact align="center" aria-label="Bookmarks" tooltip="Bookmarks" aria-disabled="true"
               onClick={() => showPendingFeatureToast("Bookmarks")} className={`${secondaryAction} border-slate-200 bg-white/60 text-slate-400`}>

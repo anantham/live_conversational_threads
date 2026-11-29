@@ -3,11 +3,13 @@
 // - a reply that breaks off mid-read is reported as an interrupted reply, not as a provider that "could not be reached";
 // - a client that cancels mid-reply records a cancelled attempt, never a rejected (validated and failed) one;
 // - when the browser goes away, the Worker cancels its read of the provider stream;
-// - the 2 MiB stream bound applies to the reply text, not to the SSE envelope around it.
+// - the 2 MiB stream bound applies to the reply text, not to the SSE envelope around it;
+// - Anthropic prompt-cache counts reach the browser for a streamed reply and for every attempt record.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { readProviderStream } from '../../../sites/streamParser.js';
+import { publicAttempts } from '../cloud/openRouterClient.js';
 
 const SITE = 'https://synthetic-stream.example.chatgpt.site';
 const source = { recordingId: 'synthetic-stream', startedAt: Date.UTC(2026, 9, 21), complete: true,
@@ -177,5 +179,44 @@ describe('usage reported for an accepted reply', () => {
       content: [{ type: 'text', text: auditReply }] }));
     const body = await (await auditRequest(routes[0])).json();
     expect(body.usage).toBeUndefined();
+  });
+});
+
+// 2026-11-29 review (F6): Anthropic's input_tokens leaves cached prompt tokens out, so the browser ledger needs the
+// cache counts to count the whole prompt. A streamed reply dropped them, and attempt records never carried them.
+describe('Anthropic prompt-cache counts reach the browser', () => {
+  const auditReply = JSON.stringify({ format: 'audit-v1', independent_points: [], contradictions: [], entity_splits: [] });
+  const auditRequest = (headers = {}) => worker.fetch(new Request(SITE + '/api/cloud/map/generate', { method: 'POST',
+    headers: { origin: SITE, 'content-type': 'application/json', 'x-lct-map-consent': 'generate-v1', ...headers },
+    body: JSON.stringify({ source, task: 'audit', nodes: [], routes }) }), env);
+
+  // The audit task streams through the same reader and usage extraction as the skeleton and detail calls.
+  it('reports the cache counts of a streamed reply', async () => {
+    fetch.mockResolvedValueOnce(new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(sse({ type: 'message_start', message: { usage: { input_tokens: 200, cache_read_input_tokens: 800, cache_creation_input_tokens: 100 } } }));
+        controller.enqueue(delta(auditReply));
+        controller.enqueue(sse({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 50 } }));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } }));
+    const events = await readEvents(await auditRequest({ accept: 'text/event-stream' }));
+    const complete = events.find(event => event.name === 'complete').data;
+    expect(complete.usage).toEqual({ input_tokens: 200, output_tokens: 50, total_tokens: 250, cache_read_tokens: 800, cache_write_tokens: 100 });
+    // The accepted attempt carries them too (the browser counts it when a call fails after acceptance).
+    expect(publicAttempts(complete.attempts)).toMatchObject([{ outcome: 'accepted', input_tokens: 200, cache_read_tokens: 800, cache_write_tokens: 100 }]);
+  });
+
+  it('keeps a rejected attempt\'s cache counts, through the browser\'s attempt filter too, and omits a zero count', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ type: 'message', role: 'assistant', stop_reason: 'max_tokens',
+      content: [{ type: 'text', text: '{"format":"audit-v1"' }],
+      usage: { input_tokens: 200, output_tokens: 8192, cache_read_input_tokens: 800, cache_creation_input_tokens: 0 } }));
+    const response = await auditRequest();
+    const body = await response.json();
+    expect(response.status).toBe(502);
+    expect(body.code).toBe('invalid_completion');
+    expect(body.attempts).toMatchObject([{ backend: 'anthropic', outcome: 'rejected', input_tokens: 200, output_tokens: 8192, cache_read_tokens: 800 }]);
+    expect(body.attempts[0]).not.toHaveProperty('cache_write_tokens');
+    expect(publicAttempts(body.attempts)).toMatchObject([{ outcome: 'rejected', input_tokens: 200, cache_read_tokens: 800 }]);
   });
 });

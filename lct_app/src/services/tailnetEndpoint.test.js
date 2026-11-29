@@ -70,15 +70,20 @@ describe('tailnet endpoint allowlist', () => {
 
   it('uploads to the canonical href, not the decorated input', async () => {
     const calls = [];
+    const health = new URL('/health', OWN).href;
     const original = globalThis.fetch;
-    globalThis.fetch = async (url) => { calls.push(String(url)); throw new TypeError('offline'); };
+    globalThis.fetch = async (url, init) => {
+      calls.push([String(url), init.method, init.redirect]);
+      if (url === health) return Response.json({ status: 'healthy' });
+      throw new TypeError('offline');
+    };
     try {
-      await new M5TailnetFileSession({ url: `\uFEFF${OWN}` })
+      await new M5TailnetFileSession({ url: `\uFEFF${OWN}`, readSeconds: async () => 60 })
         .start({ file: new File([new Uint8Array(8)], 'a.wav', { type: 'audio/wav' }) }).catch(() => {});
     } finally {
       globalThis.fetch = original;
     }
-    expect(calls).toEqual([OWN]);
+    expect(calls).toEqual([[health, 'GET', 'error'], [OWN, 'POST', 'error']]);
   });
 
   it('drops a stored Funnel address from saved Sites settings and keeps an own-tailnet one', () => {
@@ -92,11 +97,11 @@ describe('tailnet endpoint allowlist', () => {
     globalThis.fetch = async (url, init) => { calls.push([String(url), init?.redirect]); throw new TypeError('offline'); };
     try {
       const session = new M5TailnetFileSession({ url: FUNNEL });
-      await session.start({ file: new File([new Uint8Array(8)], 'a.wav', { type: 'audio/wav' }) }).catch(() => {});
+      await expect(session.start({ file: new File([new Uint8Array(8)], 'a.wav', { type: 'audio/wav' }) }))
+        .rejects.toMatchObject({ reason: 'invalid_url', canTryNext: true });
     } finally {
       globalThis.fetch = original;
     }
-    // Sent to the trusted default instead, and never allowed to follow a redirect off it.
-    expect(calls).toEqual([[DEFAULT_TAILNET_STT_URL, 'error']]);
+    expect(calls).toEqual([]);
   });
 });

@@ -11,9 +11,9 @@ name: Sites e2e
 
 on:
   pull_request:
-    branches: [main, integ/sites-combined, codex/lct-inference-choice]
+    branches: [main]
   push:
-    branches: [main, integ/sites-combined, codex/lct-inference-choice]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:

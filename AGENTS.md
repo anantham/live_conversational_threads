@@ -579,14 +579,30 @@ Concrete paths for the shared-core protocols above (everything else lives in the
 - Scratch/experiment/probe files -> `tmp/` (gitignored), NEVER the repo root. The old root `.tmp_*` convention is retired (root swept 2026-07-02; preserved artifacts live in `tmp/kept/`).
 - Note: this repo's `CLAUDE.md` is a one-line pointer to `AGENTS.md` — AGENTS.md is the single source of truth.
 
-## Deployment (Vercel)
+## Deployment (the Site and Vercel)
 
-The `lct_app/` frontend deploys to Vercel (project `lct_app`, id `prj_XpoD0R7ciZiNU7Vjwz12LIMpAZix`, team `team_0bt8qOWPo2k6Qf0nDXJOE9dE`). Mechanics worth not re-deriving:
+**Production is the Site, published only from `main`** (`docs/adr/2026-11-28-main-is-the-only-integration-branch.md`).
+Since 2026-10-19 `threads.adityaarpitha.com` is served by the Sites (Cloudflare Worker) build, not by Vercel.
+Merging to `main` does **not** update it; a publish does:
 
-- **Auto-deploy is connected (GitHub).** Push/merge to **`main` → production deploy**; every PR → a **preview** deploy. Merging to `main` ships to prod (and `threads.adityaarpitha.com`) with no manual step.
+1. `git fetch` so the tip of `main` on GitHub is in your clone (any checkout works).
+2. `node lct_app/sites/export-source.mjs /absolute/empty/dir`. It reads `refs/heads/main` from GitHub (not
+   `origin`) and exports that commit itself, so local changes never ship; it refuses when GitHub cannot be
+   read or the commit is not fetched. `--preview` exports your working tree and stamps it `preview`.
+3. Publish that directory with the Sites tooling.
+4. Verify: `curl -s https://threads.adityaarpitha.com/api/cloud/version` must report the tip of `main` with
+   `"channel":"production"`. The page also carries `<meta name="lct-build">`.
+
+All PRs target `main`; merge with merge commits (no squash), so merged branches stay ancestors.
+
+**Vercel** (project `lct_app`, id `prj_XpoD0R7ciZiNU7Vjwz12LIMpAZix`, team `team_0bt8qOWPo2k6Qf0nDXJOE9dE`)
+still auto-deploys `main` and previews every PR, but its production deployment sits behind Vercel
+authentication and is not the public Site. Mechanics worth not re-deriving:
+
+- **Auto-deploy is connected (GitHub).** Push/merge to `main` → Vercel production deploy (not the public domain); every PR → a preview deploy.
 - **`rootDirectory` MUST be `lct_app`.** The React app is a subdir (Python backend sits at the repo root). Git builds run from the repo root, so without this set they fail (a fast ~5s "no package.json" error). Set via `PATCH /v9/projects/{id}` `{"rootDirectory":"lct_app"}`.
 - **Manual CLI fallback runs from the REPO ROOT,** not `lct_app/` — because `rootDirectory=lct_app` is applied *within* the upload root, so deploying from `lct_app/` makes Vercel look for `lct_app/lct_app`. The `.vercel/` link normally lives in `lct_app/`; copy it to the repo root for a root deploy: `cp -r lct_app/.vercel ./.vercel && vercel deploy --prod --yes`. Remote builds use the project's prod `VITE_*` env (that's why CLI deploys still get prod config).
-- **The custom domain is independent of Git.** `threads.adityaarpitha.com` is a project-level **production alias** (`gitBranch: null`, verified; DNS → Vercel edge `64.29.17.65` / `216.198.79.65`). It always serves the latest *production* deployment — every prod deploy (git OR CLI) re-aliases it automatically. The domain works fine with zero Git connection.
+- **The custom domain no longer points at Vercel.** Until 2026-10-19 `threads.adityaarpitha.com` was a Vercel production alias; it is now the Sites build (responses carry `server: cloudflare`). Do not re-alias it to Vercel without a decision record.
 - **CLI auth token** for raw REST API calls: `~/Library/Application Support/com.vercel.cli/auth.json` (`.token`).
 
 ## Backend (Asus) — restart + deploy

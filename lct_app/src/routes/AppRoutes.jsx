@@ -6,6 +6,7 @@ import SitesMeetings from "../pages/SitesMeetings";
 import SitesHostedTrial from "../pages/SitesHostedTrial";
 import SitesAudioImport from "../pages/SitesAudioImport";
 import SitesTranscriptImport from "../pages/SitesTranscriptImport";
+import SitesYouTubeImport from "../pages/SitesYouTubeImport";
 import SitesReplayTrial from "../pages/SitesReplayTrial";
 import JoinMeeting from "../pages/JoinMeeting";
 import MeetingView from "../pages/MeetingView";
@@ -52,6 +53,7 @@ export default function AppRoutes() {
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/public/:publicId" element={<ThreadsViewer />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/import-audio" element={<SitesAudioImport />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/import-transcript" element={<SitesTranscriptImport />} />}
+      {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/import-youtube" element={<SitesYouTubeImport />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/replay-test" element={<SitesReplayTrial />} />}
       <Route path="/import" element={<Import />} />
       <Route path="/conversation/:conversationId" element={<ViewConversation />} />

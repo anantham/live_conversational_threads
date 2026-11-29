@@ -6,6 +6,7 @@ export const MAX_MAP_ROUTES = 6;
 export const SPEECH_PROVIDERS = {
   soniox: { name: 'Soniox', detail: 'Live recording and audio files' },
   openai: { name: 'OpenAI', detail: 'Audio files with speaker labels' },
+  gemini: { name: 'Gemini', detail: 'Audio files with speaker labels (Google AI Studio)' },
   m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Local Mac STT over Tailscale (free, diarized, requires tailnet)' },
 };
 export const MAP_GUIDANCE_LIMIT = 3000;
@@ -54,15 +55,18 @@ function normalizeMapChain(value) {
 
 export function normalizeProviderPreferences(value) {
   const mapChain = normalizeMapChain(value);
+  // models and openrouterProvider are derived from the chain. Reading them back from the input as well
+  // would keep a model alive after the user set its row to "Site default" or removed the row.
+  const hasChain = Array.isArray(value?.mapChain) && value.mapChain.length > 0;
   const map = [...new Set(mapChain.map(entry => entry.backend))];
   const models = Object.fromEntries(MAP_PROVIDER_IDS.flatMap(id => {
     const fromChain = mapChain.find(entry => entry.backend === id && entry.model)?.model;
-    const legacy = value?.models?.[id];
+    const legacy = hasChain ? undefined : value?.models?.[id];
     const model = fromChain || (typeof legacy === 'string' && modelPattern.test(legacy) ? legacy : '');
     return model ? [[id, model]] : [];
   }));
   const chainProvider = mapChain.find(entry => entry.backend === 'openrouter' && entry.provider)?.provider || '';
-  const openrouterProvider = chainProvider || (typeof value?.openrouterProvider === 'string' && providerPattern.test(value.openrouterProvider) ? value.openrouterProvider : '');
+  const openrouterProvider = chainProvider || (!hasChain && typeof value?.openrouterProvider === 'string' && providerPattern.test(value.openrouterProvider) ? value.openrouterProvider : '');
   // normalizeTailnetUrl owns the length cap (on the canonical href), as the settings field does.
   const m5TailnetUrl = typeof value?.m5TailnetUrl === 'string' ? normalizeTailnetUrl(value.m5TailnetUrl) || '' : '';
   return {

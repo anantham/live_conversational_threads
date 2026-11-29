@@ -33,6 +33,7 @@ for (const sites of [true, false]) it(`shows Bookmarks only where it is a pendin
   const labels = [...host.querySelectorAll("button")].map(button => button.getAttribute("aria-label"));
   expect(labels.includes("Bookmarks")).toBe(!sites);
   expect(labels.includes("Import transcript")).toBe(sites);
+  expect(labels.includes("Import YouTube")).toBe(sites);
   expect(labels.includes("Private files")).toBe(false);
   expect(labels).toEqual(expect.arrayContaining(["Import audio", "Costs", "Settings"]));
 });

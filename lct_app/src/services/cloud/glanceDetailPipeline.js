@@ -425,6 +425,8 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       const retryNote = segment.retryOf ? retryGuidance(guidance, segment.retryOf) : guidance;
       result = await generate(segmentSource(source, segment, utteranceById), signal, routes, retryNote,
         { task: 'detail', topics: segment.topics, ...(base.glossary?.length ? { glossary: base.glossary } : {}),
+          // The cost ledger files every detail call under the whole conversation, not the segment (never sent).
+          conversationId: source.recordingId,
           onEvent: streamEvent => onProgress?.({ phase: 'stream', task: 'detail', segment: segment.label, segmentIndex: finished, totalSegments: total(), completedSegments: finished, topics: segment.topics.map(t => t.node_name), streamEvent }) });
     } catch (error) {
       // A cancelled run is not a provider failure: stop quietly.
@@ -499,7 +501,9 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
       inFlight.add(token);
       try {
         await nextStart();
-        if (failure || signal?.aborted) { queue.unshift(segment); break; }
+        // Cancelled between calls: record it, or the run would return its partial map as if it had finished.
+        if (signal?.aborted) stopWith(new DOMException('Aborted', 'AbortError'));
+        if (failure) { queue.unshift(segment); break; }
         await runOne(segment);
       } catch (error) {
         stopWith(signal?.aborted ? new DOMException('Aborted', 'AbortError') : error);

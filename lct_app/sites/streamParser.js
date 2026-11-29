@@ -85,6 +85,12 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
   let outputTokens = null;
   let totalTokens = null;
   let costUsd = null;
+  // Prompt-cache counts, kept under the provider's own names so the reassembled envelope matches a
+  // non-streamed reply. Anthropic's input_tokens leaves cached prompt tokens out; without these the
+  // browser cannot count a streamed Anthropic call's whole prompt.
+  let cacheReadTokens = null;
+  let cacheWriteTokens = null;
+  let cachedPromptTokens = null;
   let firstTokenSeen = false;
   let lastProgressAt = 0;
 
@@ -97,6 +103,17 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
     text += chunk;
   };
 
+  // message_start carries the prompt counts. message_delta carries running totals (the output count, and on newer
+  // API versions the prompt counts too), so a later value wins. message_start's output count is taken before any
+  // output exists, so only message_delta's is used.
+  const readAnthropicUsage = (usage, { withOutput }) => {
+    if (!usage || typeof usage !== 'object') return;
+    if (typeof usage.input_tokens === 'number') inputTokens = usage.input_tokens;
+    if (withOutput && typeof usage.output_tokens === 'number') outputTokens = usage.output_tokens;
+    if (typeof usage.cache_read_input_tokens === 'number') cacheReadTokens = usage.cache_read_input_tokens;
+    if (typeof usage.cache_creation_input_tokens === 'number') cacheWriteTokens = usage.cache_creation_input_tokens;
+  };
+
   const handleDataLine = (rawData) => {
     const trimmed = rawData.trim();
     if (!trimmed || trimmed === '[DONE]') return;
@@ -105,7 +122,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
 
     if (anthropic) {
       if (event.type === 'message_start' && event.message?.usage) {
-        if (typeof event.message.usage.input_tokens === 'number') inputTokens = event.message.usage.input_tokens;
+        readAnthropicUsage(event.message.usage, { withOutput: false });
       } else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
         if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken?.(); }
         appendText(event.delta.text);
@@ -117,7 +134,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
         }
       } else if (event.type === 'message_delta') {
         if (typeof event.delta?.stop_reason === 'string') stopReason = event.delta.stop_reason;
-        if (typeof event.usage?.output_tokens === 'number') outputTokens = event.usage.output_tokens;
+        readAnthropicUsage(event.usage, { withOutput: true });
       }
       return;
     }
@@ -141,6 +158,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
       if (typeof event.usage.completion_tokens === 'number') outputTokens = event.usage.completion_tokens;
       if (typeof event.usage.total_tokens === 'number') totalTokens = event.usage.total_tokens;
       if (typeof event.usage.cost === 'number') costUsd = event.usage.cost;
+      if (typeof event.usage.prompt_tokens_details?.cached_tokens === 'number') cachedPromptTokens = event.usage.prompt_tokens_details.cached_tokens;
     }
   };
 
@@ -180,6 +198,8 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
       usage: {
         ...(inputTokens != null ? { input_tokens: inputTokens } : {}),
         ...(outputTokens != null ? { output_tokens: outputTokens } : {}),
+        ...(cacheReadTokens != null ? { cache_read_input_tokens: cacheReadTokens } : {}),
+        ...(cacheWriteTokens != null ? { cache_creation_input_tokens: cacheWriteTokens } : {}),
       },
     };
   }
@@ -194,6 +214,7 @@ export async function readProviderStream(response, { anthropic, signal, onFirstT
         ...(outputTokens != null ? { completion_tokens: outputTokens } : {}),
         ...(totalTokens != null ? { total_tokens: totalTokens } : {}),
         ...(costUsd != null ? { cost: costUsd } : {}),
+        ...(cachedPromptTokens != null ? { prompt_tokens_details: { cached_tokens: cachedPromptTokens } } : {}),
       },
     } : {}),
   };
