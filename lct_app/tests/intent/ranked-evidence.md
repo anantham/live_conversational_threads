@@ -64,19 +64,36 @@ rule below on 2026-11-27.
 
 ## When a card shows them (owner approved 2026-11-29)
 
-- At rest a card shows no key lines: they are not in the page, so they take no space and nothing can
-  focus or read them. They open when the card becomes active: pointer on it, focus in it, or picked
-  with the arrow keys. A lone card, and a card an active lens matched, show them at rest, as they show
-  the rest of their detail.
-- Focus is never lost. Focusing the card's title opens them, and Tab reaches them after the title and
-  before the passages; Shift+Tab from the next card reaches them too. A card holding focus keeps them
-  open when the pointer or the arrow keys go to another card, or the window loses focus.
-- Opening one never moves what the pointer is on. The cards keep their resting top and grow downward.
-  A card the pointer has just left keeps its lines' space, unseen and unfocusable, until the pointer
-  leaves the cards, so a card stacked below it stays put.
-- Where the device cannot hover (`hover: none`), they sit behind a "Key lines" button with
-  `aria-expanded`, closed at first on every card, a lone one or a lens match included. Taps and focus
-  on the card don't open them; only the button does, and focus stays on it. A card with no key lines
-  has no button.
-- The live recording view shows none (`showKeyLines={false}`): there `onOpenVisit` only selects the
-  idea, so a line could not open its source. Its passage timestamps stay.
+- **At rest** a card has no key lines in the page: no space, no tab stop, nothing read out. A card is at
+  rest unless the pointer is on it, focus is in it, the arrow keys picked it, or it shows its detail at
+  rest anyway (a lone card, or one an active lens matched).
+- **One exception, for space only.** While the pointer is on the cards' area, a card that was open since
+  it came there keeps its lines' space after closing, with `visibility: hidden`: no tab stop, nothing
+  read out. Otherwise a card stacked below would move from under the pointer. It goes when the pointer
+  leaves the area or the cards change.
+- **Closing.** A card that focus opened closes when focus leaves it, unless the pointer is on it. One
+  the arrow keys picked closes when they pick another, when the pointer goes to another card or leaves
+  this one, when focus moves anywhere, or when it is no longer on screen (a page, a level, the
+  Timeline). Arrow-key navigation is untouched: it goes on
+  from the card it was on (`hoveredId`), open or not.
+- **Focus is read from the document, not inferred from blur**, since a focused control that is removed,
+  hidden or disabled reports none (the "+2 visits" expander, a claim's buttons, the boundary menu). A
+  removed one is noticed before the next draw, a hidden or disabled one just after it.
+- **Opening and closing never take focus away.** Lines close only in a card that does not hold focus:
+  the pointer or arrow keys going elsewhere, a focus change within the card, or the window losing focus
+  leave them open. Focus can still be lost to the page for other reasons, as on main: a control that
+  removes itself, drilling or paging. The card then closes as if focus had left it.
+- **Keyboard order.** Focusing the title opens them; Tab reaches them after the title and before the
+  passages, and Shift+Tab from the next card reaches them too.
+- **Opening one never moves what the pointer is on.** While a reader has a card open, the stage keeps
+  its resting top and grows downward. It centres itself again when the cards, the lens or the stage's
+  size change.
+- **Without hover** (`hover: none`) they sit behind a "Key lines" button with `aria-expanded`, closed at
+  first on every card, a lone one or a lens match included. Taps and focus on the card don't open them;
+  only the button does, and focus stays on it. A card with no key lines has no button.
+- **`LiveConversationGraph` shows none** (`showKeyLines={false}`): its `onOpenVisit` only selects the
+  idea, so a line could not open its source. Six pages render it: recording, meeting, audio import,
+  transcript import, YouTube import and the replay trial. Their passage timestamps stay.
+
+Not testable in jsdom, checked in Chromium instead: that focus really leaves a control in a closed menu
+or a disabled one, where Tab goes from a removed control, and that nothing moves under the pointer.

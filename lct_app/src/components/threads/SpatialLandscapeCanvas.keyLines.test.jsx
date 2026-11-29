@@ -70,7 +70,20 @@ const point = (from, to) => act(() => {
   to.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: from }));
 });
 const focus = (el) => act(() => el.focus());
+const outside = () => host.querySelector('[aria-label="Landscape breadcrumb"] button');
 const press = (key) => act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+const stageEl = () => host.querySelector('[data-testid="landscape-stage"]');
+// jsdom has no layout: say where centring would put the stage.
+const restAt = (top) => {
+  const real = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el) =>
+    (el.dataset?.testid === "landscape-stage" ? { marginTop: el.style.marginTop || top } : real(el)));
+};
+const signalOn = (id) => ({ id: "s", source: "audit", kind: "contradiction", node_id: id, utterance_ids: ["u1"], note: "Conflicts.", decision: "pending" });
+const lensButton = () => [...host.querySelectorAll('[aria-label="Epistemic lenses"] button')].find((b) => b.title.includes("1 finding"));
+const named = (label, within = host) => [...within.querySelectorAll("button, summary")].find((b) => (b.getAttribute("aria-label") || b.textContent.trim()).startsWith(label));
+// Focus lost to a removed, hidden or disabled control is noticed from the document, a frame later at most.
+const settle = () => act(async () => { await new Promise((resolve) => { setTimeout(resolve, 60); }); });
 const cannotHover = () => vi.stubGlobal("matchMedia", (query) => ({ matches: query === "(hover: none)", addEventListener() {}, removeEventListener() {} }));
 
 it("renders no key lines at rest when there is more than one card", () => {
@@ -92,7 +105,7 @@ it("opens the pointed card's key lines only", () => {
 
 it("keeps a passed card's space, unseen and unfocusable, until the pointer leaves the cards", () => {
   show();
-  const stage = host.querySelector('[data-testid="landscape-stage"]');
+  const stage = stageEl();
   point(null, card("a"));
   point(card("a"), stage);
   expect(linesOf("Garden")).not.toBeNull();
@@ -149,14 +162,18 @@ it("does not drop focus from a key line when the pointer or the arrow keys go to
   expect(shown("Garden")).toBe(true);
 });
 
-it("closes a card that focus has left for outside the cards, once the pointer is elsewhere", () => {
+it("closes a card that focus has left for outside the cards, keeping its space while the pointer is on another", () => {
   show();
   focus(title("a"));
   point(null, card("b"));
   expect(shown("Garden")).toBe(true);
-  focus(host.querySelector('[aria-label="Landscape breadcrumb"] button'));
-  expect(linesOf("Garden")).toBeNull();
+  focus(outside());
+  expect(shown("Garden")).toBe(false);
+  expect(linesOf("Garden")).not.toBeNull();
   expect(shown("Lake")).toBe(true);
+  point(card("b"), document.body);
+  expect(linesOf("Garden")).toBeNull();
+  expect(linesOf("Lake")).toBeNull();
 });
 
 it("keeps the key lines when the whole window loses focus, so focus can come back", () => {
@@ -181,12 +198,13 @@ it("opens the card the arrow keys pick, as they already make it the active one",
   expect(shown("Lake")).toBe(true);
 });
 
-it("shows cards at rest again after drilling in by keyboard and stepping back up", () => {
+it("shows cards at rest again after drilling in by keyboard and stepping back up", async () => {
   const child = { id: "a1", semantic_level: 3, parent_id: "a", node_name: "Tools", summary: "Tools.", source_ref: { utterance_ids: ["u1"] } };
   show({ nodes: [...pair, child] });
   focus(title("a"));
   act(() => title("a").click());
   expect(card("a1")).not.toBeNull();
+  await settle();
   press("Escape");
   expect(card("a")).not.toBeNull();
   expect(linesOf("Garden")).toBeNull();
@@ -207,11 +225,9 @@ it("shows the key lines of the cards a lens picks out, and only theirs", () => {
 });
 
 it("holds the cards' resting top while a reader has one open, so the title stays under the pointer", () => {
-  const real = window.getComputedStyle.bind(window);
-  vi.spyOn(window, "getComputedStyle").mockImplementation((el) =>
-    (el.dataset?.testid === "landscape-stage" ? { marginTop: el.style.marginTop || "212px" } : real(el)));
+  restAt("212px");
   show();
-  const stage = host.querySelector('[data-testid="landscape-stage"]');
+  const stage = stageEl();
   expect(stage.style.marginTop).toBe("");
   point(null, card("a"));
   expect(stage.style.marginTop).toBe("212px");
@@ -229,6 +245,7 @@ it("without hover, puts key lines behind a button that starts closed", () => {
   show({ onOpenVisit });
   const button = host.querySelector('[aria-label="Key lines: Garden"]');
   const other = host.querySelector('[aria-label="Key lines: Lake"]');
+  expect(button.hasAttribute("aria-controls")).toBe(false);
   expect(button.textContent).toBe("Key lines");
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(linesOf("Garden")).toBeNull();
@@ -277,4 +294,428 @@ it("shows none when the caller turns them off, whatever makes the card active", 
   expect(host.querySelector('[aria-label^="Key lines"]')).toBeNull();
   show({ showKeyLines: false, nodes: [pair[0]] });
   expect(host.querySelector('[aria-label^="Key lines"]')).toBeNull();
+});
+
+// ---- Focus that goes without a blur, and focus that leaves the cards ----
+
+const manyUtterances = Array.from({ length: 14 }, (_, i) => ({ id: `u${i + 1}`, speaker_id: "s1", timestamp_start: i * 60, text: long(`turn ${i + 1}`) }));
+// Every other turn cited: six separate visits, so two are behind "+2 visits".
+const manyVisits = [{ ...pair[0], source_ref: { utterance_ids: ["u1", "u3", "u5", "u7", "u9", "u11"] } }, { ...pair[1], source_ref: { utterance_ids: ["u13"] } }];
+const expectAtRest = () => {
+  expect(linesOf("Garden")).toBeNull();
+  expect(linesOf("Lake")).toBeNull();
+  expect(stageEl().style.marginTop).toBe("");
+};
+
+it("collapses when the pointer leaves after a click on a control that removes itself", async () => {
+  restAt("212px");
+  show({ bundle: { utterances: manyUtterances }, nodes: manyVisits });
+  point(null, card("a"));
+  const more = named("+2 visits");
+  focus(more);
+  act(() => more.click());
+  expect(more.isConnected).toBe(false);
+  expect(document.activeElement).toBe(document.body);
+  await settle();
+  // The pointer is still on it.
+  expect(shown("Garden")).toBe(true);
+  point(card("a"), document.body);
+  expectAtRest();
+  point(null, card("b"));
+  point(card("b"), document.body);
+  expectAtRest();
+});
+
+it("collapses a keyboard-opened card when its focused control removes itself", async () => {
+  show({ bundle: { utterances: manyUtterances }, nodes: manyVisits });
+  focus(named("+2 visits"));
+  expect(shown("Garden")).toBe(true);
+  act(() => named("+2 visits").click());
+  await settle();
+  expectAtRest();
+  // Its neighbours are still there to move on to, and doing so opens the card again.
+  focus([...card("a").querySelectorAll("button")].at(-1));
+  expect(shown("Garden")).toBe(true);
+});
+
+it("notices focus lost when a boundary menu closes around the focused action", async () => {
+  show({ onFlagNode: vi.fn() });
+  focus(title("a"));
+  const menu = card("a").querySelector("details");
+  menu.open = true;
+  const flag = named("Flag misfiled", menu);
+  focus(flag);
+  await settle();
+  act(() => flag.click());
+  expect(menu.open).toBe(false);
+  // A browser takes focus from a control inside a closed menu at the next draw; jsdom never does.
+  const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+  await settle();
+  active.mockRestore();
+  expect(linesOf("Garden")).toBeNull();
+});
+
+it("notices focus lost to a claim's check, confirm and cancel buttons", async () => {
+  const claim = { id: "c1", node_id: "a", utterance_ids: ["u1"], note: "Rain falls.", label: "Factual claim" };
+  const steps = [["Check externally"], ["Check externally", "Cancel"], ["Check externally", "Confirm & check"]];
+  for (const step of steps) {
+    show({ bundle: { utterances: twoUtterances, epistemic: { cruxes: [], normative_assumptions: [], factual_claims: [claim] } }, onVerifyClaim: async () => true });
+    act(() => lensButton().click());
+    for (const name of step) {
+      const control = named(name, card("a"));
+      focus(control);
+      await act(async () => { control.click(); });
+      expect(control.isConnected).toBe(false);
+    }
+    await settle();
+    // The lens shows the card at rest; with the lens off, only lost focus could keep it open.
+    act(() => named("All").click());
+    expectAtRest();
+  }
+});
+
+it.each(["disabled", "hidden"])("notices focus lost when the focused control becomes %s, at the next draw", async (attribute) => {
+  show();
+  const open = named("Open passage: Garden");
+  focus(open);
+  await settle();
+  expect(shown("Garden")).toBe(true);
+  let lost = false;
+  const active = vi.spyOn(document, "activeElement", "get").mockImplementation(() => (lost ? document.body : open));
+  open[attribute] = true;
+  await act(async () => { await Promise.resolve(); });
+  expect(shown("Garden")).toBe(true);
+  lost = true;
+  await settle();
+  active.mockRestore();
+  expect(linesOf("Garden")).toBeNull();
+});
+
+it("closes before the next draw when the focused control is removed, also just after focus moved to it", async () => {
+  show({ bundle: { utterances: manyUtterances }, nodes: manyVisits });
+  focus(title("a"));
+  await settle();
+  focus(named("+2 visits"));
+  act(() => named("+2 visits").click());
+  await act(async () => { await Promise.resolve(); });
+  expectAtRest();
+});
+
+it("closes when focus set out for another control that was gone before it arrived", async () => {
+  show();
+  focus(title("a"));
+  await settle();
+  const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+  act(() => { title("a").dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: lineButtons("Garden")[0] })); });
+  expect(shown("Garden")).toBe(true);
+  await settle();
+  active.mockRestore();
+  expect(linesOf("Garden")).toBeNull();
+});
+
+it("leaves a card open when something else in it is removed but its focus stays", async () => {
+  show({ bundle: { utterances: manyUtterances }, nodes: manyVisits });
+  focus(title("a"));
+  const reading = lineButtons("Garden")[2];
+  focus(reading);
+  act(() => named("+2 visits").click());
+  await settle();
+  expect(document.activeElement).toBe(reading);
+  expect(shown("Garden")).toBe(true);
+});
+
+it("closes the card that focus leaves for the rest of the page, with no pointer on it", () => {
+  restAt("212px");
+  show();
+  focus(title("b"));
+  expect(shown("Lake")).toBe(true);
+  expect(stageEl().style.marginTop).toBe("212px");
+  focus(outside());
+  expectAtRest();
+});
+
+it("closes it too when focus goes to nothing", () => {
+  show();
+  focus(title("b"));
+  act(() => document.activeElement.blur());
+  expectAtRest();
+});
+
+it("keeps the card open under the pointer when focus leaves the cards", () => {
+  show();
+  point(null, card("b"));
+  focus(title("b"));
+  focus(outside());
+  expect(shown("Lake")).toBe(true);
+  point(card("b"), document.body);
+  expectAtRest();
+});
+
+it("closes an arrow-picked card when focus goes anywhere else, and the pointer's card takes over", () => {
+  show();
+  press("ArrowRight");
+  expect(shown("Garden")).toBe(true);
+  focus(outside());
+  expectAtRest();
+  press("ArrowRight");
+  expect(shown("Lake")).toBe(true);
+  point(null, card("a"));
+  expect(shown("Garden")).toBe(true);
+  expect(shown("Lake")).toBe(false);
+});
+
+it("stays closed after Next then Previous", () => {
+  const four = [...pair, { ...pair[1], id: "c", node_name: "Third" }, { ...pair[1], id: "d", node_name: "Fourth" }];
+  show({ nodes: four });
+  focus(title("b"));
+  focus(named("Next siblings"));
+  act(() => named("Next siblings").click());
+  expect(card("d")).not.toBeNull();
+  focus(named("Previous siblings"));
+  act(() => named("Previous siblings").click());
+  expectAtRest();
+});
+
+it("stays closed after Timeline then Map, also when no mouseleave came", async () => {
+  show();
+  const go = (name) => { act(() => [...host.querySelectorAll('[aria-label="Surface mode"] button')].find((b) => b.textContent === name).click()); };
+  focus(title("b"));
+  focus(outside());
+  go("Timeline");
+  go("Map");
+  expectAtRest();
+  // Switched from the keyboard with the pointer resting on a card: the card goes without a mouseleave.
+  point(null, card("a"));
+  go("Timeline");
+  go("Map");
+  expectAtRest();
+  // Nor does a later focus change bring back the card the pointer was once on, or its kept space.
+  focus(outside());
+  focus(title("b"));
+  focus(outside());
+  expectAtRest();
+});
+
+it("forgets kept space when the cards change under a resting pointer", async () => {
+  const child = { id: "a1", semantic_level: 3, parent_id: "a", node_name: "Tools", summary: "Tools.", source_ref: { utterance_ids: ["u1"] } };
+  show({ nodes: [...pair, child] });
+  point(null, card("a"));
+  act(() => title("a").click());
+  expect(card("a1")).not.toBeNull();
+  await settle();
+  press("Escape");
+  expect(linesOf("Garden")).toBeNull();
+  expect(linesOf("Lake")).toBeNull();
+});
+
+it("keeps the card under the pointer open when another card joins it", () => {
+  restAt("212px");
+  show();
+  point(null, card("a"));
+  expect(stageEl().style.marginTop).toBe("212px");
+  show({ nodes: [...pair, { ...pair[1], id: "c", node_name: "Third" }] });
+  expect(card("c")).not.toBeNull();
+  expect(shown("Garden")).toBe(true);
+  // Different cards have a different resting place: centre again rather than pin the old one.
+  expect(stageEl().style.marginTop).toBe("");
+  // Nor has it forgotten where the pointer is.
+  focus(title("b"));
+  focus(outside());
+  expect(shown("Garden")).toBe(true);
+});
+
+it("keeps the space of a card opened by focus or arrow keys once the pointer is on the cards", () => {
+  show();
+  focus(title("a"));
+  point(null, card("b"));
+  focus(title("b"));
+  expect(shown("Garden")).toBe(false);
+  expect(linesOf("Garden")).not.toBeNull();
+  point(card("b"), document.body);
+  expect(linesOf("Garden")).toBeNull();
+  focus(outside());
+
+  press("ArrowRight");
+  expect(shown("Garden")).toBe(true);
+  point(null, card("b"));
+  expect(shown("Garden")).toBe(false);
+  expect(linesOf("Garden")).not.toBeNull();
+});
+
+it("does not close on the way between two controls of a card", () => {
+  show();
+  focus(title("a"));
+  const line = lineButtons("Garden")[0];
+  // A browser runs listeners, and React, while focus is between the two and nothing has it.
+  const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+  act(() => { title("a").dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: line })); });
+  expect(lineButtons("Garden")[0]).toBe(line);
+  expect(shown("Garden")).toBe(true);
+  active.mockRestore();
+});
+
+it("does not close when the page changes on the way between two controls of a card", async () => {
+  show();
+  focus(title("a"));
+  const line = lineButtons("Garden")[0];
+  const active = vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+  await act(async () => {
+    title("a").dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: line }));
+    card("b").append(document.createElement("span"));
+    await Promise.resolve();
+  });
+  expect(lineButtons("Garden")[0]).toBe(line);
+  active.mockRestore();
+});
+
+it("goes on from the focused card with the arrow keys, as on main", () => {
+  show();
+  focus(title("a"));
+  press("ArrowRight");
+  expect(shown("Lake")).toBe(true);
+  expect(shown("Garden")).toBe(true);
+  focus(outside());
+  press("ArrowLeft");
+  expect(shown("Garden")).toBe(true);
+  expect(linesOf("Lake")).toBeNull();
+});
+
+it("keeps the space of a card that focus opened and left while the pointer rests between the cards", () => {
+  show();
+  point(null, stageEl());
+  focus(title("a"));
+  focus(title("b"));
+  expect(shown("Garden")).toBe(false);
+  expect(linesOf("Garden")).not.toBeNull();
+});
+
+it("forgets the pointer once it has left: no kept space, and no card coming back", () => {
+  show();
+  point(null, card("a"));
+  point(card("a"), document.body);
+  focus(title("a"));
+  focus(title("b"));
+  expect(linesOf("Garden")).toBeNull();
+  focus(outside());
+  expectAtRest();
+});
+
+it("leaves the arrow-picked card open when the pointer leaves another", () => {
+  show();
+  point(null, card("a"));
+  press("ArrowRight");
+  expect(shown("Lake")).toBe(true);
+  expect(shown("Garden")).toBe(false);
+  point(card("a"), document.body);
+  expect(shown("Lake")).toBe(true);
+  expect(linesOf("Garden")).toBeNull();
+});
+
+it("shows the detail around open key lines when the arrow keys are elsewhere", () => {
+  show();
+  point(null, card("a"));
+  focus(title("b"));
+  focus(outside());
+  expect(shown("Garden")).toBe(true);
+  expect(linesOf("Garden").closest(".opacity-0")).toBeNull();
+});
+
+it("starts at rest after the cards have all gone and come back", () => {
+  show();
+  point(null, card("a"));
+  show({ nodes: [] });
+  expect(stageEl()).toBeNull();
+  show();
+  focus(title("a"));
+  focus(title("b"));
+  expect(linesOf("Garden")).toBeNull();
+});
+
+it("ignores focus on something outside the landscape that names the same card", () => {
+  const foreign = document.createElement("div");
+  foreign.dataset.landscapeNode = "a";
+  foreign.innerHTML = "<button>elsewhere</button>";
+  document.body.append(foreign);
+  show();
+  focus(foreign.firstChild);
+  expectAtRest();
+  foreign.remove();
+});
+
+it("leaves nothing listening when it goes", () => {
+  const live = new Map();
+  const count = (n) => (type) => { live.set(type, (live.get(type) || 0) + n); };
+  const add = vi.spyOn(document, "addEventListener").mockImplementation(count(1));
+  const remove = vi.spyOn(document, "removeEventListener").mockImplementation(count(-1));
+  const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+  const host2 = document.createElement("div");
+  const root2 = createRoot(host2);
+  act(() => root2.render(<SpatialLandscapeCanvas bundle={{ utterances: twoUtterances }} nodes={pair} />));
+  expect(live.get("focusin")).toBe(1);
+  act(() => root2.unmount());
+  expect([...live.values()]).toEqual([...live.values()].map(() => 0));
+  expect(disconnect).toHaveBeenCalledTimes(1);
+  add.mockRestore();
+  remove.mockRestore();
+});
+
+// ---- The held top: when it is right to pin, and when it is stale ----
+
+it("holds the top while only kept space is open", () => {
+  restAt("212px");
+  show();
+  point(null, card("a"));
+  point(card("a"), stageEl());
+  expect(shown("Garden")).toBe(false);
+  expect(stageEl().style.marginTop).toBe("212px");
+});
+
+it("holds the top for a card opened beside one a lens shows at rest", () => {
+  restAt("212px");
+  show({ bundle: { utterances: twoUtterances, audit_signals: [signalOn("a")] } });
+  act(() => lensButton().click());
+  expect(shown("Garden")).toBe(true);
+  expect(stageEl().style.marginTop).toBe("");
+  point(null, card("b"));
+  expect(stageEl().style.marginTop).toBe("212px");
+});
+
+it("lets go when the lens, the width or the height changes while a card is open", () => {
+  const sized = (name, value) => Object.defineProperty(stageEl().parentElement, name, { configurable: true, value });
+  restAt("212px");
+  show({ bundle: { utterances: twoUtterances, audit_signals: [signalOn("a")] } });
+  point(null, card("b"));
+  expect(stageEl().style.marginTop).toBe("212px");
+  act(() => lensButton().click());
+  expect(shown("Lake")).toBe(true);
+  expect(stageEl().style.marginTop).toBe("");
+  for (const side of ["offsetWidth", "offsetHeight"]) {
+    point(card("b"), document.body);
+    point(null, card("b"));
+    expect(stageEl().style.marginTop).toBe("212px");
+    sized(side, 400);
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    expect(stageEl().style.marginTop).toBe("");
+    // Still open: where it stands now is not a resting place either.
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    expect(stageEl().style.marginTop).toBe("");
+  }
+});
+
+it("does not hold the top for a card that has no key lines to open", () => {
+  restAt("212px");
+  show({ bundle: { utterances: [{ ...twoUtterances[0], text: "Yeah." }, { ...twoUtterances[1], text: "Mm." }, twoUtterances[2]] } });
+  point(null, card("a"));
+  expect(stageEl().style.marginTop).toBe("");
+});
+
+it("without hover, holds the top for a lone card too when its button opens the lines", () => {
+  cannotHover();
+  restAt("212px");
+  show({ nodes: [pair[0]] });
+  expect(stageEl().style.marginTop).toBe("");
+  act(() => named("Key lines: Garden").click());
+  expect(stageEl().style.marginTop).toBe("212px");
+  act(() => named("Key lines: Garden").click());
+  expect(stageEl().style.marginTop).toBe("");
 });

@@ -19,7 +19,7 @@ export function useHeldTop(ref, held, layoutKey) {
         return;
       }
       el.style.marginTop = "";
-      rest.current = held ? null : { key, top: getComputedStyle(el).marginTop };
+      if (!held) rest.current = { key, top: getComputedStyle(el).marginTop };
     };
     sync.current();
   });

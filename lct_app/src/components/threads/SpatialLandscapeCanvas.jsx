@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConversationTimelineView from "./ConversationTimelineView";
 import KeyLines from "./KeyLines";
 import { rankNodeEvidence } from "./rankedEvidence";
+import { useActiveCards } from "./useActiveCards";
 import { useHeldTop } from "./useHeldTop";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { MAX_CLAIM_CHARS } from "../../services/cloud/factCheckTask.js";
@@ -343,14 +344,8 @@ export default function SpatialLandscapeCanvas({
   const [parentId, setParentId] = useState(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [hoveredId, setHoveredId] = useState(null);
-  // The card holding keyboard focus. Kept apart from hoveredId so that a pointer moving elsewhere
-  // cannot close the key lines (and drop focus) under someone reading by keyboard.
-  const [focusedId, setFocusedId] = useState(null);
   const cannotHover = useMediaQuery("(hover: none)");
   const [openKeyLines, setOpenKeyLines] = useState(() => new Set());
-  // Cards the pointer has opened since it came onto the stage. They keep their lines' space (unseen
-  // and unfocusable) until it leaves, so closing one never pulls the card below from under the pointer.
-  const [passedIds, setPassedIds] = useState(() => new Set());
   const [activeLens, setActiveLens] = useState("all");
   const [epistemicPromptOpen, setEpistemicPromptOpen] = useState(false);
   const [consentedProviderLabel, setConsentedProviderLabel] = useState("");
@@ -389,26 +384,22 @@ export default function SpatialLandscapeCanvas({
     [page.visibleIds, landscape, speakerDisplayNames, showKeyLines],
   );
 
-  const visibleKey = page.visibleIds.join("\n");
-  // Cards replaced by navigation may not report a blur, so ask the page where focus actually is.
-  useLayoutEffect(() => {
-    setFocusedId(document.activeElement?.closest?.("[data-landscape-node]")?.dataset.landscapeNode ?? null);
-    setPassedIds((prev) => (prev.size ? new Set() : prev));
-  }, [visibleKey, surface]);
+  const rootRef = useRef(null);
+  const { isActive, isPassed, pick, stageHandlers, cardHandlers } = useActiveCards(rootRef, page.visibleIds, surface);
 
   // A lone card, or one a lens picked out, shows its detail at rest.
   const showsAtRest = (id) => page.visibleIds.length === 1 || Boolean(matchingSet && activeLensData.rolled.get(id)?.length);
-  const keyLinesOpen = (id) => (cannotHover ? openKeyLines.has(id) : hoveredId === id || focusedId === id || showsAtRest(id));
+  const keyLinesOpen = (id) => (cannotHover ? openKeyLines.has(id) : isActive(id) || showsAtRest(id));
   const toggleKeyLines = (id) => setOpenKeyLines((prev) => {
     const next = new Set(prev);
     if (!next.delete(id)) next.add(id);
     return next;
   });
   const stageRef = useRef(null);
-  const keyLinesReserved = (id) => !cannotHover && passedIds.has(id);
+  const keyLinesReserved = (id) => !cannotHover && isPassed(id);
   const openedByReader = page.visibleIds.some((id) =>
     keyLinesById.get(id)?.length && (keyLinesOpen(id) || keyLinesReserved(id)) && (cannotHover || !showsAtRest(id)));
-  useHeldTop(stageRef, openedByReader, `${visibleKey}|${activeLens}`);
+  useHeldTop(stageRef, openedByReader, `${page.visibleIds.join("\n")}|${activeLens}`);
 
   const breadcrumbs = useMemo(
     () => (parentId && parentId !== "__unfiled__" ? breadcrumbTrailFor(parentId, landscape.nodesById, landscape.parentById) : []),
@@ -460,6 +451,7 @@ export default function SpatialLandscapeCanvas({
   };
 
   useEffect(() => {
+    const pickCard = (id) => { setHoveredId(id); pick(id); };
     const onKeyDown = (e) => {
       if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
       const visible = page.visibleIds;
@@ -477,22 +469,22 @@ export default function SpatialLandscapeCanvas({
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         if (currentIdx >= 0 && currentIdx < visible.length - 1) {
-          setHoveredId(visible[currentIdx + 1]);
+          pickCard(visible[currentIdx + 1]);
         } else if (page.hasNext) {
           setPageIndex((p) => Math.min(page.pageCount - 1, p + 1));
           setHoveredId(null);
         } else if (visible.length) {
-          setHoveredId(visible[0]);
+          pickCard(visible[0]);
         }
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         if (currentIdx > 0) {
-          setHoveredId(visible[currentIdx - 1]);
+          pickCard(visible[currentIdx - 1]);
         } else if (page.hasPrev) {
           setPageIndex((p) => Math.max(0, p - 1));
           setHoveredId(null);
         } else if (visible.length) {
-          setHoveredId(visible[visible.length - 1]);
+          pickCard(visible[visible.length - 1]);
         }
       }
     };
@@ -505,6 +497,7 @@ export default function SpatialLandscapeCanvas({
 
   return (
     <div
+      ref={rootRef}
       data-testid="spatial-landscape"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#fbfaf7] font-sans text-slate-900 select-none"
       onTouchStart={(e) => { touchStartX.current = e.touches?.[0]?.clientX ?? null; }}
@@ -695,7 +688,7 @@ export default function SpatialLandscapeCanvas({
           <div
             ref={stageRef}
             data-testid="landscape-stage"
-            onMouseLeave={() => setPassedIds(new Set())}
+            {...stageHandlers}
             className={`my-auto grid w-full gap-6 @lg:gap-12 ${
               /* exactly one max-w-* per branch: two conflicting ones resolve by CSS order, not intent */
               page.visibleIds.length === 1
@@ -712,6 +705,7 @@ export default function SpatialLandscapeCanvas({
               const children = landscape.childrenById.get(id) || [];
               const crossLinks = landscape.crossLinksById.get(id) || [];
               const isRevealed = hoveredId === id;
+              const cardActive = cardHandlers(id);
               const isPlayingIsland = anyVisitCoversTime(visits, playheadSeconds);
               const lensFindings = matchingSet ? activeLensData.rolled.get(id) || [] : null;
               const isDimmed = Boolean(matchingSet && !matchingSet.has(id));
@@ -720,7 +714,7 @@ export default function SpatialLandscapeCanvas({
               const nodeTitle = node?.node_name || node?.title || id;
               // A lone node has nothing to compete with, and touch screens cannot hover:
               // both show the detail at rest instead of hiding it behind a pointer.
-              const showDetail = isRevealed || showsAtRest(id);
+              const showDetail = isRevealed || isActive(id) || showsAtRest(id);
               const openLabel = children.length > 0 ? `${children.length} inside` : visits.length > 0 ? "Open passage" : "";
 
               return (
@@ -728,18 +722,9 @@ export default function SpatialLandscapeCanvas({
                   key={id}
                   data-landscape-node={id}
                   data-playhead-active={isPlayingIsland ? "true" : undefined}
-                  onMouseEnter={() => {
-                    setHoveredId(id);
-                    setPassedIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
-                  }}
-                  onMouseLeave={() => setHoveredId((prev) => (prev === id ? null : prev))}
-                  onFocus={() => { setHoveredId(id); setFocusedId(id); }}
-                  onBlur={(e) => {
-                    // Focus moving within the card, or the whole window losing focus, is not leaving it.
-                    const card = e.currentTarget;
-                    if (card.contains(e.relatedTarget) || card.contains(document.activeElement)) return;
-                    setFocusedId((prev) => (prev === id ? null : prev));
-                  }}
+                  onMouseEnter={() => { setHoveredId(id); cardActive.onMouseEnter(); }}
+                  onMouseLeave={() => { setHoveredId((prev) => (prev === id ? null : prev)); cardActive.onMouseLeave(); }}
+                  onFocus={() => setHoveredId(id)}
                   className={`group relative flex flex-col justify-between rounded-2xl p-6 transition-all duration-200 ${
                     isDimmed
                       ? "opacity-20 hover:opacity-50"
