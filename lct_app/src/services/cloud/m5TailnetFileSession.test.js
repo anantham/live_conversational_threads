@@ -97,6 +97,48 @@ describe('m5TailnetFileSession', () => {
       expect(speakers(parseM5Segments({ text: 'Plain text only.' }))).toEqual(['Speaker 1']);
     });
 
+    // 2026-11-29 (seventh review): a live slice is one part of a longer recording whose speakers are tracked
+    // across slices. When its caller asked for speakers, a reply that names nobody has identified nobody:
+    // 'Speaker 1' there is shown exactly like the tracked speaker "1".
+    describe('when the caller asked for speakers', () => {
+      const asked = { diarizationRequested: true };
+
+      it('marks every passage of a reply that names nobody', () => {
+        const tokens = parseM5Segments({ segments: [{ start: 0, end: 2, text: 'Alone.' }, { start: 3, end: 5, text: 'Still alone.' }] }, asked);
+        expect(speakers(tokens)).toEqual([UNATTRIBUTED_SPEAKER, UNATTRIBUTED_SPEAKER]);
+      });
+
+      it('marks a reply that is text alone', () => {
+        expect(speakers(parseM5Segments({ text: 'Plain text only.' }, asked))).toEqual([UNATTRIBUTED_SPEAKER]);
+      });
+
+      it('keeps the speakers a reply does name', () => {
+        const tokens = parseM5Segments({ segments: [{ start: 0, end: 2, speaker: '1', text: 'Named.' }, { start: 3, end: 5, text: 'Not named.' }] }, asked);
+        expect(speakers(tokens)).toEqual(['1', UNATTRIBUTED_SPEAKER]);
+      });
+    });
+
+    // Held so the rule for a live slice cannot change a file import: text with no timed passages stays
+    // 'Speaker 1' even beside diarization intervals, as it was before. (The speech server always sends a
+    // passage with its text; only some other server answers with text alone.)
+    it('keeps Speaker 1 for an imported reply that is text alone, whatever its diarization lists', () => {
+      const payload = { text: 'Plain text only.', segments: [], diarization: [{ speaker: '1', start: 0, end: 2 }] };
+      expect(speakers(parseM5Segments(payload))).toEqual(['Speaker 1']);
+    });
+
+    // A file import is unchanged by that rule: it does not pass the option, whatever the reply says about itself.
+    it('keeps Speaker 1 for an imported file whose reply names nobody, even when the server says it ran its diarizer', async () => {
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(Response.json({ status: 'healthy' }))
+        .mockResolvedValueOnce(Response.json({
+          text: 'Alone.', segments: [{ id: 0, start: 0, end: 2, text: 'Alone.' }], speakers: null, diarization: null,
+          _diarized: true, _session_tracked: false, _session_tracking_epoch: null,
+        })));
+      const transcript = await new M5TailnetFileSession({ readSeconds: async () => 2 })
+        .start({ file: new File([new Uint8Array([1])], 'a.wav', { type: 'audio/wav' }) });
+      expect(speakers(transcript.finalTokens)).toEqual(['Speaker 1']);
+    });
+
     it('keeps a numeric speaker 0 as "0"', () => {
       const tokens = parseM5Segments({
         segments: [{ start: 0, end: 2, speaker: 0, text: 'Zero.' }, { start: 3, end: 5, speaker: 1, text: 'One.' }],

@@ -17,6 +17,7 @@
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 const DEFAULT_SLICE_MS = 6000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
@@ -246,7 +247,8 @@ export class M5TailnetLiveSession {
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
       const payload = await response.json();
       if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
-      const passages = parseM5Segments(payload);
+      // When speakers were asked for, a reply that names nobody is a passage nobody was identified for.
+      const passages = parseM5Segments(payload, { diarizationRequested: Boolean(this.diarize) });
       this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
       this.addPassages(passages, slice, {
@@ -291,7 +293,9 @@ export class M5TailnetLiveSession {
     }
     const shifted = parsed.map(token => ({
       ...token,
-      speaker: token.speaker ? `${speakerPrefix}${token.speaker}` : token.speaker,
+      // "Not identified" names nobody, so it takes no namespace: it is one marker in every slice and tracker,
+      // and the dynamics view recognises it by this exact id.
+      speaker: token.speaker && token.speaker !== UNATTRIBUTED_SPEAKER ? `${speakerPrefix}${token.speaker}` : token.speaker,
       startMs: token.startMs + slice.offsetMs,
       endMs: token.endMs + slice.offsetMs,
     }));

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { M5_FINALIZE_MS, M5TailnetLiveSession } from './m5TailnetLiveSession.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 class FakeMediaRecorder {
   constructor(_stream, opts = {}) {
@@ -390,5 +391,114 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     expect(events.stages.filter(stage => stage === 'stopped')).toHaveLength(1);
     expect(events.failures).toEqual([]);
     expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+  });
+});
+
+// Review fixes, 2026-11-29 (seventh review, live speaker tracking). Synthetic replies with the fields the speech
+// server sends (fluidaudio-stt main.swift), a fake recorder and a stubbed fetch; no server is contacted.
+// Test intent:
+// - With speakers asked for, a slice whose reply names nobody is marked as not identified, never 'Speaker 1',
+//   which the panel shows exactly like the tracked speaker "1". A recording that did not ask keeps 'Speaker 1'.
+// - The not-identified marker never takes a 'tracker-N:' or 'segment-N:' prefix: the dynamics view recognises
+//   it by its exact id, so a prefixed marker would be counted as a person.
+describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const healthy = () => Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' });
+  const BUSY = Symbol('HTTP 503');
+
+  /** One reply as the server builds it. rows: [text, speaker?]; a row nobody was identified for has no `speaker`. */
+  function reply(rows, { tracked = true, epoch = 'E1', diarized = true, at = 0 } = {}) {
+    const segments = rows.map(([text, speaker], id) => ({ id, start: at + id * 2, end: at + id * 2 + 1.5, text, ...(speaker == null ? {} : { speaker }) }));
+    const named = segments.filter(segment => segment.speaker != null);
+    return {
+      text: rows.map(([text]) => text).join(' '),
+      segments,
+      language: null,
+      speakers: named.length ? [...new Set(named.map(segment => segment.speaker))].sort() : null,
+      speaker_embeddings: null,
+      diarization: named.length ? named.map(({ speaker, start, end }) => ({ speaker, start, end })) : null,
+      embeddings: null,
+      _engine: 'fluidaudio-parakeet',
+      _model: 'synthetic',
+      _elapsed_seconds: 0.1,
+      _diarized: diarized,
+      _session_tracked: tracked,
+      _session_tracking_epoch: tracked ? epoch : null,
+    };
+  }
+
+  /**
+   * Records `slices` slices (pause and resume between them) and answers the POSTs with `replies`, in order.
+   * The fake recorder ends a slice at once, so every slice sits at about 0 ms: `at` on each reply keeps the
+   * passages in slice order.
+   */
+  async function record(replies, { slices = replies.length, ...options } = {}) {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) } });
+    let call = 0;
+    const posts = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).endsWith('/health')) return healthy();
+      posts.push(init.body);
+      const next = replies[call++];
+      return next === BUSY ? new Response('busy', { status: 503 }) : Response.json(next);
+    }));
+    const transcripts = [], audio = [];
+    const session = new M5TailnetLiveSession({ sliceMs: 60_000, onTranscript: t => transcripts.push(t), onAudio: a => audio.push(a), ...options });
+    await session.start();
+    for (let slice = 1; slice < slices; slice += 1) { await session.pause(); await session.resume(); }
+    await session.stop();
+    return {
+      speakers: (transcripts.at(-1)?.finalTokens ?? []).map(token => token.speaker),
+      posts,
+      fields: posts.map(body => [...body.keys()].sort()),
+      ids: posts.map(body => body.get('session_id')),
+      gaps: audio.at(-1)?.transcriptGaps,
+    };
+  }
+
+  // FluidAudio keeps no diarization segment shorter than a second, so a slice holding only a short remark
+  // comes back diarized and tracked with no speaker on any row.
+  it('marks a slice the diarizer named nobody in as not identified, never as Speaker 1', async () => {
+    const { speakers } = await record([
+      reply([['I think the date should move.', '1']]),
+      reply([['A week is fine.', '2']], { at: 10 }),
+      reply([['Okay.']], { at: 20 }),
+    ]);
+    expect(speakers).toEqual(['1', '2', UNATTRIBUTED_SPEAKER]);
+  });
+
+  it('marks a slice that came back as text alone, with no timed passages, as not identified', async () => {
+    const { speakers } = await record([
+      reply([['I think the date should move.', '1']]),
+      { ...reply([], { at: 10 }), text: 'Okay.' },
+    ]);
+    expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER]);
+  });
+
+  // The server answers "without speakers" when its diarizer fails or cannot read the audio: _diarized false,
+  // not tracked. Speakers were asked for and nobody was named, so this is not a 'Speaker 1' of that slice.
+  it('marks a slice as not identified when the server answered without speakers although they were asked for', async () => {
+    const { speakers } = await record([
+      reply([['I think the date should move.', '1']]),
+      reply([['A week is fine.']], { diarized: false, tracked: false, at: 10 }),
+    ]);
+    expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER]);
+  });
+
+  it('keeps Speaker 1 per slice for a recording that did not ask for speakers', async () => {
+    const plain = at => reply([['Said.']], { diarized: false, tracked: false, at });
+    const { speakers } = await record([plain(0), plain(10)], { diarize: false });
+    expect(speakers).toEqual(['segment-1:Speaker 1', 'segment-2:Speaker 1']);
+  });
+
+  it('keeps the not-identified marker unprefixed in the first tracker, after a tracker reset and without tracking', async () => {
+    const { speakers } = await record([
+      reply([['One.', '1'], ['Unknown one.']], { epoch: 'E1' }),
+      reply([['Two.', '1'], ['Unknown two.']], { epoch: 'E2', at: 10 }),
+      reply([['Three.', '1'], ['Unknown three.']], { tracked: false, at: 20 }),
+    ]);
+    expect(speakers).toEqual(['1', UNATTRIBUTED_SPEAKER, 'tracker-1:1', UNATTRIBUTED_SPEAKER, 'segment-3:1', UNATTRIBUTED_SPEAKER]);
   });
 });

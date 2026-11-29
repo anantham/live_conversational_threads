@@ -13,6 +13,8 @@
 // - A passage a diarized reply leaves without a speaker is marked as not identified, never 'Speaker 1'
 //   (FluidAudio's own first speaker is "1"). Diarization intervals keep speaker 0 as "0" and drop any
 //   interval with no speaker instead of crediting it to "1".
+// - A reply that names nobody at all is 'Speaker 1' for a file import. A caller that asked for speakers for
+//   one part of a longer recording (the live session) has it marked as not identified instead.
 
 import { importAudioSeconds, importFileType } from './audioImportFile.js';
 import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
@@ -156,14 +158,20 @@ export function diarizationIntervals(payload) {
 
 const segmentSpeaker = row => [row?.speaker, row?.speaker_id, row?.speaker_label].map(normalizeSpeakerId).find(Boolean) || '';
 
-export function parseM5Segments(payload) {
+/**
+ * The passages of one reply. `diarizationRequested` is for a caller that asked for speakers and whose reply
+ * is one part of a longer recording (the live session): there a reply that names nobody has identified
+ * nobody, and 'Speaker 1' would be shown as the recording's tracked speaker "1". A file import does not pass it.
+ */
+export function parseM5Segments(payload, { diarizationRequested = false } = {}) {
   const rawSegments = Array.isArray(payload?.segments) ? payload.segments : [];
   // A diarized reply that leaves a passage without a speaker has not identified who said it. 'Speaker 1'
   // would credit FluidAudio's real speaker "1", or add a third speaker beside "1" and "2". Only a reply
-  // with no speaker labels at all is one speaker throughout.
+  // with no speaker labels at all is one speaker throughout, and only when its caller did not ask for speakers.
   // Only intervals the session keeps count (diarizationIntervals), so the two cannot disagree.
   const diarized = rawSegments.some(row => segmentSpeaker(row)) || diarizationIntervals(payload).length > 0;
-  const unlabelled = diarized ? UNATTRIBUTED_SPEAKER : 'Speaker 1';
+  const nobodyNamed = diarizationRequested ? UNATTRIBUTED_SPEAKER : 'Speaker 1';
+  const unlabelled = diarized ? UNATTRIBUTED_SPEAKER : nobodyNamed;
   const timed = rawSegments
     .filter(row => row && typeof row.text === 'string' && row.text.trim())
     .map((row, index) => {
@@ -180,7 +188,7 @@ export function parseM5Segments(payload) {
   if (timed.length) return timed;
   const fallbackText = typeof payload?.text === 'string' ? payload.text.trim() : '';
   if (!fallbackText) return [];
-  return [{ text: fallbackText, speaker: 'Speaker 1', startMs: 0, endMs: 0 }];
+  return [{ text: fallbackText, speaker: nobodyNamed, startMs: 0, endMs: 0 }];
 }
 
 export class M5TailnetFileSession {
