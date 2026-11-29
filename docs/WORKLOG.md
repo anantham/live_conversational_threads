@@ -11468,3 +11468,7 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 - Tests: the cancel case, and the pacing wait stopping when another call fails (fake clock; behaviour added in `3a22e9da` without a test). Each fails with its code undone.
 - Not changed: present-but-empty `usage` (reply and attempt counts come from the same `usageOf`, so nothing is lost) and `sleep(0)` ignoring an abort (no caller passes 0).
 - Review of `699f36a3` (agy `gemini-4-hydrogen-high`, packet sha256 `f0a3681f…`): SAFE, one low finding (the cancel test did not check the kept partial map); assertion added.
+
+## 2026-11-29 — Longer limit for one release-guard test (branch fix/release-test-timeout)
+
+- `sitesRelease.test.js`, "refuses production when the exporter being run is not main's": 30 s limit instead of the 5 s default. It starts dozens of git processes; on a busy machine it took 5.42 s and timed out with no assertion failing (about 2 s alone). Checks unchanged; with the guard forced to pass, the test still fails.

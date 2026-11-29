@@ -217,7 +217,8 @@ describe('release facts and commit export against real git', () => {
     rmSync(linked);
     symlinkSync(join(root, 'storage-packaging.mjs'), linked);
     expect(readReleaseFacts(work, { remote }).exporterMatchesMain).toBe(false);
-  });
+    // Dozens of git processes: about 2 s alone, 5.4 s measured on a busy machine, so the 5 s default is too close.
+  }, 30_000);
 
   it('extracts the exact committed bytes and modes, whatever attributes or replace refs say', () => {
     const { root, work } = repos();
