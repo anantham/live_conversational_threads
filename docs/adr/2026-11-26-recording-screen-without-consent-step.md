@@ -1,7 +1,7 @@
 # Recording starts directly, and the recording screen stays clean
 
 - **Date:** 2026-11-26
-- **Status:** Proposed; amended 2026-11-29 (the consent dialog stays, see the amendment at the end)
+- **Status:** Proposed; amended 2026-11-29 (the consent dialog stays, see the amendment at the end); second amendment proposed 2026-11-29 (the dialog is asked once per destination; accepted when its PR merges)
 - **Group:** presentation
 
 ## Issue
@@ -76,3 +76,40 @@ step kept:
   each request allowed 60 s, so a hanging M5 server could keep finalization going for minutes with no Cancel.
   `M5_FINALIZE_MS` (20 s, from Stop) in `m5TailnetLiveSession.js` now ends it: whatever is not transcribed by
   then is abandoned (its request cancelled) and reported as a transcript gap, and the audio is kept.
+
+## Amendment 2026-11-29 (second, proposed): asked once per destination, and shorter
+
+Written 2026-11-29 15:50 IST. Accepted if the owner merges the PR that carries it.
+
+The owner, after using the dialog on the live Site the same day: "remove this prompt, it can show up
+once and be much shorter and clearler". This does not undo the first amendment. The dialog stays; it is
+shown less often and says less.
+
+- **One sentence, one checkbox.** The dialog states where the audio goes (nowhere for audio only; Soniox;
+  the M5 server; or the M5 server with Soniox if it cannot be reached) and asks for one tick: "I will only
+  record people who have agreed to this." Limits and storage detail moved into a closed "Limits and
+  storage" disclosure. The privacy link stays visible.
+- **Asked once per destination, per browser.** `recordingConsent.js` keeps one `localStorage` entry,
+  `lct.recording_consent.v1`: the wording version, the destinations agreed to (`soniox`, or
+  `m5_tailnet:<server origin>`) and a time. Start skips the dialog only when every destination of the new
+  recording is in that list. It is shown again for a destination not in the list (another provider, a
+  Soniox fallback not named before, an M5 server at another address), when `RECORDING_CONSENT_VERSION`
+  is raised, and whenever the entry is missing or unreadable (blocked storage asks every time).
+- **The checkbox changed meaning.** It used to attest to one conversation ("I have permission to record
+  everyone in this conversation"). Asked once, it can only be a standing promise, so it now says so. No
+  step asks about the people in each later conversation; the owner chose that. A deployment that needs a
+  per-recording attestation needs a new decision.
+- **The old `lct.recording_intro.v1` flag is not consent** and is no longer written. Everyone sees the
+  new dialog once.
+- **The page-level `starting` guard is back.** The first amendment dropped it because the dialog was the
+  only caller of `start()`. Start can again begin a recording directly, so two quick presses are guarded
+  (test fails with two sessions without it). The flag is cleared when the first stage arrives as well as
+  when the start settles, so a start that never settles cannot block later recordings.
+- **Consent integrity is kept, and now covers the M5 address.** A recording uses only the provider,
+  fallback and M5 address that were agreed to when Start was pressed. The address had to be frozen as
+  well because settings saved in another tab now reach an open page (`SitesRuntimeProvider.jsx`).
+
+Positions considered: ask before every recording (the state before this; the owner found it too much);
+remember one yes for everything (rejected: a silent switch from the owner's own server to a third party
+is the case the dialog exists for); ask again on every change, including a change back to a destination
+already agreed to (stricter, more prompts; the owner can choose it by storing only the last answer).

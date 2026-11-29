@@ -1,4 +1,4 @@
-// Test Intent: tests/intent/sites-soniox.md, sites-recording-transcript.md, sites-private-retention.md, sites-recording-map.md, sites-compact-recording.md and sites-recording-layout.md, sites-live-workspace.md; synthetic audio/tokens only.
+// Test Intent: tests/intent/recording-consent-once.md, tests/intent/sites-soniox.md, sites-recording-transcript.md, sites-private-retention.md, sites-recording-map.md, sites-compact-recording.md and sites-recording-layout.md, sites-live-workspace.md; synthetic audio/tokens only.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
@@ -82,9 +82,20 @@ async function chooseTranscription(enabled) {
     await act(async () => transcriptionSwitch().click()); await click('Close tools');
   }
 }
-async function record(name = 'Record audio locally') {
+// The first recording to a destination goes through the dialog. `agreed: true` is for a later one, which
+// must start without it.
+async function record(name = 'Record audio locally', { agreed = false } = {}) {
   const enabled = name === 'Record and transcribe';
-  await chooseTranscription(enabled); await click('Start session'); await consent(); await click(enabled ? 'Start transcription' : 'Start recording');
+  await chooseTranscription(enabled); await click('Start session');
+  if (agreed) { expect(container.querySelector('dialog')).toBeNull(); return; }
+  await consent(); await click(enabled ? 'Start transcription' : 'Start recording');
+}
+const agreed = () => JSON.parse(localStorage.getItem('lct.recording_consent.v1'));
+function sitesRuntime(speech, m5TailnetUrl = '') {
+  return { credentialsReady: true, keys: {}, preferences: { speech, map: ['openrouter'], models: {}, mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl } };
+}
+async function mountSites(runtime) {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/new']}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></MemoryRouter>));
 }
 const transcript = {
   finalText: 'Hello there. Again.', partialText: ' provisional',
@@ -129,7 +140,7 @@ describe('Sites recording page', () => {
     await click('Cancel');
     expect(transcriptionSwitch().checked).toBe(false);
     await chooseTranscription(true); await click('Start session');
-    expect(container.querySelector('dialog').textContent).toContain('send this audio to Soniox');
+    expect(container.querySelector('dialog').textContent).toContain('Audio goes to Soniox for live transcription.');
     expect(transcriptionSwitch().disabled).toBe(true);
     expect(fixture.sessions).toHaveLength(0);
     await consent(); await click('Start transcription');
@@ -236,7 +247,8 @@ describe('Sites recording page', () => {
     await consent(); await click('Cancel');
     expect(container.querySelector('dialog')).toBeNull();
     expect(document.activeElement).toBe(button('Start session'));
-    expect(localStorage.getItem('lct.recording_intro.v1')).toBeNull();
+    // Ticking the box and cancelling agrees to nothing.
+    expect(agreed()).toBeNull();
     await click('Start session');
     expect(container.querySelector('dialog input').checked).toBe(false);
     await act(async () => container.querySelector('dialog').dispatchEvent(new Event('cancel', { cancelable: true })));
@@ -245,9 +257,30 @@ describe('Sites recording page', () => {
     expect(fetch.mock.calls.map(call => call[1]?.method).filter(Boolean)).not.toContain('POST');
   });
 
-  it('remembers only the introduction, then asks again after stopping without replacing audio on cancellation', async () => {
-    await mount(); await record();
-    expect(localStorage.getItem('lct.recording_intro.v1')).toBe('seen');
+  it('says in one sentence where the audio goes, and keeps limits and storage behind a disclosure', async () => {
+    await mount(); await click('Start session');
+    const dialog = container.querySelector('dialog');
+    expect(dialog.querySelector('#recording-consent-destination').textContent).toBe('Audio stays in this browser. Nothing is sent for transcription.');
+    expect(dialog.getAttribute('aria-describedby')).toBe('recording-consent-destination');
+    expect(dialog.querySelectorAll('input[type=checkbox]')).toHaveLength(1);
+    expect(dialog.querySelector('label').textContent).toBe('I will only record people who have agreed to this.');
+    expect(dialog.textContent).toContain('You are asked once in this browser, and again if the destination changes.');
+    // The detail is still there, one step away, and closed until asked for.
+    const details = dialog.querySelector('details');
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary').textContent).toBe('Limits and storage');
+    expect(details.textContent).toContain('5 minutes or 2 MiB');
+    expect(details.textContent).toContain('save automatically in this browser');
+    expect([...dialog.querySelectorAll('p')].filter(node => !details.contains(node))).toHaveLength(2);
+    expect(dialog.querySelector('a[href="/privacy"]').textContent).toBe('Privacy and data use');
+  });
+
+  it('asks once, then starts the next recording directly; replacing unsaved audio still asks first', async () => {
+    await mount();
+    expect(agreed()).toBeNull();
+    await record();
+    expect(agreed()).toMatchObject({ version: 1, recipients: [] });
+    expect(localStorage.getItem('lct.recording_intro.v1')).toBeNull();
     expect(container.querySelector('dialog')).toBeNull();
     expect(transcriptionSwitch().disabled).toBe(true);
     expect(button('Start session')).toBeUndefined();
@@ -255,26 +288,58 @@ describe('Sites recording page', () => {
     expect(document.activeElement).toBe(button('Stop recording'));
     expect(container.textContent).not.toContain('Live transcription is not available yet');
     await click('Stop recording');
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    // Declining the replace warning keeps the audio and starts nothing.
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
     await click('Start session');
-    expect(container.querySelector('dialog input').checked).toBe(false);
-    expect(container.querySelector('dialog').textContent).not.toContain('Your recording stays in this tab');
-    expect(container.querySelector('dialog').textContent).toContain('5 minutes or 2 MiB');
-    await click('Cancel');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('dialog')).toBeNull();
     expect(container.querySelector('audio').getAttribute('src')).toBe('blob:synthetic-audio');
     expect(fixture.sessions).toHaveLength(1);
-    await record(); expect(fixture.sessions).toHaveLength(2);
+    // Accepting it starts the second recording with no dialog.
+    await record('Record audio locally', { agreed: true });
+    expect(fixture.sessions).toHaveLength(2);
+    expect(fixture.sessions[1].options.transcribe).toBe(false);
   });
 
-  it('requires fresh Soniox permission even with the introduction remembered', async () => {
+  it('starts one session when Start is pressed twice with consent already given', async () => {
+    await mount(); await record(); await click('Stop recording');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const start = button('Start session');
+    await act(async () => { start.click(); start.click(); });
+    expect(fixture.sessions).toHaveLength(2);
+    expect(fixture.sessions[1].cancelled).toBe(false);
+  });
+
+  it('does not treat the old "introduction seen" flag or an audio-only agreement as agreement to send audio to Soniox', async () => {
     transcribe = true; localStorage.setItem('lct.recording_intro.v1', 'seen'); await mount();
-    await click('Start session');
-    expect(container.querySelector('dialog').textContent).toContain('Audio streams to Soniox');
-    expect(container.querySelector('dialog').textContent).toContain('send this audio to Soniox for transcription');
+    await record('Record audio locally'); await click('Stop recording');
+    expect(agreed().recipients).toEqual([]);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await chooseTranscription(true); await click('Start session');
+    expect(container.querySelector('dialog').textContent).toContain('Audio goes to Soniox for live transcription.');
+    expect(container.querySelector('dialog details').textContent).toContain('The Soniox connection stops within 300 seconds');
     expect(container.querySelector('dialog input').checked).toBe(false);
-    expect(button('Start transcription').disabled).toBe(true); expect(fixture.sessions).toHaveLength(0);
+    expect(button('Start transcription').disabled).toBe(true); expect(fixture.sessions).toHaveLength(1);
     await consent(); await click('Start transcription');
-    expect(fixture.sessions[0].options.transcribe).toBe(true);
+    expect(fixture.sessions[1].options.transcribe).toBe(true);
+    expect(agreed().recipients).toEqual(['soniox']);
+    // Agreed to Soniox: the next Soniox recording, and an audio-only one, start directly.
+    await click('Stop recording');
+    await record('Record and transcribe', { agreed: true });
+    expect(fixture.sessions[2].options.transcribe).toBe(true);
+    await click('Stop recording');
+    await record('Record audio locally', { agreed: true });
+    expect(fixture.sessions[3].options.transcribe).toBe(false);
+  });
+
+  it('asks again when the stored agreement is unreadable or from an older wording', async () => {
+    for (const stored of ['not json', JSON.stringify({ version: 0, recipients: [] }), JSON.stringify({ version: 1 })]) {
+      localStorage.setItem('lct.recording_consent.v1', stored);
+      await mount(); await click('Start session');
+      expect(container.querySelector('dialog')).toBeTruthy();
+      expect(fixture.sessions).toHaveLength(0);
+      await click('Cancel');
+    }
   });
 
   it('keeps Stop focused while recording finalizes and offers no cancel', async () => {
@@ -362,6 +427,7 @@ describe('Sites recording page', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Storage blocked'); });
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage blocked'); });
     await mount(); await record(); expect(fixture.sessions).toHaveLength(1);
+    // Nothing could be remembered, so the dialog is shown again.
     await failWithoutAudio(); await click('Start session'); await consent();
     await act(async () => root.unmount()); root = null;
     expect(fixture.sessions).toHaveLength(1); expect(container.querySelector('dialog')).toBeNull();
@@ -570,7 +636,7 @@ describe('Sites recording page', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(container.querySelector('a[download$=".transcript.json"]').getAttribute('download')).toBe(oldName);
     expect(fixture.sessions).toHaveLength(1);
-    await record('Record and transcribe');
+    await record('Record and transcribe', { agreed: true });
     expect(fixture.sessions).toHaveLength(2);
     expect(container.querySelector('[aria-label="Transcript file"]')).toBeNull();
     expect(revokeURL).toHaveBeenCalledWith('blob:transcript-old');
@@ -988,11 +1054,10 @@ it('falls back to Soniox for live transcription when the M5 server cannot be rea
   transcribe = true;
   const base = fetch.getMockImplementation();
   fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
-  const runtime = { credentialsReady: true, keys: {}, preferences: { speech: ['m5_tailnet', 'soniox'], map: ['openrouter'], models: {},
-    mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl: '' } };
-  await act(async () => root.render(<MemoryRouter initialEntries={['/new']}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></MemoryRouter>));
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   await click('Start session');
-  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server, or to Soniox if that server cannot be reached');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription, or to Soniox if that server cannot be reached.');
+  expect(container.querySelector('dialog details').textContent).toContain('6-second parts to https://adityas-macbook-pro.tail4741ad.ts.net:5443');
   expect(container.querySelector('dialog').textContent).not.toContain('2 MiB');
   await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
@@ -1008,11 +1073,9 @@ it('does not fall back to Soniox when the consent dialog did not name it, even i
   transcribe = false; // Soniox is not available when the dialog opens
   const base = fetch.getMockImplementation();
   fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
-  const runtime = { credentialsReady: true, keys: {}, preferences: { speech: ['m5_tailnet', 'soniox'], map: ['openrouter'], models: {},
-    mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl: '' } };
-  await act(async () => root.render(<MemoryRouter initialEntries={['/new']}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></MemoryRouter>));
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
   await click('Start session');
-  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
   transcribe = true; await click('Check connections'); // Soniox becomes available while the dialog is open
   await consent(); await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
@@ -1025,17 +1088,109 @@ it('sends audio only to the provider the consent dialog named, even if another b
   transcribe = false; // Soniox is not available when the dialog opens, so the M5 is the live provider
   const base = fetch.getMockImplementation();
   fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
-  const runtime = { credentialsReady: true, keys: {}, preferences: { speech: ['soniox', 'm5_tailnet'], map: ['openrouter'], models: {},
-    mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl: '' } };
-  await act(async () => root.render(<MemoryRouter initialEntries={['/new']}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></MemoryRouter>));
+  await mountSites(sitesRuntime(['soniox', 'm5_tailnet']));
   await click('Start session');
-  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
   await consent(); // ticked while the dialog names the M5
   transcribe = true; await click('Check connections'); // Soniox becomes available, and it is first in the order
-  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
   expect(container.querySelector('dialog').textContent).not.toContain('Soniox');
   await click('Start transcription');
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(fixture.sessions).toHaveLength(0); // no Soniox session: the dialog never named it
   expect(container.querySelector('[role=alert]').textContent).toMatch(/reach/i);
+});
+
+// The M5 server answers its health check and the microphone is refused, so a start gets as far as the
+// server being chosen and no further. Nothing is uploaded.
+function m5Reachable() {
+  const base = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? jsonResponse({ status: 'ok' }) : base(path, options));
+  navigator.mediaDevices.getUserMedia.mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
+}
+const tsNetCalls = () => fetch.mock.calls.map(call => String(call[0])).filter(path => path.includes('.ts.net'));
+const OTHER_M5 = 'https://other-mac.tail4741ad.ts.net:5443/v1/audio/transcriptions';
+
+it('asks again when the audio would go somewhere not yet agreed to: another provider, a new fallback, or another M5 server', async () => {
+  // Agreed earlier in this browser: Soniox only.
+  localStorage.setItem('lct.recording_consent.v1', JSON.stringify({ version: 1, recipients: ['soniox'], agreedAt: 1 }));
+  m5Reachable();
+  // Soniox is closed, so the M5 alone would receive the audio: a new destination.
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
+  await click('Start session');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription.');
+  expect(tsNetCalls()).toEqual([]);
+  await consent(); await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(agreed().recipients).toEqual(['soniox', 'm5_tailnet:https://adityas-macbook-pro.tail4741ad.ts.net:5443']);
+  expect(tsNetCalls().length).toBeGreaterThan(0);
+  // The same M5 server again: no dialog, and the fallback to Soniox needs no new answer because both were agreed to.
+  transcribe = true; await click('Check connections');
+  const before = tsNetCalls().length;
+  await click('Start session');
+  expect(container.querySelector('dialog')).toBeNull();
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(tsNetCalls().length).toBeGreaterThan(before);
+  // An M5 server at another address is another destination.
+  await act(async () => root.unmount()); root = createRoot(container);
+  await mountSites(sitesRuntime(['m5_tailnet'], OTHER_M5));
+  await click('Start session');
+  expect(container.querySelector('dialog details').textContent).toContain('https://other-mac.tail4741ad.ts.net:5443');
+  expect(tsNetCalls().some(path => path.includes('other-mac'))).toBe(false);
+});
+
+it('asks again when a Soniox fallback becomes possible after only the M5 was agreed to', async () => {
+  localStorage.setItem('lct.recording_consent.v1', JSON.stringify({ version: 1, recipients: ['m5_tailnet:https://adityas-macbook-pro.tail4741ad.ts.net:5443'], agreedAt: 1 }));
+  transcribe = true; m5Reachable();
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
+  await click('Start session');
+  expect(container.querySelector('#recording-consent-destination').textContent).toBe('Audio goes to your M5 Tailnet speech server for live transcription, or to Soniox if that server cannot be reached.');
+  expect(tsNetCalls()).toEqual([]);
+  expect(fixture.sessions).toHaveLength(0);
+});
+
+it('uses the M5 for live transcription when it is first, without contacting Soniox', async () => {
+  transcribe = true; m5Reachable();
+  await mountSites(sitesRuntime(['m5_tailnet', 'soniox']));
+  await click('Start session'); await consent(); await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(tsNetCalls().length).toBeGreaterThan(0);
+  expect(fixture.sessions).toHaveLength(0); // the Soniox session class was never constructed
+  expect(fetch.mock.calls.map(call => call[0])).not.toContain('/api/cloud/soniox/session');
+});
+
+it('records to the M5 server the dialog named when Settings change the address while the dialog is open', async () => {
+  m5Reachable();
+  await mountSites(sitesRuntime(['m5_tailnet']));
+  await click('Start session');
+  expect(container.querySelector('dialog details').textContent).toContain('https://adityas-macbook-pro.tail4741ad.ts.net:5443');
+  // Another tab saves a different address; the open page receives it (SitesRuntimeProvider's storage listener).
+  await mountSites(sitesRuntime(['m5_tailnet'], OTHER_M5));
+  expect(container.querySelector('dialog details').textContent).toContain('https://adityas-macbook-pro.tail4741ad.ts.net:5443');
+  await consent(); await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(tsNetCalls().length).toBeGreaterThan(0);
+  expect(tsNetCalls().every(path => path.startsWith('https://adityas-macbook-pro.tail4741ad.ts.net:5443/'))).toBe(true);
+  expect(agreed().recipients).toEqual(['m5_tailnet:https://adityas-macbook-pro.tail4741ad.ts.net:5443']);
+  // The new address was never agreed to, so the next Start asks about it.
+  await click('Start session');
+  expect(container.querySelector('dialog details').textContent).toContain('https://other-mac.tail4741ad.ts.net:5443');
+  expect(tsNetCalls().some(path => path.includes('other-mac'))).toBe(false);
+});
+
+it('lets a later recording start after one whose start never settled was stopped', async () => {
+  // A microphone prompt left unanswered: the session reports its stage and its start() never returns.
+  await mount(); await record(); await click('Stop recording');
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const Session = fixture.sessions[0].constructor;
+  const start = vi.spyOn(Session.prototype, 'start').mockImplementationOnce(function () {
+    this.callbacks.onStage({ stage: 'microphone', message: 'Waiting for microphone access.', startedAt: Date.now() });
+    return new Promise(() => {});
+  });
+  await click('Start session');
+  expect(fixture.sessions).toHaveLength(2);
+  await act(async () => fixture.sessions[1].callbacks.onStage({ stage: 'cancelled', message: 'Recording canceled.', startedAt: Date.now() }));
+  await click('Start session');
+  expect(fixture.sessions).toHaveLength(3);
+  expect(start).toHaveBeenCalledTimes(2);
 });
