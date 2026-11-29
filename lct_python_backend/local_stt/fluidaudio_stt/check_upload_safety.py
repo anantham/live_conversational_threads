@@ -32,6 +32,7 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -498,14 +499,17 @@ def main():
         sys.exit(f"the copy at {args.url} is not ready: {state.describe()}")
 
     assets = Assets()
-    for name in names:
-        if name in ("startup", "no_ffmpeg") and not args.binary:
-            report(None, name, "no --binary given, so this was not checked")
-            continue
-        try:
-            CHECKS[name](target, args, assets)
-        except Exception as failure:  # a check that cannot finish has not passed
-            report(False, name, f"the check itself failed: {type(failure).__name__}: {failure}")
+    try:
+        for name in names:
+            if name in ("startup", "no_ffmpeg") and not args.binary:
+                report(None, name, "no --binary given, so this was not checked")
+                continue
+            try:
+                CHECKS[name](target, args, assets)
+            except Exception as failure:  # a check that cannot finish has not passed
+                report(False, name, f"the check itself failed: {type(failure).__name__}: {failure}")
+    finally:
+        shutil.rmtree(assets.dir, ignore_errors=True)
     failed, skipped = results.count(False), results.count(None)
     print(f"\n{results.count(True)} passed, {failed} failed, {skipped} skipped (a skipped check proves nothing)")
     sys.exit(1 if failed else 2 if skipped else 0)
