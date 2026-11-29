@@ -6,6 +6,7 @@ import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
+import { useConfirmHistoryLeave } from '../hooks/useConfirmHistoryLeave.js';
 import { readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { ConversationStorageSettings, ConversationStorageStatus } from '../components/recording/ConversationStorage.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -509,6 +510,8 @@ export default function SitesNewConversation() {
     if (!warnBeforeLeaving || !link || link.hasAttribute('download') || link.target === '_blank') return;
     if (!window.confirm(LEAVE_WARNING)) event.preventDefault();
   }
+  // Browser Back and Forward stay inside the app, so neither the link guard nor beforeunload sees them.
+  useConfirmHistoryLeave(warnBeforeLeaving, LEAVE_WARNING);
   // Opening the map leaves this page, so it gets the same warning as any other way out.
   function exploreMap() {
     if (!map || (warnBeforeLeaving && !window.confirm(LEAVE_WARNING))) return;

@@ -1,7 +1,7 @@
 // Test Intent: tests/intent/sites-soniox.md, sites-recording-transcript.md, sites-private-retention.md, sites-recording-map.md, sites-compact-recording.md and sites-recording-layout.md, sites-live-workspace.md; synthetic audio/tokens only.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic: false, voiceState: null }));
 // The real indicator is tested on its own; this stand-in reports the voice state a test chooses.
@@ -9,7 +9,7 @@ vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
   const { useEffect } = await import('react');
   return { default: function ServiceStatusStub({ onVoiceState }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" />; } };
 });
-vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => {} }));
+vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => fixture.write?.() }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
 vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: class {
   constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); this.cancelled = false; }
@@ -44,7 +44,7 @@ function generated(source) {
 }
 function LocationProbe() { return <output data-testid="location">{JSON.stringify(useLocation().state)}</output>; }
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; transcribe = false; privateUploads = false; generation = false;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; fixture.write = null; transcribe = false; privateUploads = false; generation = false;
   localStorage.clear(); createURL = vi.fn(() => 'blob:synthetic-audio'); revokeURL = vi.fn();
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: vi.fn(function () { this.open = true; }) });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: vi.fn(function () { this.open = false; }) });
@@ -950,6 +950,7 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
   });
 
   it('offers Explore map beside Start once a stopped recording has a map, behind the same leave warning', async () => {
+    fixture.write = () => new Promise(() => {}); // still saving: a finished autosave would rightly end the warning
     transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permit();
     await click('Generate conversation map');
     expect(explore()).toBeNull();
@@ -967,6 +968,7 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
   });
 
   it('asks before the map panel\'s own Explore button leaves an unsaved recording', async () => {
+    fixture.write = () => new Promise(() => {}); // still saving: a finished autosave would rightly end the warning
     transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permit();
     await click('Generate conversation map'); await click('Stop recording');
     const panelExplore = () => [...tools().querySelectorAll('button')].find(element => element.textContent === 'Explore map');
@@ -976,6 +978,16 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
     await act(async () => panelExplore().click());
     expect(JSON.parse(container.querySelector('[data-testid=location]').textContent)).toMatchObject({ remember: false });
     expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops asking once the recording is saved on this device', async () => {
+    transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permit();
+    await click('Generate conversation map'); await click('Stop recording');
+    await vi.waitFor(() => expect(container.textContent).toContain('Saved on this device'), { timeout: 4000 });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await act(async () => explore().click());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(JSON.parse(container.querySelector('[data-testid=location]').textContent)).toMatchObject({ remember: false });
   });
 
   it('does not offer Explore map for a stopped recording that has no map', async () => {
@@ -1038,4 +1050,93 @@ it('sends audio only to the provider the consent dialog named, even if another b
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(fixture.sessions).toHaveLength(0); // no Soniox session: the dialog never named it
   expect(container.querySelector('[role=alert]').textContent).toMatch(/reach/i);
+});
+
+// The real browser router and jsdom's real history: Back has already moved by the time the page hears of it.
+describe('Sites recording page: browser Back and Forward', () => {
+  const page = () => container.querySelector('main');
+  // The router hands out a new location object whenever it is told of a move, even one back to the same place.
+  let routerLocation = null;
+  function RouterMoves() { routerLocation = useLocation(); return null; }
+  // Counted in capture, added before the page mounts: the guard hides a declined move from later listeners.
+  let pops = 0;
+  const countPop = () => { pops += 1; };
+  beforeEach(() => window.addEventListener('popstate', countPop, true));
+  afterEach(() => window.removeEventListener('popstate', countPop, true));
+  async function open(entries = ['/home-a', '/home-b'], forward = null) {
+    window.history.replaceState(null, '', entries[0]);
+    await act(async () => root.render(<BrowserRouter><Routes>
+      <Route path="/new" element={<><SitesNewConversation /><RouterMoves /></>} />
+      <Route path="*" element={<>{[...entries, '/new', forward].filter(Boolean).map(to => <Link key={to} to={to}>{to}</Link>)}<output>elsewhere</output></>} />
+    </Routes></BrowserRouter>));
+    for (const to of [...entries.slice(1), '/new']) await act(async () => [...container.querySelectorAll('a')].find(a => a.textContent === to).click());
+  }
+  async function go(delta) {
+    const seen = pops;
+    await act(async () => { window.history.go(delta); await vi.waitFor(() => expect(pops).toBeGreaterThan(seen), { timeout: 4000, interval: 5 }); });
+  }
+  const returned = idx => act(async () => { await vi.waitFor(() => { expect(window.location.pathname).toBe('/new'); expect(window.history.state.idx).toBe(idx); }, { timeout: 4000 }); });
+
+  it('asks before Back leaves a recording, and staying keeps it running on the same entry', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const before = window.location.href, main = page(), told = routerLocation, idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toBe(before);
+    expect(page()).toBe(main);
+    expect(routerLocation).toBe(told); // the router heard of neither step
+    expect(fixture.sessions.at(-1).cancelled).toBe(false);
+    expect(button('Stop recording')).toBeTruthy();
+  });
+
+  it('asks again on the next Back, and undoes a jump of several entries exactly', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), idx = window.history.state.idx;
+    await go(-2); await returned(idx);
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(fixture.sessions.at(-1).cancelled).toBe(false);
+  });
+
+  it('asks before Forward leaves a recording', async () => {
+    await open(['/home-a', '/home-b'], '/later');
+    await act(async () => { window.history.pushState({ idx: window.history.state.idx + 1, key: 'later', usr: null }, '', '/later'); });
+    await go(-1); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), idx = window.history.state.idx;
+    await go(1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(fixture.sessions.at(-1).cancelled).toBe(false);
+  });
+
+  it('leaves when the answer is yes, and can be asked again after an earlier no', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true), idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    await go(-1);
+    await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(window.location.pathname).toBe('/home-b');
+    expect(fixture.sessions.at(-1).cancelled).toBe(true);
+  });
+
+  it('asks for a stopped recording that is not saved', async () => {
+    fixture.write = () => new Promise(() => {});
+    await open(); await record(); await click('Stop recording');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask when the recording is saved or there is nothing to lose', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await open(); await go(-1);
+    await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
+    await act(async () => [...container.querySelectorAll('a')].find(a => a.textContent === '/new').click());
+    await record(); await click('Stop recording');
+    await vi.waitFor(() => expect(container.textContent).toContain('Saved on this device'), { timeout: 4000 });
+    await go(-1);
+    await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
+    expect(confirm).not.toHaveBeenCalled();
+  });
 });

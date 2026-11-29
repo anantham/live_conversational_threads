@@ -11478,3 +11478,11 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 - Tests: the cancel case, and the pacing wait stopping when another call fails (fake clock; behaviour added in `3a22e9da` without a test). Each fails with its code undone.
 - Not changed: present-but-empty `usage` (reply and attempt counts come from the same `usageOf`, so nothing is lost) and `sleep(0)` ignoring an abort (no caller passes 0).
 - Review of `699f36a3` (agy `gemini-4-hydrogen-high`, packet sha256 `f0a3681f…`): SAFE, one low finding (the cancel test did not check the kept partial map); assertion added.
+
+## 2026-11-29 — Browser Back asks before leaving a recording (branch fix/back-asks-before-leaving)
+
+- Why: on `/new`, Back or Forward left a running or unsaved recording without asking (real Chromium; with saving off nothing was kept). ADR-011 promises that Back warns.
+- `services/historyLeaveGate.js` (new): one popstate listener, imported first in `main.jsx` so it is added before the router's. `hooks/useConfirmHistoryLeave.js` (new): asks with the page's existing leave warning; a declined move is undone by the same number of entries and hidden from the router, so the page is not remounted. `SitesNewConversation.jsx` calls it under its existing `warnBeforeLeaving` condition.
+- First version listened on mount with capture: it passed in jsdom and failed in Chromium (the router ran first and remounted the page). jsdom and Chromium now use the same order, and the unit tests catch that version.
+- Tests: six in `SitesNewConversation.test.jsx`, two in `tests/e2e-sites/recording-back.spec.js` (fake microphone, audio only). 9 of 9 mutations caught. The two Explore tests now hold their save pending (proven with a 600 ms delay), and a new test covers the saved case.
+- Limits: Chromium only; Safari, Firefox and swipe gestures not tested. The `main.jsx` import is not needed while the page is in the main bundle, so no test fails without it today. Other pages are unchanged.
