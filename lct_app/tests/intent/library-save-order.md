@@ -6,6 +6,8 @@
   Before: a save read in one transaction and wrote in another, so an older save could land last and drop
   the newer edit while the page said it was saved.
 - A map removed after a save was started stays removed.
+- Opening or listing maps in this tab waits for the saves and removals already asked for, so a map reopened
+  right after two edits shows the second one (an edit made from a stale copy would drop it).
 - A save that fails (or is refused before it starts) does not stop the next one, and reports its own error.
 - Two tabs: a save's read and write are one transaction, so a save in another tab is wholly before or wholly
   after it, and the file name and Drive link that other tab stored are kept.

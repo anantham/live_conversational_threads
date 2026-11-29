@@ -98,6 +98,30 @@ test('a map saved again after it was removed is kept', async ({ context, baseURL
   expect((await stored(page)).bundle.edit).toBe('newer');
 });
 
+test('opening or listing maps waits for the saves and removals already asked for', async ({ context, baseURL }) => {
+  const page = await openLibrary(context, baseURL);
+  const seen = await page.evaluate(async () => {
+    const { rememberThreadsArtifact: save, removeThreadsLibraryRecord: remove, getThreadsLibraryRecord: get,
+      getThreadsLibraryRecordByDriveFileId: getByDrive, listThreadsLibraryRecords: list } = window.library;
+    await save(window.map('start'), { driveFileId: 'drive-1' });
+    // Only the saves are slow; a read that did not wait would open the library at once.
+    window.slowOpens([300, 300]);
+    const saves = [save(window.map('older')), save(window.map('newer'))];
+    const seen = (await Promise.all([get('map-1'), getByDrive('drive-1'), list().then(([record]) => record)])).map(record => record.bundle.edit);
+    await Promise.all(saves);
+    window.opened = 0;
+    const failing = save(window.map('bad', { extra: () => {} })).catch(() => {});
+    seen.push((await get('map-1')).bundle.edit);
+    await failing;
+    window.opened = 0;
+    const removed = remove('map-1');
+    seen.push((await list()).length, await get('map-1'));
+    await removed;
+    return seen;
+  });
+  expect(seen).toEqual(['newer', 'newer', 'newer', 'newer', 0, null]);
+});
+
 test('a failed save reports its own error, leaves the stored map and does not stop the next one', async ({ context, baseURL }) => {
   const page = await openLibrary(context, baseURL);
   const { errors, between } = await page.evaluate(async () => {

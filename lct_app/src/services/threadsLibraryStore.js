@@ -77,13 +77,18 @@ async function withStore(mode, operation) {
 
 // Saves and removals run one at a time, in the order they were asked for. Each save holds the whole map, so
 // one that landed after a newer one would drop the newer edit, and one that landed after a removal would
-// bring the map back.
+// bring the map back. A read waits for the writes asked for before it: one that slipped in between two saves
+// would open the older map, and an edit of that would drop the newer one.
 let lastWrite = Promise.resolve();
 
 function writeInOrder(operation) {
   const write = lastWrite.then(() => withStore("readwrite", operation));
   lastWrite = write.catch(() => {});
   return write;
+}
+
+function readAfterWrites(operation) {
+  return lastWrite.then(() => withStore("readonly", operation));
 }
 
 async function readRecord(store, id) {
@@ -105,11 +110,11 @@ async function requestPersistentStorage() {
 
 export async function getThreadsLibraryRecord(id) {
   if (!id) return null;
-  return withStore("readonly", (store) => readRecord(store, id));
+  return readAfterWrites((store) => readRecord(store, id));
 }
 
 export async function listThreadsLibraryRecords() {
-  const records = await withStore("readonly", (store) => requestToPromise(store.getAll()));
+  const records = await readAfterWrites((store) => requestToPromise(store.getAll()));
   return (records || [])
     .filter((record) => record?.bundle)
     .sort((a, b) => String(b.lastOpenedAt || "").localeCompare(String(a.lastOpenedAt || "")));
