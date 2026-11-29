@@ -20,7 +20,10 @@
 - The first accepted overview reaches the page before its coverage re-ask (2026-11-29): the same skeleton fields, once.
   A kept second reply replaces it whole; a kept first one is not emitted again. Detail starts only after the
   re-ask settles, on the kept overview. A cancel in the pacing wait, the 429 backoff or the call rejects with an
-  AbortError that carries the first overview, and a reply arriving after the cancel is not used.
+  AbortError that carries the first overview.
+- A reply to any overview call that arrives after the cancel is not used (2026-11-30): the run rejects with an AbortError,
+  emits no skeleton and reports no finished overview, also with `detail: 'none'`. No call starts for a cancelled run. A
+  cancelled pacing or admission wait ends at once. "Overview done in" times the whole step: waits, refused calls, re-ask.
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,
   and names streamed by a reply that is not kept are dropped. Before a run, the consent line says the
@@ -30,6 +33,9 @@
   finished" at 0%; after the overview and before the first detail call, "before detail started" with the overview
   kept, at 10%; from the first detail call, the count of topic groups. An earlier run's map never counts.
 - What a refused overview streamed leaves the list and the live canvas at once, before the wait for its re-ask.
+- A run stopped once the coverage re-ask was sent, by a cancel or otherwise, drops the names that reply streamed. A stop
+  before it was sent keeps the first overview's names, and a stopped detail run keeps its own (2026-11-30).
+- Only a replacement restarts the canvas: the view chosen while names stream stays when the first overview arrives.
 - Every overview call has its own admission budget. A coverage re-ask that runs out of it keeps the first overview.
   A shared-budget refusal (`budget_limit`, `budget_busy`) is not waited out on an overview: it ends the first
   overview at once, and on a coverage re-ask it keeps the first overview.

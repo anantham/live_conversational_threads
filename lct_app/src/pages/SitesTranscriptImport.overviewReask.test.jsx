@@ -20,6 +20,7 @@ vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
 const epistemic = vi.fn(() => new Promise(() => {}));
 vi.mock('../services/cloud/epistemicPipeline.js', () => ({ runEpistemicAnalysis: (...args) => epistemic(...args) }));
 vi.mock('../components/recording/RecordingConversationMap.jsx', () => ({ default: () => null }));
+vi.mock('../components/MinimalGraph.jsx', () => ({ default: () => <p>graph-view</p> })); // needs a ResizeObserver
 vi.mock('../components/audit/MapAuditPanel.jsx', () => ({ default: () => <p>audit-panel</p> }));
 vi.mock('../components/publish/PublishLinkPanel.jsx', () => ({ default: () => <p>publish-panel</p> }));
 vi.mock('../services/cloud/pdfTranscriptReader.js', () => ({ readTranscriptFile: vi.fn() }));
@@ -66,7 +67,7 @@ beforeEach(() => {
     }
     streamed('topic', 'Streamed by second');
     return new Promise((resolve, reject) => {
-      answerSecond = t => (t instanceof Error ? reject(t) : resolve(reply(t)));
+      answerSecond = t => (t instanceof Error ? reject(t) : resolve(typeof t === 'string' ? reply(t) : t));
       signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
     });
   });
@@ -74,9 +75,10 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); globalThis.IS_REACT_ACT_ENVIRONMENT = false; });
 
-async function begin(transcript = parsed) {
+async function begin(transcript = parsed, setUp = async () => {}) {
   await act(async () => root.render(<MemoryRouter><MultiWindowPipelinePanel parsed={transcript} onBundleReady={bundles} /></MemoryRouter>));
   await tick(0);
+  await setUp();
   act(() => host.querySelector('label input[type="checkbox"]').click());
   await act(async () => { button('Build map').click(); });
   await tick(100);
@@ -247,6 +249,97 @@ it('drops the names a refused overview streamed, before and during its re-ask', 
   expect(text()).toMatch(/Live nodes emerging \(1\)/);
   expect(text()).toMatch(/Streamed by second/);
   expect(text()).not.toMatch(/First topic 0/);
+});
+
+// A reply that is never used leaves nothing in the list: the page says the first overview is kept.
+it('drops the names a coverage re-ask streamed when the run is cancelled during it', async () => {
+  await start();
+  await reask();
+  expect(text()).toMatch(/Streamed by second/);
+  await cancel();
+  expect(text()).toMatch(/Stopped while asking again about the turns the overview left out\. The overview is kept/);
+  expect(text()).not.toMatch(/Streamed by second|Live nodes emerging/);
+  expect(text()).toMatch(/First arc/);
+});
+
+it('keeps the names of the first overview when the run is cancelled before its re-ask is sent', async () => {
+  await start();
+  await cancel();
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(text()).toMatch(/Live nodes emerging \(1\)/);
+  expect(text()).toMatch(/First topic 0/);
+});
+
+// As on main: only the coverage re-ask's names are dropped. Whether these should go too is open in ISSUES.md (2026-11-29).
+it('leaves the names of a cancelled first overview call in the list', async () => {
+  firstOutcome = null;
+  await begin();
+  await cancel();
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(text()).toMatch(/First topic 0/);
+});
+
+it('drops the names a coverage re-ask streamed when the run stops there for any other reason, and says why', async () => {
+  await start();
+  await reask();
+  expect(text()).toMatch(/Streamed by second/);
+  // A reply the pipeline cannot read at all: no bundle in it.
+  await act(async () => answerSecond({ backend: 'anthropic', model: 'claude-synthetic' }));
+  await tick(0);
+  expect(text()).toMatch(/Stopped while asking again about the turns the overview left out\. The overview is kept/);
+  expect(text()).not.toMatch(/Streamed by second|Live nodes emerging|Pipeline cancelled/);
+  expect(host.querySelector('[role="alert"]').textContent).not.toBe('');
+  expect(text()).toMatch(/First arc/);
+});
+
+it.each([['cancelled', new DOMException('Aborted', 'AbortError')], ['failed', new Error('provider down')]])(
+  'keeps the names of a detail run that was %s, and those of the overview it was built on', async (how, error) => {
+    let stop;
+    const overviewOnly = generate.getMockImplementation();
+    generate.mockImplementation((...args) => {
+      if (args[4].task !== 'detail') return overviewOnly(...args);
+      args[4].onEvent({ type: 'node_discovered', semantic_type: 'idea', node_name: 'Streamed by detail' });
+      return new Promise((_, reject) => { stop = () => reject(error); args[1].addEventListener('abort', stop); });
+    });
+    await start();
+    await reask();
+    await act(async () => answerSecond(COVERING));
+    await reask();
+    expect(text()).toMatch(/Streamed by detail/);
+    if (how === 'cancelled') await cancel(); else { await act(async () => stop()); await tick(0); }
+    expect(text()).toMatch(/Stopped after 0 of 1 topic groups/);
+    expect(text()).toMatch(/Live nodes emerging \(2\)/);
+    expect(text()).toMatch(/Streamed by second/);
+    expect(text()).toMatch(/Streamed by detail/);
+  });
+
+it.each([['all', async () => {}], ['none', () => choose('none')]])('shows no overview for a first reply that arrives after the cancel (detail: %s)', async (_detail, pick) => {
+  let answer;
+  firstOutcome = () => new Promise(resolve => { answer = () => resolve(reply(COVERING)); });
+  await begin(parsed, pick);
+  await cancel();
+  await act(async () => answer());
+  await tick(0);
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(text()).not.toMatch(/Second arc|Overview ready|overview is kept/i);
+  expect(percent()).toBe('0');
+  expect(bundles).not.toHaveBeenCalled();
+  expect(text()).not.toMatch(/audit-panel|publish-panel/);
+});
+
+// Only a replacement starts the canvas afresh. The first overview takes over the canvas that streamed names opened.
+it('keeps the view chosen on the canvas while names stream when the first overview arrives', async () => {
+  let answer;
+  firstOutcome = () => new Promise(resolve => { answer = () => resolve(reply(COVERING)); });
+  await begin();
+  expect(text()).toMatch(/First topic 0/);
+  act(() => button('Graph view').click());
+  expect(text()).toMatch(/graph-view/);
+  await act(async () => answer());
+  await tick(0);
+  expect(bundles).toHaveBeenCalled();
+  expect(text()).toMatch(/graph-view/);
+  expect(host.querySelector('[data-testid="spatial-landscape"]')).toBeNull();
 });
 
 // The consent sentence, in full: what a run may send, before it can be started.

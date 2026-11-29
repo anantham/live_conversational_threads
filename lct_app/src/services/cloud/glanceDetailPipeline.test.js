@@ -673,6 +673,8 @@ describe('glance re-ask', () => {
   };
   const tasks = generate => generate.mock.calls.map(c => c[4].task);
   const gapTopic = bundle => bundle.graph_data.find(n => n.semantic_level === 3 && n.generated_gap);
+  // A cancelled wait rejects at once. One that is still waiting gives an assertion to fail on, not the test's own timeout.
+  const promptly = promise => Promise.race([promise, new Promise(resolve => setTimeout(resolve, 1_000, 'still waiting after 1 s'))]);
 
   it('re-asks an overview that leaves turns in no topic, naming them, and keeps the covering reply', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -818,18 +820,18 @@ describe('glance re-ask', () => {
     // Cancelled while waiting out the pacing gap before the re-ask: no second call is made.
     const controller = new AbortController();
     const waiting = scriptedGlance([refusal(), skeletonReply]);
-    const run = runGlanceDetailPipeline({ source, routes: [], generate: waiting, intervalMs: 5_000, signal: controller.signal }).catch(e => e);
+    const run = runGlanceDetailPipeline({ source, routes: [], generate: waiting, intervalMs: 60_000, signal: controller.signal }).catch(e => e);
     await new Promise(resolve => setTimeout(resolve, 20));
     controller.abort();
-    expect((await run).name).toBe('AbortError');
+    expect(await promptly(run)).toMatchObject({ name: 'AbortError' });
     expect(tasks(waiting)).toEqual(['skeleton']);
     // Cancelled while waiting out an admission backoff: no further call is made.
     const backoff = new AbortController();
     const refusedAdmission = scriptedGlance([Object.assign(new Error('limit'), { status: 429 }), skeletonReply]);
-    const held = runGlanceDetailPipeline({ source, routes: [], generate: refusedAdmission, intervalMs: 0, admissionRetryMs: 5_000, signal: backoff.signal }).catch(e => e);
+    const held = runGlanceDetailPipeline({ source, routes: [], generate: refusedAdmission, intervalMs: 0, admissionRetryMs: 60_000, signal: backoff.signal }).catch(e => e);
     await new Promise(resolve => setTimeout(resolve, 20));
     backoff.abort();
-    expect((await held).name).toBe('AbortError');
+    expect(await promptly(held)).toMatchObject({ name: 'AbortError' });
     expect(tasks(refusedAdmission)).toEqual(['skeleton']);
   });
 
@@ -927,8 +929,8 @@ describe('glance re-ask', () => {
 
   const admissionRefusal = () => Object.assign(new Error('limit'), { status: 429 });
   it.each([
-    ['the pacing wait', [noIntro, skeletonReply], { intervalMs: 5_000 }, 1],
-    ['the admission backoff', [noIntro, admissionRefusal(), skeletonReply], { admissionRetryMs: 5_000 }, 2],
+    ['the pacing wait', [noIntro, skeletonReply], { intervalMs: 60_000 }, 1],
+    ['the admission backoff', [noIntro, admissionRefusal(), skeletonReply], { admissionRetryMs: 60_000 }, 2],
     ['the call itself', [noIntro, 'hang'], {}, 2],
     ['the call itself, when it still answers', [noIntro, 'late'], {}, 2],
   ])('a cancel during %s keeps the first overview and rejects quietly', async (_when, steps, over, calls) => {
@@ -948,14 +950,89 @@ describe('glance re-ask', () => {
     expect(overviewCalls).toBe(calls);
     expect(skeletons(events)).toHaveLength(1);
     controller.abort();
-    const error = await settled;
-    expect(error.name).toBe('AbortError');
+    const error = await promptly(settled);
+    expect(error).toMatchObject({ name: 'AbortError' });
     expect(error.partialBundle).toBe(skeletons(events)[0].partialBundle);
     expect(gapTopic(error.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
     expect(skeletons(events)).toHaveLength(1);
     expect(events.some(e => e.phase === 'log' && e.entry.level === 'error')).toBe(false);
     expect(events.some(e => e.phase === 'log' && /^Overview done|second overview/.test(e.entry.text))).toBe(false);
     expect(events.filter(e => e.phase === 'CALL')).toHaveLength(calls);
+  });
+
+  // A reply can still arrive after the cancel. It is not used, whichever overview call it answers: the run was stopped.
+  it.each([
+    ['the first call', 'all', ['late']], ['the first call', 'none', ['late']],
+    ['the first call, with turns left out', 'none', [() => noIntro]],
+    ['the refusal re-ask', 'all', [refusal, 'late']], ['the refusal re-ask', 'none', [refusal, 'late']],
+    ['the first call after an admission wait', 'none', [admissionRefusal, 'late']],
+  ])('a reply to %s that arrives after the cancel is not used (detail: %s)', async (_call, detail, steps) => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const last = steps.at(-1) === 'late' ? skeletonReply : steps.at(-1)();
+    const scripted = scriptedGlance([...steps.slice(0, -1).map(make => make()), last]);
+    let calls = 0;
+    const { events, run } = recorded(async (...args) => {
+      calls += 1;
+      if (calls === steps.length) await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
+      return scripted(...args);
+    }, { signal: controller.signal, detail, admissionRetryMs: 1 });
+    const settled = run.catch(e => e);
+    await vi.waitFor(() => expect(calls).toBe(steps.length));
+    controller.abort();
+    const error = await promptly(settled);
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(error.partialBundle).toBeUndefined();
+    expect(skeletons(events)).toEqual([]);
+    expect(events.some(e => e.partialBundle || ['overview_kept', 'done'].includes(e.phase))).toBe(false);
+    expect(events.some(e => e.phase === 'log' && (e.entry.level === 'error' || /^Overview done|^Detail plan|in no topic/.test(e.entry.text)))).toBe(false);
+    expect(events.filter(e => e.phase === 'CALL')).toHaveLength(steps.length);
+  });
+
+  // A call is never started for a cancelled run, also by a `generate` that would not look at the signal.
+  it('starts no call when the run is cancelled before it', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const already = new AbortController();
+    already.abort();
+    const before = recorded(scriptedGlance([skeletonReply]), { signal: already.signal });
+    expect((await before.run.catch(e => e)).name).toBe('AbortError');
+    expect(before.events).toEqual([]);
+    // Cancelled by the page while it handles the event just before the re-ask, with no pacing gap to wait in.
+    for (const [first, at] of [[refusal(), 'glance_refused'], [noIntro, 'skeleton']]) {
+      const controller = new AbortController();
+      const generate = scriptedGlance([first, skeletonReply]);
+      const seen = [];
+      const error = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, signal: controller.signal,
+        onProgress: e => { seen.push(e.phase); if (e.phase === at) controller.abort(); } }).catch(e => e);
+      expect(error.name).toBe('AbortError');
+      expect(tasks(generate)).toEqual(['skeleton']);
+      expect(seen.filter(phase => phase === 'glance')).toHaveLength(1);
+    }
+  });
+
+  // The step's time is the whole step: its waits, its refused calls and its re-ask, not the last call alone.
+  it.each([
+    ['one call', [skeletonReply], 2],
+    ['a wait for admission', [admissionRefusal(), skeletonReply], 5],
+    ['a refusal and its re-ask', [refusal(), skeletonReply], 10],
+    ['a re-ask that replaced the first', [noIntro, skeletonReply], 10],
+    ['a re-ask that was no better', [noIntro, noIntro], 10],
+    ['a re-ask that failed', [noIntro, new Error('provider down')], 10],
+  ])('times the whole overview step, with %s', async (_what, steps, expected) => {
+    const done = [];
+    vi.spyOn(console, 'info').mockImplementation((name, details) => { if (/glance done$/.test(name)) done.push(details.ms); });
+    vi.useFakeTimers();
+    try {
+      const scripted = scriptedGlance(steps);
+      // Every call takes 2 s; the pacing gap is 8 s from the previous start, shortened to 3 s for the admission case.
+      const { events, run } = recorded(async (...args) => { await new Promise(resolve => setTimeout(resolve, 2_000)); return scripted(...args); },
+        { intervalMs: expected === 5 ? 3_000 : 8_000, admissionRetryMs: 1_000, detail: 'none' });
+      const settled = run.catch(e => e);
+      await vi.runAllTimersAsync();
+      await settled;
+      expect(events.filter(e => e.phase === 'log').map(e => e.entry.text.match(/^Overview done in ([\d.]+ s)/)?.[1]).filter(Boolean)).toEqual([`${expected} s`]);
+      expect(done).toEqual([expected * 1_000]);
+    } finally { vi.useRealTimers(); }
   });
 
   // The coverage re-ask has its own admission budget (the first call's refusals do not use it up), and running

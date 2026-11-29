@@ -180,6 +180,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     setPipelineError('');
     setRunStopped(false);
     setProgress({ phase: 'starting' });
+    // Whether a coverage re-ask has been sent: names listed from then on are its reply's, not the first overview's.
+    let reaskSent = false;
     try {
       const combinedGuidance = [baseGuidance, learnedNote].filter(Boolean).join('\n\n').slice(0, MAP_GUIDANCE_LIMIT);
       const result = await runGlanceDetailPipeline({
@@ -227,8 +229,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           // A refused overview is not part of any map: its streamed names go at once, before the wait for its re-ask.
           if (event.phase === 'glance_refused') { setLiveNodes([]); return; }
           setProgress(event);
+          reaskSent = event.phase === 'glance' && Boolean(event.reasking);
           // Names streamed by one overview reply do not belong to another: drop them when a re-ask starts or is discarded.
-          if ((event.phase === 'glance' && event.reasking) || event.phase === 'overview_kept') setLiveNodes([]);
+          if (reaskSent || event.phase === 'overview_kept') setLiveNodes([]);
           if (event.replaces) setOverviewVersion(v => v + 1);
           if (event.phase === 'skeleton') {
             const count = event.partialBundle?.graph_data?.length || 0;
@@ -269,6 +272,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       setProgress(current => ({ ...current, phase: 'stopped', stoppedIn: current.phase }));
       setRunStopped(true);
       setStreamStats(null);
+      // Stopped during the re-ask: the first overview is the map, so names the unused reply streamed go.
+      if (reaskSent) setLiveNodes([]);
       if (cause?.name === 'AbortError') {
         appendLog('Cancelled by user.');
         setPipelineError('Pipeline cancelled. The overview and any detailed topics are preserved in your partial map.');

@@ -553,8 +553,11 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
       onProgress?.({ phase: 'glance', startedAt: started, ...extra });
       activity(onProgress, 'info', `${why ? `Overview, asked again (${why})` : 'Overview'}: streaming all ${number(utterances.length)} turns (${number(totalWords)} words) to ${routeText(routes)}.`, { running: true });
       try {
-        return await generate(source, signal, routes, note, { task: 'skeleton',
+        const reply = await generate(source, signal, routes, note, { task: 'skeleton',
           onEvent: streamEvent => onProgress?.({ phase: 'stream', task: 'skeleton', streamEvent }) });
+        // A reply that arrives after the cancel is not used, whichever call it answers.
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        return reply;
       } catch (error) {
         // A shared-budget refusal is also a 429. A final one does not clear by waiting, and "budget_busy" on an
         // overview is shown at once (only detail segments wait it out), so neither is retried here.
@@ -599,8 +602,6 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
   let second;
   try {
     second = await call(coverageGuidance(guidance, missing, utteranceIds), `${plural(missing.length)} in no topic`, { reasking: true });
-    // A reply that arrives after the cancel is not used: the run was stopped with the first overview.
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   } catch (error) {
     if (aborted(error)) throw Object.assign(cancelled(error), { partialBundle: skeleton });
     log('glance coverage retry failed', { error: error?.message });
