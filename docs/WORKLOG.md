@@ -1,3 +1,16 @@
+## 2026-11-30 00:32 IST — Leftover names and late replies of the overview re-ask (PR #281)
+
+Owner approved ("Yes, fix both", relayed by the session that started this work, after a second fresh Claude review, of `eb2e63d4`: same family as the author, so not the merge-gate review; reported as GO, no P1 or P2, seven P3s). Both causes were checked in the code and are right. `main` had not moved (`82c00b73`). Code in `1262cbe8`.
+
+- `lct_app/src/pages/SitesTranscriptImport.jsx`: a run stopped once the coverage re-ask was sent kept the names that reply had streamed under "Live nodes emerging" while saying the overview is kept. They go now (`reaskSent`), for any stop there: a reply the pipeline cannot read also ends the run there. A stop before the re-ask is sent keeps the first overview's names, and a stopped detail run keeps its own.
+- `lct_app/src/services/cloud/glanceDetailPipeline.js`: a reply that arrives after the cancel is discarded on every overview call, in `call()` (it was on the coverage re-ask only). On the first call the gap was also on `main`. A late detail reply needs no change: it is merged into the partial map and the run still rejects.
+- Pinned, because breaking them failed no test: the abort check before a call starts, "Overview done in" (and the log's `ms`) covering the whole step, and that only a replacement remounts the canvas (the view chosen while names stream stays). The last is pinned for the first overview of a run only, not for a regenerated map, where a remount would cure the open "No nodes" issue.
+- A wait that cannot be cancelled failed the tests only through their 5 s timeout. It now fails by assertion (a race with 1 s, against waits of 60 s).
+- Tests: pipeline file 76 to 89, page file 21 to 30. 10 of the 132 cases in these files and #294's budget page file fail on `eb2e63d4`'s code. 81 deliberate breaks of the final code (the 53 of the last round and 28 new ones) each fail at least one test, none only by a timeout (78 by assertion, 3 because the broken run throws); with `eb2e63d4`'s own tests, 21 of the 28 went unnoticed. One break survived the first run and got a test.
+- Full suite on the final code, three runs: 2610 of 2611 each (`publicDrive`: the sandbox refuses a local port). It was 2589 cases on `eb2e63d4`. CI's lint command: 0 errors. Sites build: ok.
+- `ISSUES.md`: the waits that add up, a run refused by its own reservation, `sites/README.md:101`, two more consent cases, the reviewer's two confirmations, and one finding of this round: a run stopped before any overview keeps the names its call streamed (the first-call case is on `main` too). None is changed. ADR-073: no statement changed.
+- No review of anything after `2c59b936` by another model family. No paid calls.
+
 ## 2026-11-29 22:15 IST — Review fixes to the overview re-ask, and the merge of #294 (PR #281)
 
 Owner approved ("Yes, all of them", relayed by the session that started this work, after a fresh Claude review of `1b144d99`: same family as the author, so not the merge-gate review). `main` moved to `82c00b73` (#294) meanwhile and was merged (`6e44d27f`).
