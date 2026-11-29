@@ -117,7 +117,10 @@ export default function SitesNewConversation() {
   const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
   // Counts settled runs, so the effect decides again once nothing is in flight; and the checks wanted now.
   const [liveChecksSettled, setLiveChecksSettled] = useState(0), liveWantsNow = useRef(null);
-  const personalMapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime).filter(route => Boolean(route.key)) : []), [runtime]);
+  // The whole provider order. The map indicator follows one provider; with the visitor's own key elsewhere in
+  // the order, a shared limit on the Site's key does not by itself stop a map, so the indicator is given the order.
+  const mapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
+  const personalMapRoutes = useMemo(() => mapRoutes.filter(route => Boolean(route.key)), [mapRoutes]);
   const liveCheckCounts = useMemo(() => countLiveCheckCategories(map), [map]);
   const liveAnnotationFlags = useMemo(() => ({
     showContradictions: liveContradictions,
@@ -301,7 +304,10 @@ export default function SitesNewConversation() {
   // While recording the screen stays clean; the status is still announced to assistive technology.
   const recordingNow = (active && activity?.stage !== 'finalizing') || activity?.stage === 'paused';
   // At the shared limit, transcription is closed for now: say so, and start audio-only (a personal key has its own limit).
-  const voiceLimited = !runtime?.keys.soniox && voiceState === 'limited';
+  // The same holds while the Site has paused shared calls (its shared budget cannot be read), but no limit
+  // was reached then, so the page says paused.
+  const voicePaused = !runtime?.keys.soniox && voiceState === 'paused';
+  const voiceLimited = voicePaused || (!runtime?.keys.soniox && voiceState === 'limited');
   const speechOrder = runtime?.preferences.speech || ['soniox'];
   const sonioxLive = !voiceLimited && (!runtime || speechOrder.includes('soniox')) && Boolean(runtime?.keys.soniox
     ? capabilities?.transcription?.personal_enabled : capabilities?.transcription?.enabled);
@@ -515,7 +521,7 @@ export default function SitesNewConversation() {
         {restoring && <p role="status">Opening saved conversation…</p>}
         {!supported && <p className="text-rose-800">This browser needs HTTPS, microphone access and audio-recording support.</p>}
         {(slowSetup || activity || saving) && <><p role="status" className={recordingNow && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
-        {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voiceLimited ? 'Live transcription is closed for now. It has reached its shared limit. You can still record audio.' : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : 'Live transcription is not available yet. Local recording uses no transcription credits.'}</p>}
+        {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voicePaused ? 'Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.' : voiceLimited ? 'Live transcription is closed for now. It has reached its shared limit. You can still record audio.' : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : 'Live transcription is not available yet. Local recording uses no transcription credits.'}</p>}
         {active && micSilent && <p role="status" className="text-amber-800">No sound is reaching the microphone. Check which input your browser is using.</p>}
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
@@ -585,6 +591,7 @@ export default function SitesNewConversation() {
           mapMetrics={liveMapMetrics}
           personalVoice={Boolean(runtime?.keys.soniox || (activeVoiceProvider || liveVoiceProvider) === 'm5_tailnet')}
           personalInference={Boolean(runtime?.keys[backend])}
+          mapOwnKeyRoutes={personalMapRoutes.length ? mapRoutes : null}
           micStream={micStream}
           onMicSilentChange={setMicSilent}
           onVoiceState={setVoiceState}
