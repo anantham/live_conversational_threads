@@ -120,6 +120,49 @@ it('lets a newer successful attempt outrank an older exhausted check', async () 
   expect(onVoiceState).toHaveBeenLastCalledWith('ready');
 });
 
+// Test intent (review round 8, PAUSED-SHAPE): when the shared budget cannot be read (a setting that is not
+// valid, or missing storage) the Worker pauses shared calls on purpose and health says capacity "paused".
+// The indicator must say so: the check did reach the service, so "Not reachable" and "could not reach" are
+// untrue. The page is told too, so it stops offering a transcript it cannot start. The unrelated
+// credit-balance line is left out.
+const pausedReply = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'paused',
+  detail: 'Shared calls are paused: the shared budget setting is not valid.', checked_at: Date.now() });
+it('says shared calls are paused, not that the check could not reach the service', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(pausedReply(path.split('/').at(-1)))));
+  await render({ onVoiceState });
+  const voice = host.querySelector('button[aria-label^="Live transcription"]'), map = host.querySelector('button[aria-label^="Map making"]');
+  expect(voice.getAttribute('aria-label')).toBe('Live transcription: Paused');
+  expect(map.getAttribute('aria-label')).toBe('Map making: Paused');
+  expect(voice.querySelector('span').className).not.toContain('rose');
+  expect(map.querySelector('span').className).not.toContain('rose');
+  await act(async () => voice.focus());
+  expect(shown('soniox')).toContain('Shared live transcription is paused on this Site. You can still record audio.');
+  expect(popover('soniox').querySelector('details').textContent).toContain('Shared calls are paused: the shared budget setting is not valid.');
+  await act(async () => map.focus());
+  expect(shown('openrouter')).toContain('Shared map making is paused on this Site. Recording and the transcript still work.');
+  expect(host.textContent).not.toMatch(/could not reach|Not reachable|shared limit|Credit balance/);
+  // The page records audio only while this lasts.
+  expect(onVoiceState).toHaveBeenLastCalledWith('paused');
+});
+it('reports a fresh pause even right after a failed attempt, and lets a newer success outrank it', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(pausedReply(path.split('/').at(-1)))));
+  await render({ onVoiceState, voice: { service: 'soniox', ok: false, at: Date.now(), detail: 'Transcription stopped with an error.' } });
+  expect(onVoiceState).toHaveBeenLastCalledWith('paused');
+  expect(host.querySelector('button[aria-label="Live transcription: Last attempt failed"]')).toBeTruthy();
+  await render({ onVoiceState, voice: { service: 'soniox', ok: true, at: Date.now() + 5_000, detail: 'Words arrived.' } });
+  expect(onVoiceState).toHaveBeenLastCalledWith('ready');
+});
+it('still says not reachable for a reply that is unavailable without saying why', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify({ service: path.split('/').at(-1), enabled: true, available: false, reachable: false,
+    allowance: 'unknown', detail: 'Service capacity could not be checked.', checked_at: Date.now() })));
+  await render();
+  expect(host.querySelectorAll('button[aria-label*="Not reachable"]')).toHaveLength(2);
+  await act(async () => host.querySelector('button[aria-label^="Map making"]').focus());
+  expect(host.textContent).toContain('Credit balance unavailable to this check.');
+});
+
 it('displays M5 Tailnet readiness and live TTFT, latency, token, and cumulative cost telemetry', async () => {
   await render({
     voiceService: 'm5_tailnet',

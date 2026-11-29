@@ -12,14 +12,14 @@ const accountBalanceText = {
 };
 
 // Red only for something that actually failed. "Available but not yet confirmed" is a quiet ring, not a warning.
-const colors = { checking: 'bg-slate-300', ready: 'bg-emerald-500', idle: 'bg-white ring-1 ring-inset ring-slate-500', uncertain: 'bg-amber-500', limited: 'bg-amber-500', error: 'bg-rose-500', off: 'bg-slate-400' };
-const headlines = { checking: 'Checking', ready: 'Working', idle: 'Available', off: 'Switched off', limited: 'Not available right now', error: 'Not reachable' };
+const colors = { checking: 'bg-slate-300', ready: 'bg-emerald-500', idle: 'bg-white ring-1 ring-inset ring-slate-500', uncertain: 'bg-amber-500', limited: 'bg-amber-500', paused: 'bg-amber-500', error: 'bg-rose-500', off: 'bg-slate-400' };
+const headlines = { checking: 'Checking', ready: 'Working', idle: 'Available', off: 'Switched off', limited: 'Not available right now', paused: 'Paused', error: 'Not reachable' };
 // What a visitor can do, in plain words. The provider's own check stays under Details.
 const plain = {
   soniox: { checking: 'Checking live transcription.', idle: 'Live transcription is ready. It is confirmed once your first words arrive.', off: 'Live transcription is switched off on this site. You can still record audio.',
-    limited: 'Live transcription has reached its shared limit. You can still record audio.', busy: 'Live transcription is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach live transcription. You can still record audio.' },
+    limited: 'Live transcription has reached its shared limit. You can still record audio.', paused: 'Shared live transcription is paused on this Site. You can still record audio.', busy: 'Live transcription is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach live transcription. You can still record audio.' },
   map: { checking: 'Checking map making.', idle: 'Maps can be made from your transcript.', off: 'Map making is switched off on this site.',
-    limited: 'Map making has reached its shared limit. Recording and the transcript still work.', busy: 'Map making is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach map making. Recording and the transcript still work.' },
+    limited: 'Map making has reached its shared limit. Recording and the transcript still work.', paused: 'Shared map making is paused on this Site. Recording and the transcript still work.', busy: 'Map making is busy. Try again in a minute.', stale: 'This check is out of date. Check again.', error: 'The check could not reach map making. Recording and the transcript still work.' },
 };
 function formatDuration(ms) {
   if (!Number.isFinite(ms)) return null;
@@ -122,12 +122,15 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   const listingOnly = current?.probe === 'model_listing' && current?.access === 'permission_denied';
   const verified = result?.ok === true && (!current || current.receivedAt < result.at || (current.enabled && (current.capacity === 'busy' || (current.available && (current.reachable || listingOnly) && current.allowance !== 'exhausted'))));
   const limited = current?.capacity === 'exhausted' || current?.allowance === 'exhausted';
-  const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited ? 'limited' : stale || current.capacity === 'busy' ? 'uncertain' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
+  // The Site paused shared calls on purpose (its shared budget cannot be read). The check did reach the
+  // service, so this is its own state and never "Not reachable".
+  const paused = current?.capacity === 'paused';
+  const state = failed ? 'error' : verified ? 'ready' : (isLocalM5 || personal) ? 'idle' : !current ? 'checking' : !current.enabled ? 'off' : limited ? 'limited' : paused ? 'paused' : stale || current.capacity === 'busy' ? 'uncertain' : !current.available || (!current.reachable && !listingOnly) ? 'error' : 'idle';
   const busy = state === 'uncertain' && !stale;
-  // The page uses this to stop promising a transcript once the shared limit is reached. A failed
-  // attempt says nothing about the allowance, so an "exhausted" check is reported even while the
-  // headline still describes that failure. A newer successful attempt (ready) does outrank it.
-  const reported = !verified && current?.enabled && limited ? 'limited' : state;
+  // The page uses this to stop promising a transcript once the shared limit is reached or shared calls
+  // are paused. A failed attempt says nothing about either, so an "exhausted" or "paused" check is reported
+  // even while the headline still describes that failure. A newer successful attempt (ready) does outrank it.
+  const reported = !verified && current?.enabled && limited ? 'limited' : !verified && current?.enabled && paused ? 'paused' : state;
   useEffect(() => { onState?.(reported); }, [reported, onState]);
   const headline = failed ? 'Last attempt failed' : isLocalM5 && !verified ? 'M5 Tailnet selected' : personal && !verified ? 'Personal key set' : state === 'uncertain' ? (busy ? 'Busy' : 'Check is out of date') : headlines[state];
   const copy = plain[service === 'soniox' || isLocalM5 ? 'soniox' : 'map'];
@@ -146,7 +149,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
         <p>Checked {new Date(current.checked_at).toLocaleTimeString()}</p>
         {current.allowance === 'key_available' && <p>Key allowance available.</p>}
         {service === 'openrouter' && current.account_balance && <p>{accountBalanceText[current.account_balance] || accountBalanceText.unavailable}</p>}
-        {current.allowance === 'unknown' && !current.account_balance && <p>Credit balance unavailable to this check.</p>}
+        {current.allowance === 'unknown' && !current.account_balance && !paused && <p>Credit balance unavailable to this check.</p>}
         {result?.detail && !failed && !verified && <p>This session: {result.detail}</p>}
       </details>}
       {!personal && !isLocalM5 && <button className="mt-2 min-h-11 underline underline-offset-4" onClick={() => { setRevision(v => v + 1); }}>Check again</button>}
