@@ -1,0 +1,101 @@
+// Test intent (shared USD budget on the transcript-import panel; review round 8, IMPORT-SILENT):
+// - a set-up route that cannot be used shows a sentence beside the disabled "Build map": the shared budget
+//   when that is the reason (with the personal-key sentence only on a Site that accepts personal keys),
+//   otherwise capacity. Before, the panel showed nothing at all;
+// - "Check again" reads setup again, so a budget that has come back enables the button without a reload.
+// The real browser client and the real pipeline run; the Worker is a fetch stub with the documented shapes.
+// Synthetic words only.
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../components/recording/RecordingConversationMap.jsx', () => ({ default: () => null }));
+vi.mock('../components/recording/LiveConversationGraph.jsx', () => ({ default: () => null }));
+vi.mock('../components/audit/MapAuditPanel.jsx', () => ({ default: () => null }));
+vi.mock('../components/publish/PublishLinkPanel.jsx', () => ({ default: () => null }));
+vi.mock('../services/cloud/pdfTranscriptReader.js', () => ({ readTranscriptFile: vi.fn() }));
+const { MultiWindowPipelinePanel } = await import('./SitesTranscriptImport.jsx');
+const { SitesRuntimeContext } = await import('../contexts/SitesRuntimeContext');
+
+const source = { recordingId: 'synthetic-import', startedAt: 1, complete: true, finalTokens: [
+  { text: 'Hello there.', speaker: 'S1', startMs: 0, endMs: 900 },
+  { text: '\nWe discuss a synthetic community garden, then a reading group.', speaker: 'S2', startMs: 1000, endMs: 9000 } ] };
+const parsed = { title: 'Garden plan', source, turns: [{ text: 'Hello there.' }, { text: 'We discuss.' }], wordCount: 12,
+  speakers: ['S1', 'S2'], invitedEmails: [], mediaRefs: [], durationMs: 9000 };
+const siteOnly = { credentialsReady: true, keys: {}, preferences: { map: ['openrouter'], models: {}, guidance: '', mapChain: [{ backend: 'openrouter', model: '' }] } };
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+const status = extra => ({ available: true, personal: true, audience: 'public',
+  providers: { openrouter: { enabled: true, model: 'fixture/model', provider: 'Fixture', fallback_models: [] } }, ...extra });
+
+let host, root, replies;
+const flush = async (times = 12) => { for (let i = 0; i < times; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 2)); }); };
+const button = text => [...host.querySelectorAll('button')].find(node => node.textContent.includes(text));
+const consent = () => host.querySelector('label input[type="checkbox"]');
+const text = () => host.textContent.replace(/\s+/g, ' ');
+const calls = path => fetch.mock.calls.filter(([url]) => url === path);
+async function mount() {
+  await act(async () => root.render(<SitesRuntimeContext.Provider value={siteOnly}><MemoryRouter>
+    <MultiWindowPipelinePanel parsed={parsed} onBundleReady={() => {}} /></MemoryRouter></SitesRuntimeContext.Provider>));
+  await flush();
+}
+
+beforeEach(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear();
+  replies = {};
+  vi.spyOn(console, 'info').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.stubGlobal('fetch', vi.fn(async path => replies[path] ? replies[path]() : json({}, 404)));
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('the transcript-import panel says why "Build map" is disabled', () => {
+  it('names the shared budget, and the personal key, on a Site that accepts personal keys', async () => {
+    replies['/api/cloud/map/status'] = () => json(status({ shared_budget_available: false, personal: true }));
+    await mount();
+    await act(async () => consent().click());
+    expect(button('Build map').disabled).toBe(true);
+    expect(text()).toMatch(/shared budget for this Site has been reached or is paused/);
+    expect(text()).toMatch(/personal API key in Settings is not affected/);
+    expect(text()).not.toMatch(/capacity is unavailable/);
+  });
+
+  it('leaves the personal key out on a Site that does not accept personal keys', async () => {
+    replies['/api/cloud/map/status'] = () => json(status({ shared_budget_available: false, personal: false }));
+    await mount();
+    expect(text()).toMatch(/shared budget for this Site has been reached or is paused/);
+    expect(text()).not.toMatch(/personal API key in Settings is not affected/);
+  });
+
+  it('names capacity when capacity is the reason', async () => {
+    replies['/api/cloud/map/status'] = () => json(status({ available: false }));
+    await mount();
+    await act(async () => consent().click());
+    expect(button('Build map').disabled).toBe(true);
+    expect(text()).toMatch(/Shared generation capacity is unavailable/);
+    expect(text()).not.toMatch(/shared budget/);
+  });
+
+  it('shows neither sentence while the route is available', async () => {
+    replies['/api/cloud/map/status'] = () => json(status({}));
+    await mount();
+    await act(async () => consent().click());
+    expect(button('Build map').disabled).toBe(false);
+    expect(text()).not.toMatch(/shared budget|capacity is unavailable/);
+    expect(button('Check again')).toBeUndefined();
+  });
+
+  it('reads setup again on "Check again" and enables the button when the budget is back', async () => {
+    let budgetOk = false;
+    replies['/api/cloud/map/status'] = () => json(status({ shared_budget_available: budgetOk }));
+    await mount();
+    await act(async () => consent().click());
+    expect(button('Build map').disabled).toBe(true);
+    budgetOk = true;
+    await act(async () => button('Check again').click());
+    await flush();
+    expect(calls('/api/cloud/map/status')).toHaveLength(2);
+    expect(button('Build map').disabled).toBe(false);
+    expect(text()).not.toMatch(/shared budget/);
+  });
+});

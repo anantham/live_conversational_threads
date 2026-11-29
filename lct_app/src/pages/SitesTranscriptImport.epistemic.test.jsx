@@ -15,7 +15,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const pipeline = vi.fn();
 const epistemic = vi.fn();
 vi.mock('../contexts/SitesRuntimeContext', () => ({ useSitesRuntime: () => runtime }));
-vi.mock('../services/cloud/openRouterClient.js', () => ({
+// Only the network-facing parts are replaced; the panel's own helpers (why a route is unavailable) stay real.
+vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
+  ...(await importOriginal()),
   configuredMapRoutes: () => routes,
   getOrderedMapStatus: async () => ({ enabled: true, available: true }),
   MAP_PROVIDERS: { anthropic: { name: 'Claude', recipient: 'Anthropic' } },

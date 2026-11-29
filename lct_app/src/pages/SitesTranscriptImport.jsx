@@ -6,7 +6,7 @@ import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import RecordingConversationMap from '../components/recording/RecordingConversationMap.jsx';
 import LiveConversationGraph from '../components/recording/LiveConversationGraph.jsx';
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
-import { configuredMapRoutes, getOrderedMapStatus, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
+import { configuredMapRoutes, getOrderedMapStatus, mapUnavailableReason, sharedBudgetNotice, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { driveTimestampUrl, formatClock } from '../services/cloud/geminiNotesParser.js';
 import { readTranscriptFile } from '../services/cloud/pdfTranscriptReader.js';
@@ -73,6 +73,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const navigate = useNavigate();
   const routes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
   const [readiness, setReadiness] = useState(null);
+  // "Check again" reads setup once more; `checking` says so while the reply is on its way.
+  const [readinessChecks, setReadinessChecks] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [consentRoutes, setConsentRoutes] = useState(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -113,6 +116,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   }
   const status = readiness?.routes === routes ? readiness.status : null;
   const statusError = readiness?.routes === routes ? readiness.error : '';
+  // Why a set-up route cannot be used: the Site's shared budget, or capacity. The panel says which.
+  const unavailable = mapUnavailableReason(status);
   const consent = consentRoutes === routes;
 
   const recipients = [...new Set(routes.map(({ backend }) => MAP_PROVIDERS[backend].recipient))].join(', ');
@@ -121,11 +126,13 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   useEffect(() => {
     if (!routes.length) return undefined;
     const controller = new AbortController();
+    setChecking(true);
     getOrderedMapStatus(controller.signal, routes)
       .then(status => { if (!controller.signal.aborted) setReadiness({ routes, status }); })
-      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, error: 'Could not check provider readiness.' }); });
+      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, error: 'Could not check provider readiness.' }); })
+      .finally(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
-  }, [routes]);
+  }, [routes, readinessChecks]);
 
   useEffect(() => {
     onBusyChange?.(running);
@@ -311,6 +318,19 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
         <p className="text-sm text-amber-800">
           Add a personal API key and select a model in <Link className="underline" to="/settings/runtime">Settings → Providers</Link> to run the pipeline.
         </p>
+      )}
+      {unavailable && (
+        <p className="text-sm text-amber-800">
+          {unavailable === 'budget'
+            ? sharedBudgetNotice(status)
+            : 'Shared generation capacity is unavailable. Check again before retrying; unresolved attempts may need owner review.'}
+        </p>
+      )}
+      {(unavailable || statusError) && (
+        <button type="button" className="text-sm underline underline-offset-4 disabled:opacity-50" disabled={checking || running}
+          onClick={() => setReadinessChecks(count => count + 1)}>
+          {checking ? 'Checking…' : 'Check again'}
+        </button>
       )}
 
       <label className="flex flex-wrap items-center gap-2 text-sm">

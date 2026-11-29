@@ -7,11 +7,14 @@
 //   pipeline retried it 13 times over five minutes);
 // - a live-transcription session refused for the budget says so and lets the import go on to the next
 //   provider the visitor already agreed to;
+// - readiness also says why: the shared budget is named as the reason only when it leaves the order with no
+//   route to use, and the Site's acceptance of personal keys travels with it, so a page can say so truthfully;
 // - "budget_busy" (the request would fit, but shared requests still in progress hold part of the budget) is
 //   not "the budget has been reached": it has its own code and sentence, is never read as a final budget
 //   refusal, and lets an import go on to the next provider.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { generateOrderedRecordingMap, generateRecordingMap, getOrderedMapStatus, isSharedBudgetBusy, isSharedBudgetRefusal } from './openRouterClient.js';
+import { generateOrderedRecordingMap, generateRecordingMap, getOrderedMapStatus, getRecordingMapStatus, isSharedBudgetBusy, isSharedBudgetRefusal,
+  mapUnavailableReason, sharedBudgetNotice } from './openRouterClient.js';
 import { requestTranscriptionSession } from './sonioxSessionClient.js';
 
 const source = { recordingId: 'fixture-budget', startedAt: 1_790_000_000_000, complete: true,
@@ -57,6 +60,66 @@ describe('map readiness and the shared budget', () => {
   it('refuses a status whose budget flag is not a yes or a no', async () => {
     fetch.mockResolvedValueOnce(response(status({ shared_budget_available: 'no' })));
     await expect(getOrderedMapStatus(signal(), [site])).rejects.toThrow(/unreadable/);
+  });
+});
+
+// Test intent: a page that disables its button must be able to say why. The reason is the shared budget only
+// when that budget is what leaves the visitor without a route; a route on their own key is not affected by
+// it, so with such a route the reason can only be capacity. The personal-key hint needs the Site's own word.
+describe('why a set-up order is unavailable', () => {
+  const why = async (routes, extra) => {
+    fetch.mockResolvedValueOnce(response(status(extra)));
+    const value = await getOrderedMapStatus(signal(), routes);
+    return { available: value.available, sharedBudget: value.sharedBudget, personal: value.personal, reason: mapUnavailableReason(value) };
+  };
+
+  it('names the shared budget when it leaves no route to use', async () => {
+    expect(await why([site], { shared_budget_available: false })).toEqual({ available: false, sharedBudget: false, personal: true, reason: 'budget' });
+    // Capacity is also gone here; the budget is still a true reason, and the lasting one.
+    expect(await why([site], { available: false, shared_budget_available: false })).toMatchObject({ available: false, sharedBudget: false, reason: 'budget' });
+    expect(await why([own, site], { shared_budget_available: false, personal: false })).toEqual({ available: false, sharedBudget: false, personal: false, reason: 'budget' });
+  });
+
+  it('does not blame the shared budget while a route on the visitor\'s own key is usable', async () => {
+    expect(await why([own, site], { available: false, shared_budget_available: false })).toEqual({ available: false, sharedBudget: true, personal: true, reason: 'capacity' });
+    expect(await why([site, own], { shared_budget_available: false })).toMatchObject({ available: true, sharedBudget: true, reason: null });
+  });
+
+  it('names capacity when the budget is fine or not reported', async () => {
+    expect(await why([site], { available: false })).toMatchObject({ available: false, sharedBudget: true, reason: 'capacity' });
+    expect(await why([site], { available: false, shared_budget_available: true })).toMatchObject({ sharedBudget: true, reason: 'capacity' });
+    expect(await why([site], {})).toMatchObject({ available: true, sharedBudget: true, reason: null });
+  });
+
+  it('gives no reason for an order that is not set up', async () => {
+    expect(mapUnavailableReason({ enabled: false, available: false, sharedBudget: false })).toBeNull();
+    expect(mapUnavailableReason(null)).toBeNull();
+  });
+
+  const provider = extra => ({ backend: 'openrouter', enabled: true, available: false, configured: true, schema_ready: true,
+    audience: 'public', model: 'vendor/site-model', provider: 'approved-provider', ...extra });
+
+  it('reads the same flag from a provider route\'s own status', async () => {
+    fetch.mockResolvedValueOnce(response(provider({ shared_budget_available: false })));
+    const refused = await getRecordingMapStatus(signal());
+    expect(refused.sharedBudget).toBe(false);
+    expect(mapUnavailableReason(refused)).toBe('budget');
+    for (const extra of [{}, { shared_budget_available: true }]) {
+      fetch.mockResolvedValueOnce(response(provider(extra)));
+      const value = await getRecordingMapStatus(signal());
+      expect(value.sharedBudget).toBe(true);
+      expect(mapUnavailableReason(value)).toBe('capacity');
+    }
+    fetch.mockResolvedValueOnce(response(provider({ shared_budget_available: 'no' })));
+    await expect(getRecordingMapStatus(signal())).rejects.toThrow(/unreadable/);
+  });
+
+  it('mentions a personal key only when the Site says it accepts them', () => {
+    expect(sharedBudgetNotice({ personal: true })).toMatch(/shared budget.*personal API key in Settings/);
+    for (const value of [{ personal: false }, {}, { personal: 'yes' }, null]) {
+      expect(sharedBudgetNotice(value)).toMatch(/shared budget/);
+      expect(sharedBudgetNotice(value)).not.toMatch(/personal/i);
+    }
   });
 });
 
