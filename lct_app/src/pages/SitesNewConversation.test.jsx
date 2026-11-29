@@ -862,6 +862,28 @@ it('closes a transcription consent dialog when the shared limit arrives while it
   expect(fixture.sessions).toHaveLength(0);
 });
 
+// Test intent (review round 8, PAUSED-SHAPE): while shared calls are paused (the shared budget cannot be read)
+// the page offers audio only, as at the shared limit, but must not say a limit was reached: none was.
+it('records audio only while shared transcription is paused, and says paused rather than a limit reached', async () => {
+  transcribe = true;
+  await mount();
+  await chooseTranscription(false); await chooseTranscription(true);
+  await act(async () => fixture.report('paused'));
+  expect(container.textContent).toContain('Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.');
+  expect(container.textContent).not.toContain('shared limit');
+  await click('Start session');
+  expect(container.querySelector('dialog').textContent).toContain('Record audio locally');
+  await consent(); await click('Start recording');
+  expect(fixture.sessions.at(-1).options.transcribe).toBe(false);
+});
+it('keeps the shared-limit sentence for the shared limit', async () => {
+  transcribe = true; fixture.voiceState = 'limited';
+  await mount();
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  expect(container.textContent).toContain('Live transcription is closed for now. It has reached its shared limit. You can still record audio.');
+  expect(container.textContent).not.toContain('paused on this Site');
+});
+
 describe('Sites recording page: canvas map status, speaker names and Explore', () => {
   const permit = () => act(async () => container.querySelector('[aria-label="Conversation map"] input').click());
   const calls = () => fetch.mock.calls.filter(call => call[0] === '/api/cloud/openrouter/generate');

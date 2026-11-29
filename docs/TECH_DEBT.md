@@ -1,5 +1,12 @@
 # TECH_DEBT
 
+## 2026-11-29 — From the `bcba7a5d` merge and its review fixes
+
+- `lct_app/sites/openRouter.js`: `generate()` is one function of about 370 lines (input checks, the budget reservation, admission, the provider loop, streaming, reconciliation). The budget steps were added in place. Candidates to split out: admission with its reservation, the provider loop, and shaping the result.
+- `lct_app/src/services/serverless/sitesSharedBudgetWorker.test.js` (about 830 lines) and `sitesSharedBudgetEdges.test.js` (about 380) copy one harness: the SQLite adapter, the settings and the request helpers. Every Sites Worker test file carries its own copy of the adapter. Extract a shared harness module, then split the first file by route.
+- `lct_python_backend/local_stt/fluidaudio_stt/Sources/fluidaudio-stt/main.swift` is about 965 lines of top-level script code (settings, conversion, connections, diarizer, routes) with no Swift test target. `check_upload_safety.py` (about 520 lines) is its only check and needs a running copy.
+- `lct_app/src/pages/SitesTranscriptImport.jsx` and `SitesNewConversation.jsx` each gained budget states on top of long components; the reasons a button is disabled are spread over several conditions.
+
 ## 2026-11-25 — Unreferenced-code sweep: candidates kept for an owner decision
 
 A deletion-only sweep removed 19 unreferenced files (see WORKLOG, same date). These

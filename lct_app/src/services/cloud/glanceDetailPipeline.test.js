@@ -312,6 +312,49 @@ describe('nested detail replies', () => {
     expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(3);
     expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
   });
+
+  // Test intent: "budget_busy" is a 429 that clears by itself (requests still in progress hold part of the
+  // shared budget), so the segment waits and is requeued exactly like an admission refusal, and the log line
+  // the visitor reads gives that reason, not "every slot is busy".
+  it('requeues a detail segment refused because the shared budget is held by requests in progress', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const inner = fakeModel();
+    let refusals = 2;
+    const busy = () => Object.assign(new Error('Other shared requests are in progress.'), { status: 429, code: 'budget_busy' });
+    const generate = vi.fn(async (...args) => {
+      if (args[4].task === 'detail' && refusals > 0) { refusals -= 1; throw busy(); }
+      return inner(...args);
+    });
+    const notes = [];
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, concurrency: 3, admissionRetryMs: 1,
+      onProgress: e => { if (e.phase === 'log') notes.push(e.entry.text); } });
+    expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(3);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+    const waits = notes.filter(text => /retrying in/.test(text));
+    expect(waits).toHaveLength(2);
+    for (const text of waits) {
+      expect(text).toMatch(/holding part of the shared budget/);
+      expect(text).not.toMatch(/every slot is busy/);
+    }
+  });
+
+  // A shared-budget refusal is also a 429, but waiting does not bring the budget back: the run stops with
+  // that reason instead of retrying for five minutes (2026-11-29: 13 tries, then the attempt-limit text).
+  it('stops on a shared-budget refusal instead of waiting and asking again', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const inner = fakeModel();
+    const refusal = Object.assign(new Error('The shared budget for this Site has been reached.'), { status: 429, code: 'budget_limit' });
+    const generate = vi.fn(async (...args) => {
+      if (args[4].task === 'detail') throw refusal;
+      return inner(...args);
+    });
+    const notes = [];
+    const run = runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, concurrency: 1, admissionRetryMs: 1,
+      onProgress: e => { if (e.phase === 'log') notes.push(e.entry.text); } });
+    await expect(run).rejects.toThrow(/shared budget/);
+    expect(generate.mock.calls.filter(c => c[4].task === 'detail')).toHaveLength(1);
+    expect(notes.join('\n')).not.toMatch(/retrying in|not admitted yet/);
+  });
 });
 
 // Streamed provider events reach onProgress from inside the parallel detail pool.

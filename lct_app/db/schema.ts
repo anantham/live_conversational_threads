@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { check, index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 // Private owner metadata only. R2 holds the bytes; no public listing is derived from this table.
 export const cloudFiles = sqliteTable('lct_cloud_files', {
@@ -148,3 +148,23 @@ export const audioReplayAttempts = sqliteTable('lct_audio_replay_attempts', {
   check('audio_replay_sequence_bound', sql`(${t.kind} = 'stt' and ${t.sequence} = 0 and ${t.phase} = 'start') or (${t.kind} = 'map' and ${t.sequence} >= 1 and ${t.sequence} <= 28 and ${t.phase} in ('periodic','final'))`),
   check('audio_replay_attempt_state', sql`${t.state} in ('reserved','dispatching','completed','uncertain')`),
   check('audio_replay_input', sql`${t.inputBytes} >= 0 and ${t.inputBytes} <= 131072 and ${t.sourceEndMs} >= 0`)]);
+
+// Shared-key spending ledger (sites/sharedBudget.js): one row per request that reaches a site key (a map
+// request, whatever number of models it tries, or a transcription session), reserved at an estimated cost
+// before the call and settled to the provider's reported cost after it, when one is reported.
+// The estimate is not a worst case (sites/README.md, "Shared USD budget"). Amounts and timestamps only; no
+// user content and no user identity.
+export const sharedBudgetLedger = sqliteTable('lct_shared_budget_ledger', {
+  id: text('id').primaryKey(),
+  kind: text('kind').notNull(),
+  provider: text('provider').notNull(),
+  createdAt: integer('created_at').notNull(),
+  reservedUsd: real('reserved_usd').notNull(),
+  actualUsd: real('actual_usd'),
+  settledAt: integer('settled_at'),
+}, (table) => [
+  index('idx_lct_shared_budget_created').on(table.createdAt),
+  check('lct_shared_budget_kind_check', sql`${table.kind} in ('map','stt')`),
+  check('lct_shared_budget_reserved_check', sql`${table.reservedUsd} >= 0`),
+  check('lct_shared_budget_actual_check', sql`${table.actualUsd} is null or ${table.actualUsd} >= 0`),
+]);
