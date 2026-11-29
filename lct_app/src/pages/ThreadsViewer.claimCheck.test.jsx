@@ -13,7 +13,7 @@
 //   itself, for opening, reactions, flags, boundary edits and speaker names; if it fails, the loss is still reported.
 // - A claim check whose save fails says so in a visible alert, not only inside the closed options menu.
 // The landscape canvas is replaced by buttons that call the viewer's own handlers; all content is synthetic.
-import { act, StrictMode } from 'react';
+import { act, StrictMode, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
@@ -181,9 +181,9 @@ it('drops a claim check from a map that is no longer open, even when another map
   expect(spies.remember.mock.calls.some(([saved]) => saved.epistemic?.factual_claims?.[0]?.external_evidence)).toBe(false);
 });
 
-const openOther = async () => {
+const openOther = async (title = 'Other map') => {
   await click('Open another file');
-  const other = { ...context.bundle, conversation_id: 'fixture-other-map', conversation_title: 'Other map' };
+  const other = { ...context.bundle, conversation_id: 'fixture-other-map', conversation_title: title };
   await act(async () => {
     const input = host.querySelector('input[type="file"]');
     const file = new File([JSON.stringify(other)], 'other.threads');
@@ -230,7 +230,7 @@ it.each(saves)('reports a failed late save of %s without changing the next map\'
   const alerts = [...host.querySelectorAll('[role="alert"]')].map(node => node.textContent);
   expect(alerts).toHaveLength(1);
   expect(alerts[0]).toContain(`“First map”`);
-  expect(alerts[0]).toContain('could not be saved');
+  expect(alerts[0]).toContain('failed after you left it');
   await click('Dismiss');
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
@@ -240,7 +240,7 @@ it('reports a failed late save when no map is open', async () => {
   const save = await startSave('stub react');
   await click('Open another file');
   await act(async () => save.reject(new Error('Synthetic storage failure')));
-  expect(host.querySelector('[role="alert"]').textContent).toContain('could not be saved');
+  expect(host.querySelector('[role="alert"]').textContent).toContain('failed after you left it');
 });
 
 it('attaches evidence only to the claim whose text was sent when a saved map has two with the same id', async () => {
@@ -319,4 +319,52 @@ it('reports a save that fails after the viewer was left', async () => {
   await act(async () => root.render(<LostSaveAlert />));
   await act(async () => save.reject(new Error('Synthetic storage failure')));
   expect(host.querySelector('[role="alert"]').textContent).toContain('“First map”');
+});
+
+it('keeps one notice for each map, even when two have the same title', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const first = await startSave('stub react');
+  await openOther('First map');
+  const second = failing();
+  spies.remember.mockImplementationOnce(() => second.promise);
+  await click('stub react');
+  await click('Open another file');
+  await act(async () => first.reject(new Error('Synthetic storage failure')));
+  await act(async () => second.reject(new Error('Synthetic storage failure')));
+  expect(host.querySelectorAll('[role="alert"] p')).toHaveLength(2);
+});
+
+// The copy on this device may be newer (the map was reopened), so the notice must not say it is gone.
+it('says only what a failed late save proves', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const save = await startSave('stub react');
+  await openOther();
+  await act(async () => save.reject(new Error('Synthetic storage failure')));
+  const text = host.querySelector('[role="alert"] p').textContent;
+  expect(text).toBe('A save of “First map” failed after you left it. Its copy on this device may be missing, or may lack what you last changed.');
+});
+
+// A page that is slow to appear: React then yields between committing it and running passive cleanups.
+const SlowPage = () => {
+  useLayoutEffect(() => { const start = performance.now(); while (performance.now() - start < 40); }, []);
+  return <p>Another page</p>;
+};
+
+it('reports a save that fails between the viewer leaving the page and its cleanup effects', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const save = await startSave('stub react');
+  // Outside act, React commits the removal in one task and runs passive cleanups in a later one. A
+  // mutation observer runs right after the commit, before them.
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  const removed = new Promise(resolve => {
+    const observer = new MutationObserver(() => { if (!host.querySelector('[aria-label="evidence"]')) { observer.disconnect(); save.reject(new Error('Synthetic storage failure')); resolve(); } });
+    observer.observe(host, { childList: true, subtree: true });
+  });
+  // jsdom leaves window.event set to the last click, and React runs a click's cleanups at once.
+  vi.stubGlobal('event', undefined);
+  root.render(<><SlowPage /><LostSaveAlert /></>);
+  await removed;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  expect(host.querySelector('[role="alert"]')?.textContent || '').toContain('“First map”');
 });

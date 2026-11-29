@@ -25,7 +25,8 @@ const claimText = claim => String(claim?.note || claim?.statement || '').trim();
 /**
  * The position of the one claim this id and text name, or -1. Maps saved before ids were unique can hold
  * several claims with one id; the text that was sent tells them apart, and if it cannot, none matches. A
- * claim with no written text is sent as its quote, which it does not hold, so only a lone id matches it.
+ * claim with no written text is sent as its quote, which it does not hold, so only a lone id matches it,
+ * and text tells claims with one id apart only when each of them has some.
  */
 export function findClaimIndex(bundle, claimId, text) {
   const claims = bundle?.epistemic?.factual_claims;
@@ -33,6 +34,7 @@ export function findClaimIndex(bundle, claimId, text) {
   const sent = String(text || '').trim();
   const matches = claims.flatMap((claim, i) => (String(claim.id) === String(claimId) ? [i] : []));
   if (matches.length === 1 && (!sent || !claimText(claims[matches[0]]))) return matches[0];
+  if (matches.length > 1 && matches.some(i => !claimText(claims[i]))) return -1;
   const exact = matches.filter(i => claimText(claims[i]) === sent);
   return exact.length === 1 ? exact[0] : -1;
 }

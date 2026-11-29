@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown, Rows3 } from "lucide-react";
 import PropTypes from "prop-types";
@@ -133,7 +133,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setBundle(next);
   }, []);
   // Leaving the viewer is a switch to no map: results that arrive afterwards are dropped.
-  useEffect(() => {
+  // A layout effect, because a passive cleanup can run after promises that settle once the page is gone.
+  useLayoutEffect(() => {
     onScreenRef.current = true;
     return () => {
       onScreenRef.current = false;

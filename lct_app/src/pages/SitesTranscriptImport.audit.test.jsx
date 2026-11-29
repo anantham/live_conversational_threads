@@ -2,8 +2,9 @@
 // - A decision made while an audit runs is kept when the audit's findings arrive; only new findings are added.
 // - Two decisions made before a render are both kept.
 // - An audit that answers after it was cancelled changes nothing.
+// - An audit that answers just as the panel leaves the page changes nothing either.
 // All content is synthetic.
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -50,7 +51,7 @@ beforeEach(async () => {
   await flush();
   act(() => [...host.querySelectorAll('section[aria-label="Map audit"] input[type="checkbox"]')][0].click());
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 const startAudit = async () => { await act(async () => buttons('Run audit')[0].click()); expect(runAudit).toHaveBeenCalledTimes(1); };
 // runMapAudit returns the map it started from plus its new findings.
 const finish = () => act(async () => { answer({ ...started.bundle, audit_signals: [...started.bundle.audit_signals, pending('s3')] }); });
@@ -95,4 +96,30 @@ it('changes nothing when a cancelled audit answers anyway', async () => {
   await finish();
   expect(ready.mock.calls).toHaveLength(before);
   expect(host.textContent).toContain('Audit cancelled. The map is unchanged.');
+});
+
+// A page that is slow to appear: React then yields between committing it and running passive cleanups.
+const SlowPage = () => {
+  useLayoutEffect(() => { const start = performance.now(); while (performance.now() - start < 40); }, []);
+  return <p>Another page</p>;
+};
+
+it('changes nothing when an audit answers between the panel leaving the page and its cleanup effects', async () => {
+  await startAudit();
+  const before = ready.mock.calls.length;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  const removed = new Promise(resolve => {
+    const observer = new MutationObserver(() => {
+      if (host.querySelector('section[aria-label="Map audit"]')) return;
+      observer.disconnect(); answer({ ...started.bundle, audit_signals: [pending('s3')] }); resolve();
+    });
+    observer.observe(host, { childList: true, subtree: true });
+  });
+  // jsdom leaves window.event set to the last click, and React runs a click's cleanups at once.
+  vi.stubGlobal('event', undefined);
+  root.render(<SlowPage />);
+  await removed;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  expect(ready.mock.calls).toHaveLength(before);
 });
