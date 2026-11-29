@@ -192,12 +192,15 @@ export function useAudioImport() {
                 : new AudioImportSession({ ...callbacks,
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
+        // OpenRouter is a router, so its ledger row names the model that received the audio. The other speech
+        // providers' rows keep the provider's own name.
+        const sttModel = provider === 'openrouter' ? session.model : provider;
         setNextSpeech(speechProviders[index + 1] || null);
         const sttStart = Date.now();
         try {
           words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
           recordSitesCostEntry({
-            provider, model: provider, kind: 'stt', conversationId: id,
+            provider, model: sttModel, kind: 'stt', conversationId: id,
             durationMs: Date.now() - sttStart, outcome: 'ok',
             audioSeconds: transcriptAudioSeconds(words),
           });
@@ -209,7 +212,7 @@ export function useAudioImport() {
         } catch (error) {
           if (error?.name !== 'AbortError') {
             recordSitesCostEntry({
-              provider, model: provider, kind: 'stt', conversationId: id,
+              provider, model: sttModel, kind: 'stt', conversationId: id,
               durationMs: Date.now() - sttStart, outcome: 'error', errorCode: error?.reason || 'stt_failed',
             });
           }

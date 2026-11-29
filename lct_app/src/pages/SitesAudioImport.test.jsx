@@ -617,7 +617,9 @@ function withOpenRouterAudio(reply) {
   });
 }
 const ledger = provider => readSitesCostEntries().filter(entry => entry.provider === provider)
-  .map(({ kind, outcome, errorCode }) => ({ kind, outcome, errorCode }));
+  .map(({ kind, model, outcome, errorCode }) => ({ kind, model, outcome, errorCode }));
+// OpenRouter is a router: its ledger row names the model that received the recording, not "openrouter" again.
+const OPENROUTER_AUDIO_MODEL = 'google/gemini-2.5-flash';
 
 // 2026-11-29 review (ORA-9): the cost ledger recorded every OpenRouter failure as 'stt_failed', so a bad key, a rate
 // limit and a timeout could not be told apart afterwards.
@@ -626,7 +628,9 @@ it('records why OpenRouter Audio failed in the cost ledger and gives the file to
   await mount('/import-audio', openRouterRuntime());
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   expect(fetch.mock.calls.filter(([path]) => path === OPENROUTER_AUDIO_URL)).toHaveLength(1);
-  expect(ledger('openrouter')).toEqual([{ kind: 'stt', outcome: 'error', errorCode: 'http' }]);
+  expect(ledger('openrouter')).toEqual([{ kind: 'stt', model: OPENROUTER_AUDIO_MODEL, outcome: 'error', errorCode: 'http' }]);
+  // Every other speech provider's row is recorded as before.
+  expect(ledger('soniox')).toEqual([{ kind: 'stt', model: 'soniox', outcome: 'ok', errorCode: undefined }]);
   expect(fixture.sessions).toHaveLength(1);
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
   expect(notice).toBe('OpenRouter Audio could not transcribe this file (OpenRouter audio transcription returned HTTP 429. Your original audio is preserved). '
@@ -644,7 +648,7 @@ it('finishes an OpenRouter Audio import whose reply carries an over-long speaker
   await mount('/import-audio', openRouterRuntime(['openrouter']));
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   expect([...container.querySelectorAll('[role=alert]')].map(node => node.textContent)).toEqual([]);
-  expect(ledger('openrouter')).toEqual([{ kind: 'stt', outcome: 'ok', errorCode: undefined }]);
+  expect(ledger('openrouter')).toEqual([{ kind: 'stt', model: OPENROUTER_AUDIO_MODEL, outcome: 'ok', errorCode: undefined }]);
   expect(posts.map(post => post.source.finalTokens)).toEqual([
     [{ text: 'Gardens need water.', speaker: speaker.slice(0, 128), startMs: 0, endMs: 2000 }]]);
   expect(container.textContent).toContain('Garden watering');
@@ -682,4 +686,25 @@ it('does not ask for consent to an unnamed provider while none is available', as
   await mount('/import-audio', openRouterRuntime(['soniox']));
   expect(container.textContent).toContain('Transcription unavailable');
   expect(consentText()).toContain('send this audio to a transcription provider (none is available right now) for transcription');
+});
+
+// The change above is for OpenRouter Audio alone. Gemini also has a model of its own; its row still reads 'gemini'.
+it('leaves the ledger row of a provider that is not a router as it was', async () => {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (String(path).startsWith('https://generativelanguage.googleapis.com/')) {
+      return response({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+        segments: [{ start: 0, end: 2, speaker: 'Speaker 1', text: 'Gardens need water.' }] }) }] } }] });
+    }
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+  await mount('/import-audio', { preferences: { speech: ['gemini'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { gemini: 'synthetic-gemini-key', anthropic: 'synthetic-map-key' } });
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(ledger('gemini')).toEqual([{ kind: 'stt', model: 'gemini', outcome: 'ok', errorCode: undefined }]);
 });
