@@ -12,8 +12,15 @@
 //   then is abandoned (its request cancelled) and reported as a gap, and the audio is kept.
 // - Fails closed: a configured address that is not allowed is refused by the health check, never
 //   swapped for the default host; redirects are refused.
-// - The server labels speakers per request, so a label is only meaningful within its slice. Labels are
-//   namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for each resumed part.
+// - With diarization the session sends one recording id with every slice (and with a retry), so the server
+//   can keep its speaker ids across slices. A reply that says it is tracked and names its tracker keeps the
+//   server's ids: as they are for the first tracker, under "tracker-N:" for each later one, because a server
+//   restart or an expired tracker reuses the numbers for different people. Any other reply is labelled per
+//   request, so its labels are namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for
+//   each resumed part. No id is sent without diarization, or when the browser cannot make one.
+// - With diarization, a passage whose reply names no speaker for it is marked as not identified, never
+//   'Speaker 1', which the panel shows exactly like the tracked speaker "1". The marker takes no prefix: it
+//   is one id in every slice and tracker, and the dynamics view recognises it by that exact id.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
