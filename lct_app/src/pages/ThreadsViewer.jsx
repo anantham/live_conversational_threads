@@ -685,6 +685,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       // A different map is shown now (switching cancels this pass): these lenses belong to the old one.
       if (mapEpochRef.current !== epoch) return false;
       const updated = withEpistemic(bundleRef.current, enriched.epistemic);
+      // A message about an earlier claim check does not describe these claims.
+      setClaimNotice("");
       commitEdit(updated);
       if (!privateMode && !publicId && !ephemeral) {
         persistEdit(updated, { saved: "Epistemic lenses saved on this device", failed: "Epistemic lenses are shown here but could not be saved." });

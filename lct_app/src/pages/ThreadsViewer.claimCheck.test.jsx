@@ -19,24 +19,26 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 
 const context = vi.hoisted(() => ({ bundle: null }));
-const spies = vi.hoisted(() => ({ remember: null, verify: null }));
+const spies = vi.hoisted(() => ({ remember: null, verify: null, lenses: null }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () => ({}),
   useLocation: () => ({ pathname: '/view', search: '', state: { threadsBundle: context.bundle, remember: true, sourceName: 'fixture.threads' } }) }));
 vi.mock('../contexts/SitesRuntimeContext', () => ({ useSitesRuntime: () => ({
   preferences: { map: ['anthropic'], models: { anthropic: 'claude-test' } }, keys: { anthropic: 'synthetic-map-key' } }) }));
 vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
   ...(await importOriginal()), verifyFactualClaim: (...args) => spies.verify(...args) }));
+vi.mock('../services/cloud/epistemicPipeline.js', () => ({ runEpistemicAnalysis: (...args) => spies.lenses(...args) }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => false }));
 vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (...args) => spies.remember(...args),
   getThreadsLibraryRecord: () => null, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: () => {} }));
-vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ bundle, nodes, onAddReaction, onVerifyClaim, onFlagNode, onBoundaryCorrection, onOpenVisit, overflowMenu }) => (
+vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ bundle, nodes, onAddReaction, onVerifyClaim, onFlagNode, onBoundaryCorrection, onOpenVisit, onRunEpistemic, overflowMenu }) => (
   <div>
     {overflowMenu}
     <button type="button" onClick={() => onVerifyClaim('claim-1', 'The garden needs water.')}>stub verify</button>
     <button type="button" onClick={() => onAddReaction({ nodeId: nodes[0].id, kind: 'revisit' })}>stub react</button>
     <button type="button" onClick={() => onOpenVisit({ utteranceId: 'utterance-0001' })}>stub source</button>
+    <button type="button" onClick={() => onRunEpistemic()}>stub lenses</button>
     <button type="button" onClick={() => onFlagNode(nodes[0].id, 'misfiled')}>stub flag</button>
     <button type="button" onClick={() => onBoundaryCorrection({ kind: 'split', sourceNodeId: 'garden', splitUtteranceId: 'utterance-0002' })}>stub split</button>
     <output aria-label="reactions">{(bundle.reaction_markers || []).length}</output>
@@ -68,6 +70,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   spies.remember = vi.fn(async () => ({ id: 'fixture-saved' }));
   spies.verify = vi.fn();
+  spies.lenses = vi.fn();
   dismissLostSaves();
   context.bundle = { ...createRecordingThreads({ ...source, graph }).bundle, conversation_title: 'First map',
     epistemic: { cruxes: [], normative_assumptions: [], factual_claims: [{ id: 'claim-1', node_id: 'garden', note: 'The garden needs water.' }] } };
@@ -406,4 +409,19 @@ it('reports a save that fails between the viewer leaving the page and its cleanu
   await new Promise(resolve => setTimeout(resolve, 20));
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   expect(host.querySelector('[role="alert"]')?.textContent || '').toContain('“First map”');
+});
+
+it('clears a refusal when the lenses are run again, and keeps it when that run fails', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  context.bundle.epistemic.factual_claims.push({ ...context.bundle.epistemic.factual_claims[0] });
+  const lenses = { cruxes: [], normative_assumptions: [], factual_claims: [{ id: 'claim-1', node_id: 'garden', note: 'The garden needs water.' }], analyzed_at: '2026-11-29T11:00:00Z' };
+  spies.lenses.mockRejectedValueOnce(new Error('Synthetic refusal')).mockResolvedValue({ epistemic: lenses });
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub verify');
+  await click('stub lenses');
+  expect(alerts().some(text => text.includes('Nothing was sent'))).toBe(true);
+  await click('stub lenses');
+  expect(spies.lenses).toHaveBeenCalledTimes(2);
+  expect(alerts().some(text => text.includes('Nothing was sent'))).toBe(false);
 });
