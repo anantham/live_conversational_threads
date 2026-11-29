@@ -170,6 +170,20 @@ describe('renaming a speaker in the live transcript', () => {
     expect(labels()).toEqual(['Speaker 1', 'Speaker 2', 'Speaker not identified']);
   });
 
+  // Review fix, 2026-11-29: the M5 numbers speakers again after its tracker is reset, and the session keeps
+  // those ids apart with an internal 'tracker-N:' prefix. The prefix itself is not for the screen.
+  it('labels speakers numbered again after a tracker reset without showing the internal prefix', async () => {
+    const reset = { ...transcript, finalTokens: [
+      transcript.finalTokens[0],
+      { text: ' Back again.', speaker: 'tracker-1:1', startMs: 1000, endMs: 1500 },
+      { text: ' Later still.', speaker: 'tracker-2:1', startMs: 1600, endMs: 2000 },
+      { text: ' One slice alone.', speaker: 'segment-4:1', startMs: 2100, endMs: 2400 },
+      { text: ' A slice with no speakers asked for.', speaker: 'segment-5:Speaker 1', startMs: 2500, endMs: 2900 },
+    ] };
+    await render(panel({ transcript: reset }));
+    expect(labels()).toEqual(['Speaker 1', 'Speaker 1 · after reset 1', 'Speaker 1 · after reset 2', 'Speaker 1 · part 4', 'Speaker 1 · part 5']);
+  });
+
   it('keeps plain labels when renaming is not offered', async () => {
     await render(panel());
     expect(labels()).toEqual(['Speaker 1', 'Speaker 2', 'Speaker 1']);
