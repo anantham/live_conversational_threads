@@ -21,6 +21,23 @@ Browser half of the shared-budget review, built against the Worker contract anot
 - **Evidence.** Each behaviour was red first; mutations per behaviour are listed in the commit messages. Focused test files only (the machine was loaded); eslint clean on touched files. The full suite was not run on this branch.
 - **Left open:** `ISSUES.md`, "Left open by the shared-budget browser fixes". `useAudioImport.js` is unchanged on purpose: it reads map status just before its single map call and keeps none, so it has nothing to latch.
 - **Docs:** `tests/intent/sites-shared-budget.md` gained "What the pages say and do". `lct_app/sites/README.md` still needs `budget_busy` under "Refusals" (the Worker branch owns that file).
+## 2026-11-29 16:10 IST — Follow-up to #283's final review: live-checks backstop, M5 intervals, tests
+
+Branch `fix/consolidation-review-followup` from `main` (`5b9a7f1e`). #283's last two code commits (`74a13150`, `88a9d7da`) were reviewed after CI (Gemini `gemini-4-argon-high`, NO-GO); the owner merged knowing that and asked for this follow-up.
+
+- `lct_app/src/services/cloud/liveChecksRunner.js`: the backstop for an unexpected error keeps the finished analysis and verified claims, names the check that stopped, turns the spinner off, waits for checks still in flight, and gives back claims it never sent. The result is marked `crashed`; `nextLiveChecksFailure` records it so the page does not start the run again on settle, and `standingLiveChecksFailure` forgets a failure once the checks change. A real `Set` can reach the backstop (an error whose `message` throws); I had told the owner the trigger was impossible, which was wrong.
+- `lct_app/src/pages/SitesNewConversation.jsx`: uses both helpers. Also fixes bugs that were there before: turning a failed check off and on again did not retry it while another check stayed on, and its message stayed on screen. Turning a check off while claims were being checked could leave the rest unchecked for good: the stopped run gives them back only when its last call ends, so the page now decides again then.
+- `lct_app/src/services/cloud/m5TailnetFileSession.js`: an interval with a missing, empty, boolean or sentinel start is not trusted (`Number(null)` is 0); a start up to 0.5 s before zero is held at zero. A text-only reply that was diarized is "Speaker not identified", not "Speaker 1".
+- Declined: a speaker label on a blank passage still counts as diarization, so its unlabelled neighbour stays "Speaker not identified". Pinned by a test.
+- Tests: `SitesNewConversation.liveChecksCrash.test.jsx` (new, real runner, 9 cases; 8 are red on `main`, the ninth guards against an unwanted restart), cases in the three existing files, and the overlap count beside an unidentified passage. Independent review: Gemini `gemini-4-argon-high`, two rounds on code-only packets, both NO-GO; their findings were fixed or answered on the PR. The answers to round two have NOT been reviewed: Gemini's quota ran out (about 102 h) and Grok returned 402. Mutation checks: 35 of 35 turn a test red.
+
+## 2026-11-29 14:40 IST — The Meet page gets the shared page header
+
+Branch `fix/meet-page-header`, on top of PR #283's branch (`c387d9ab`). Finishes the one-page-header work (PR #273), which left Meet out until PR #270 landed.
+
+- `lct_app/src/pages/SitesMeetings.jsx` (`MeetingEntry`): the icon-only "Back to conversation" arrow, its own h1 and description become `PageHeader` (Home on the left; a "New conversation" link keeps the old way to `/new`). Page ground and column width match the other standalone pages. The closed line sits between the header and the form. No change to joining, consent, closure or error handling. `/meeting/:id` keeps its recorder toolbar.
+- `SitesMeetings.test.jsx`: one new test (header, Home and New conversation targets, one h1, order of header, closed line and form); fails on the old page. Intent: `tests/intent/sites-meetings.md`.
+- Observed, not changed: `SitesAccessPanel` hides nothing here, but its floating Sign in chip can cover part of a page at phone width until you scroll; `pb-32` leaves room at the end, as on the other pages.
 
 ## 2026-11-29 02:40 IST — Consolidation: codex/anthropic-sites 5311280a merged; fourth and fifth review rounds fixed
 
@@ -11482,3 +11499,11 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 2026-11-28 · PR 278 follow-up. FluidAudio main.swift marks JSON responses no-store, including health success and model-loading replies for all origins. The service README describes the limit of the CORS allowlist and a header regression check. No change to origin authorization or the live LaunchAgent.
 
 2026-11-28 · Fresh review identified a late write from an older tab after legacy database removal. localConversationStore.js now upgrades the old cache to an empty version 2, and the retention browser check exercises a delayed version 1 open after deletion.
+
+## 2026-11-29 — A run cancelled between calls rejects (branch fix/cancelled-run-abort, from #283's c387d9ab)
+
+- Source: follow-up review of `3a22e9da` (agy `gemini-4-hydrogen-high`, packet sha256 `9219c836…`). `runSegments` could leave its loop on an abort between two calls without recording it, so a cancelled run returned its partial map as finished. Older than `3a22e9da` (already in #263). Reproduced on `c387d9ab`; it needs an abort from a microtask, so a click should not reach it.
+- Fix: `glanceDetailPipeline.js` records the abort before leaving the loop.
+- Tests: the cancel case, and the pacing wait stopping when another call fails (fake clock; behaviour added in `3a22e9da` without a test). Each fails with its code undone.
+- Not changed: present-but-empty `usage` (reply and attempt counts come from the same `usageOf`, so nothing is lost) and `sleep(0)` ignoring an abort (no caller passes 0).
+- Review of `699f36a3` (agy `gemini-4-hydrogen-high`, packet sha256 `f0a3681f…`): SAFE, one low finding (the cancel test did not check the kept partial map); assertion added.

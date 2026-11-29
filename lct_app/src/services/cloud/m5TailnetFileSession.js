@@ -142,18 +142,25 @@ export async function probeM5TailnetEndpoint(url = DEFAULT_M5_TAILNET_URL, { tok
   }
 }
 
+// A time in seconds, or NaN. Number() alone reads null, '' and false as 0, which would turn a missing start into
+// "from the beginning" and credit a speaker with time nobody said was theirs.
+const seconds = value => (typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN);
+
+// A diarizer may place its first frame slightly before zero. Anything earlier is a sentinel or a fault, not a time.
+const EARLY_START_SECONDS = 0.5;
+const intervalStart = value => { const start = seconds(value); return start >= -EARLY_START_SECONDS ? Math.max(0, start) : NaN; };
+
 /**
  * The diarization intervals a reply can be trusted for: each names a speaker (numeric 0 stays "0") and has a real
- * time range. Shared by the transcript (whether the reply is diarized) and the session (the intervals it keeps),
+ * time range inside the recording (a start a little before zero is held at zero). Shared by the transcript (whether the reply is diarized) and the session (the intervals it keeps),
  * so the two cannot disagree. An interval with no speaker cannot say who held the floor; calling it "1" would
  * credit a real speaker.
  */
 export function diarizationIntervals(payload) {
   if (!Array.isArray(payload?.diarization)) return [];
   return payload.diarization
-    .filter(d => d && normalizeSpeakerId(d.speaker)
-      && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
-    .map(d => ({ speaker: normalizeSpeakerId(d.speaker), start: Number(d.start), end: Number(d.end) }));
+    .map(d => ({ speaker: normalizeSpeakerId(d?.speaker), start: intervalStart(d?.start), end: seconds(d?.end) }))
+    .filter(d => d.speaker && Number.isFinite(d.start) && Number.isFinite(d.end) && d.end > d.start);
 }
 
 const segmentSpeaker = row => [row?.speaker, row?.speaker_id, row?.speaker_label].map(normalizeSpeakerId).find(Boolean) || '';
@@ -188,7 +195,9 @@ export function parseM5Segments(payload, { diarizationRequested = false } = {}) 
   if (timed.length) return timed;
   const fallbackText = typeof payload?.text === 'string' ? payload.text.trim() : '';
   if (!fallbackText) return [];
-  return [{ text: fallbackText, speaker: nobodyNamed, startMs: 0, endMs: 0 }];
+  // The same rule as for a timed passage (main, #290): a reply that was diarized has not said who spoke this
+  // text; one that names nobody at all follows what its caller asked for.
+  return [{ text: fallbackText, speaker: unlabelled, startMs: 0, endMs: 0 }];
 }
 
 export class M5TailnetFileSession {

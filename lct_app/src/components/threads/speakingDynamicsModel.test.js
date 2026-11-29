@@ -401,6 +401,7 @@ describe("speakingDynamicsModel", () => {
         { speakerDisplayNames: { "1": "Maya", "2": "Devon" } },
       );
       expect(res.overlaps).toHaveLength(1);
+      expect(res.totalOverlaps).toBe(1); // the count too: an unattributed passage must not zero it
       expect(res.overlaps[0]).toMatchObject({ incomingSpeaker: "Devon", priorSpeaker: "Maya", continuedBy: "Devon" });
     });
 
