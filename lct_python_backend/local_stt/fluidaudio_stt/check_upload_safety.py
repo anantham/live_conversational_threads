@@ -31,6 +31,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -59,8 +60,9 @@ def report(passed, name, detail):
 
 
 class Reply:
-    def __init__(self, status, body, elapsed, error=None):
+    def __init__(self, status, body, elapsed, error=None, head=b""):
         self.status, self.body, self.elapsed, self.error = status, body, elapsed, error
+        self.head = head.decode(errors="replace").lower()
 
     def json(self):
         try:
@@ -75,9 +77,11 @@ class Reply:
         return f"HTTP {self.status} in {self.elapsed:.1f} s: {self.body[:160].decode(errors='replace')!r}"
 
 
-def exchange(target, head, body=b"", timeout=60):
+def exchange(target, head, body=b"", timeout=60, patient=True):
     """Send one request and read the whole reply. A server may answer before the body has been sent (a
-    refusal), so a failed send still goes on to read."""
+    refusal), so a failed send still goes on to read. With patient=False it behaves as ordinary clients do
+    (Python's http.client, curl): the body is sent in full before anything is read, and a failed send is the
+    end of it."""
     started = time.monotonic()
     data, error = b"", None
     try:
@@ -86,6 +90,8 @@ def exchange(target, head, body=b"", timeout=60):
                 sock.sendall(head + body)
             except OSError as failure:
                 error = f"send: {failure}"
+                if not patient:
+                    raise
             sock.settimeout(max(0.1, timeout - (time.monotonic() - started)))
             while True:
                 chunk = sock.recv(65536)
@@ -99,10 +105,10 @@ def exchange(target, head, body=b"", timeout=60):
     parts = head_bytes.split(b" ", 2)
     if len(parts) < 2 or not parts[1].isdigit():
         return Reply(None, data, elapsed, error or "connection closed without a reply")
-    return Reply(int(parts[1]), reply_body, elapsed, error)
+    return Reply(int(parts[1]), reply_body, elapsed, error, head_bytes)
 
 
-def upload(target, filename, data, fields=None, timeout=60):
+def upload(target, filename, data, fields=None, timeout=60, origin=None, patient=True):
     boundary = "check" + uuid.uuid4().hex
     body = b""
     for key, value in (fields or {}).items():
@@ -110,8 +116,9 @@ def upload(target, filename, data, fields=None, timeout=60):
     body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
              "Content-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
     head = (f"POST {PATH} HTTP/1.1\r\nHost: {target[0]}:{target[1]}\r\nConnection: close\r\n"
-            f"Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {len(body)}\r\n\r\n").encode()
-    return exchange(target, head, body, timeout)
+            + (f"Origin: {origin}\r\n" if origin else "")
+            + f"Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {len(body)}\r\n\r\n").encode()
+    return exchange(target, head, body, timeout, patient)
 
 
 def healthy(target):
@@ -242,10 +249,13 @@ def check_empty_audio(target, args, assets):
 
 def check_oversized(target, args, assets):
     size = (args.max_upload_mb + 1) * 1024 * 1024
-    reply = upload(target, "big.wav", bytes(size), timeout=120)
+    reply = upload(target, "big.wav", bytes(size), timeout=120, origin="https://page.example", patient=False)
     alive, _ = healthy(target)
     report(reply.status == 413 and alive, "oversized_upload_refused",
            f"{args.max_upload_mb + 1} MiB upload (limit {args.max_upload_mb} MiB) -> {reply.describe()}; server alive after: {alive}")
+    report("access-control-allow-origin:" in reply.head, "oversized_refusal_readable_by_a_page",
+           "the 413 carries the CORS header a browser page needs to read it"
+           if "access-control-allow-origin:" in reply.head else f"the refusal has no Access-Control-Allow-Origin: {reply.head!r}")
 
 
 def check_overlong(target, args, assets):
@@ -261,10 +271,11 @@ def check_overlong(target, args, assets):
            f"{seconds} s of silence as WebM/Opus, {os.path.getsize(webm)} bytes -> {reply.describe()}")
     if args.log:
         time.sleep(0.3)
-        cut = [line for line in log_since(args, before).splitlines() if "decoded" in line]
-        expected = f"decoded {args.max_audio_seconds + 1} s"
-        report(bool(cut) and expected in cut[-1], "conversion_stops_at_the_limit",
-               f"server log should say '{expected}': {cut[-1][-110:] if cut else 'no line with the decoded length'}")
+        found = re.findall(r"(\d+) s of audio", log_since(args, before))
+        converted = int(found[-1]) if found else None
+        report(converted is not None and args.max_audio_seconds < converted <= args.max_audio_seconds + 60,
+               "conversion_stops_at_the_limit",
+               f"the server log says it converted {converted} s of the {seconds} s upload (limit {args.max_audio_seconds} s)")
 
 
 def child_pids(pid):

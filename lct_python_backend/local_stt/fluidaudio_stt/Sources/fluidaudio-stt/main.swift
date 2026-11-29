@@ -62,6 +62,20 @@ let bindAddress: in_addr = {
     return parsed
 }()
 
+/// Largest request body accepted, in bytes (FLUIDAUDIO_STT_MAX_UPLOAD_MB, default 512). The body is held in
+/// memory about three times over while it is parsed and stored, so this is also what bounds that.
+/// The browser clients send at most 20 MiB; other callers upload whole recordings as 16 kHz mono WAV, about
+/// 110 MiB an hour, so the default has room for the four hours below.
+let maxUploadBytes = wholeNumberSetting("FLUIDAUDIO_STT_MAX_UPLOAD_MB", default: 512, allowed: 1...4096) * 1024 * 1024
+
+/// Longest audio transcribed, in seconds (FLUIDAUDIO_STT_MAX_AUDIO_SECONDS, default four hours). The decoded
+/// samples are held in memory (about 230 MiB an hour, more than once), and a few megabytes of compressed
+/// silence can decode to days.
+let maxAudioSeconds = wholeNumberSetting("FLUIDAUDIO_STT_MAX_AUDIO_SECONDS", default: 4 * 3600, allowed: 1...86400)
+
+/// Largest request line plus headers read before the request is refused.
+let maxRequestHeadBytes = 64 * 1024
+
 /// Where the server listens, for the log.
 let listenText = "\(bindSetting ?? "0.0.0.0"):\(port)\(bindSetting == nil ? " (every interface)" : "")"
 
@@ -256,6 +270,11 @@ func transcodeToWav(from input: URL, to output: URL) -> TranscodeOutcome {
         // Input options: read plain files only, and only as one of the container formats above.
         "-protocol_whitelist", "file", "-format_whitelist", transcodeFormats,
         "-i", input.path,
+        // Output option: stop writing one second past the length limit. That is enough to see the upload is
+        // too long without decoding, and putting on disk, the rest of it. The limit is on bytes written
+        // (16 kHz, 16-bit, mono = 32000 a second), because -t counts timestamps, and those can start late
+        // or early: -t came out 7 ms short on WebM/Opus.
+        "-fs", "\((maxAudioSeconds + 1) * 32000)",
         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", output.path,
     ]
     let exited = DispatchSemaphore(value: 0)
@@ -553,6 +572,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         log("transcribe: \(uploadName) is not audio this server can decode")
         return jsonResponse(415, "Unsupported Media Type", ["error": "the upload is not audio this server can decode"])
     }
+    let audioSeconds = Double(audio.length) / audio.processingFormat.sampleRate
+    guard audioSeconds <= Double(maxAudioSeconds) else {
+        log("transcribe: refused \(uploadName): \(Int(audioSeconds)) s of audio, over the \(maxAudioSeconds) s limit")
+        return jsonResponse(413, "Content Too Large",
+                            ["error": "the audio is longer than this server accepts", "max_audio_seconds": maxAudioSeconds])
+    }
 
     // Run ASR and (optionally) diarization concurrently.
     let asrBox = ResultBox<ASRResult>()
@@ -667,17 +692,155 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     }
 }
 
+// MARK: - Connections (bounded reads)
+
+struct RequestHeadTooLarge: Error {}
+
+/// One accepted connection, read with limits.
+///
+/// Swifter's own connection loop (HttpServerIO) is not used. For every request it allocates the whole declared
+/// Content-Length before it reads a byte of the body and before any route runs (HttpParser.readBody ->
+/// Socket.read(length:)), and it reads header lines with no limit. One request head naming a huge length
+/// stopped the process: "Fatal error: failed to allocate 9000000000000000000 bytes". Swifter's parser, router
+/// and reply types are still used; the parser reads through this subclass, the one place both reads can be
+/// bounded without changing Swifter.
+final class BoundedSocket: Socket {
+    let descriptor: Int32
+    /// The Content-Length this request declared, when it is over `maxUploadBytes`. Its body is never read.
+    private(set) var refusedContentLength: Int?
+    private var headBytesRead = 0
+
+    init(descriptor: Int32) {
+        self.descriptor = descriptor
+        super.init(socketFileDescriptor: descriptor)
+    }
+
+    /// Swifter reads the request line and the headers through here, a byte at a time.
+    override func read() throws -> UInt8 {
+        headBytesRead += 1
+        guard headBytesRead <= maxRequestHeadBytes else { throw RequestHeadTooLarge() }
+        return try super.read()
+    }
+
+    /// Swifter reads the body through here, asking for the declared Content-Length in one piece.
+    override func read(length: Int) throws -> [UInt8] {
+        guard length <= maxUploadBytes else {
+            refusedContentLength = length
+            return []
+        }
+        return try super.read(length: length)
+    }
+}
+
+struct SocketBodyWriter: HttpResponseBodyWriter {
+    let socket: Socket
+    func write(_ file: String.File) throws { try socket.writeFile(file) }
+    func write(_ data: [UInt8]) throws { try socket.writeUInt8(data) }
+    func write(_ data: ArraySlice<UInt8>) throws { try socket.writeUInt8(data) }
+    func write(_ data: NSData) throws { try socket.writeData(data) }
+    func write(_ data: Data) throws { try socket.writeData(data) }
+}
+
+/// Send one reply; every connection carries one request and is then closed, as it was under Swifter (which
+/// kept a connection open only for replies with a body of known length, and this server's are all `.raw`).
+/// `requestUnread`: the request was refused without reading all of it. The client is then usually still
+/// sending, and closing on it at once turns the refusal it should read into a connection reset. So the reply
+/// is followed by a short wait that throws away what arrives: at most 10 s, or 1 s of silence.
+func reply(_ response: HttpResponse, on socket: BoundedSocket, requestUnread: Bool) {
+    var head = "HTTP/1.1 \(response.statusCode) \(response.reasonPhrase)\r\n"
+    for (name, value) in response.headers().merging(["Connection": "close"], uniquingKeysWith: { _, close in close }) {
+        head += "\(name): \(value)\r\n"
+    }
+    do {
+        try socket.writeUTF8(head + "\r\n")
+        if case .raw(_, _, _, let writeBody?) = response { try writeBody(SocketBodyWriter(socket: socket)) }
+    } catch {
+        log("could not send a \(response.statusCode) reply: \(error)")
+        return
+    }
+    guard requestUnread else { return }
+    shutdown(socket.descriptor, SHUT_WR)
+    var patience = timeval(tv_sec: 1, tv_usec: 0)
+    setsockopt(socket.descriptor, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+    let giveUp = Date().addingTimeInterval(10)
+    var discarded = [UInt8](repeating: 0, count: 64 * 1024)
+    while Date() < giveUp, Darwin.read(socket.descriptor, &discarded, discarded.count) > 0 {}
+}
+
+func serve(_ socket: BoundedSocket) {
+    defer { socket.close() }
+    let request: HttpRequest
+    do {
+        request = try HttpParser().readHttpRequest(socket)
+    } catch is RequestHeadTooLarge {
+        log("refused a request whose head is over \(maxRequestHeadBytes) bytes")
+        reply(jsonResponse(431, "Request Header Fields Too Large",
+                           ["error": "the request head is larger than this server accepts", "max_head_bytes": maxRequestHeadBytes]),
+              on: socket, requestUnread: true)
+        return
+    } catch {
+        return  // the client left, or what it sent is not HTTP: there is nobody to answer
+    }
+    if let declared = socket.refusedContentLength {
+        log("refused an upload of \(declared) bytes, over the \(maxUploadBytes)-byte limit")
+        let refusal = withCORS { _ in
+            jsonResponse(413, "Content Too Large",
+                         ["error": "the upload is larger than this server accepts", "max_upload_bytes": maxUploadBytes])
+        }
+        reply(refusal(request), on: socket, requestUnread: true)
+        return
+    }
+    let (params, handler) = server.dispatch(request)
+    request.params = params
+    reply(handler(request), on: socket, requestUnread: false)
+}
+
+/// Listen on the configured address and port, or stop: there is nothing useful to do without them.
+func openListener() -> Int32 {
+    let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard listener >= 0 else { refuseToStart("could not create the listening socket: \(String(cString: strerror(errno)))") }
+    // Lets a restart take the port back while connections of the previous run are still closing.
+    var reuse: Int32 = 1
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = port.bigEndian
+    address.sin_addr = bindAddress
+    let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    guard bound == 0 else { refuseToStart("failed to bind \(listenText): \(String(cString: strerror(errno)))") }
+    guard listen(listener, SOMAXCONN) == 0 else { refuseToStart("failed to listen on \(listenText): \(String(cString: strerror(errno)))") }
+    return listener
+}
+
+/// Accept for as long as the process lives. Each connection is served on a background queue, as under Swifter.
+func acceptConnections(on listener: Int32) {
+    while true {
+        let client = accept(listener, nil, nil)
+        guard client >= 0 else {
+            // Swifter stopped accepting for good on the first error. A connection that vanished is routine;
+            // anything else (out of file descriptors) is said, and after a pause the loop goes on.
+            if errno != EINTR && errno != ECONNABORTED {
+                log("accept failed: \(String(cString: strerror(errno)))")
+                usleep(100_000)
+            }
+            continue
+        }
+        Socket.setNoSigPipe(client)
+        DispatchQueue.global(qos: .background).async { serve(BoundedSocket(descriptor: client)) }
+    }
+}
+
 // MARK: - Startup
 
-// Start the HTTP server immediately so /health is reachable while models load.
-do {
-    // bindSetting was checked where bindAddress is set: Swifter binds every interface for a value it cannot parse.
-    server.listenAddressIPv4 = bindSetting
-    try server.start(port, forceIPv4: true)
-    log("fluidaudio-stt listening on http://\(listenText)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
-} catch {
-    refuseToStart("failed to bind \(listenText): \(error)")
-}
+// Listen immediately so /health is reachable while models load.
+let listener = openListener()
+log("fluidaudio-stt listening on http://\(listenText)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
+log("limits: upload \(maxUploadBytes / (1024 * 1024)) MiB, audio \(maxAudioSeconds) s, conversion \(transcodeTimeoutSeconds) s; "
+    + (ffmpegPath().map { "ffmpeg at \($0)" } ?? "NO ffmpeg found: WebM and anything else CoreAudio cannot open will be refused"))
+Thread.detachNewThread { acceptConnections(on: listener) }
 
 // Step 1: Load diarizer models (downloads from HuggingFace on first run,
 // uses local cache thereafter). Block main thread here so enforceOffline is
