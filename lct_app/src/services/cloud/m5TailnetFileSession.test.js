@@ -60,6 +60,39 @@ describe('m5TailnetFileSession', () => {
       expect(speakers(parseM5Segments(payload))).toEqual(['Speaker 1']);
     });
 
+    // 2026-11-29 (#283 final review): Number(null) and Number('') are 0, so a missing start became "from the beginning"
+    // and credited a speaker with time nobody said was theirs. The case above passed only because 0 > 0 is false.
+    it.each([
+      ['a missing start', { end: 5 }], ['a null start', { start: null, end: 5 }], ['an empty start', { start: '', end: 5 }],
+      ['a blank start', { start: '  ', end: 5 }], ['a boolean start', { start: false, end: 5 }], ['a list start', { start: [], end: 5 }],
+      ['a null end', { start: 0, end: null }], ['a boolean end', { start: 0, end: true }], ['an unreadable end', { start: 0, end: 'later' }],
+      ['an endless interval', { start: 0, end: Infinity }], ['an interval wholly before the recording', { start: -5, end: -1 }],
+      ['an interval that ends at the start', { start: -5, end: 0 }], ['a sentinel start', { start: -1, end: 5 }],
+      ['a start far before the recording', { start: -60, end: 5 }], ['a start with no limit', { start: -Infinity, end: 5 }],
+      ['a start just past the allowance', { start: -0.51, end: 5 }],
+    ])('does not trust an interval with %s', (_label, times) => {
+      expect(diarizationIntervals({ diarization: [{ speaker: '1', ...times }] })).toEqual([]);
+    });
+
+    it('keeps real times: numbers, numeric text, and an early start held at zero', () => {
+      expect(diarizationIntervals({ diarization: [
+        { speaker: '1', start: 0, end: 2.5 }, { speaker: '2', start: '3', end: ' 4.5 ' }, { speaker: '1', start: -0.02, end: 1 },
+      ] })).toEqual([{ speaker: '1', start: 0, end: 2.5 }, { speaker: '2', start: 3, end: 4.5 }, { speaker: '1', start: 0, end: 1 }]);
+    });
+
+    it('does not credit Speaker 1 with a text-only reply that was diarized', () => {
+      const payload = { text: 'Hello there.', diarization: [{ speaker: '1', start: 0, end: 2 }, { speaker: '2', start: 2, end: 4 }] };
+      expect(parseM5Segments(payload)).toEqual([{ text: 'Hello there.', speaker: UNATTRIBUTED_SPEAKER, startMs: 0, endMs: 0 }]);
+      expect(speakers(parseM5Segments({ text: 'Hello.', segments: [{ start: 0, end: 1, speaker: '1', text: ' ' }] }))).toEqual([UNATTRIBUTED_SPEAKER]);
+    });
+
+    // Reviewed and kept: a speaker label on a blank passage still shows the reply was diarized, so the unlabelled
+    // passage beside it has no known speaker. Calling it Speaker 1 would be a guess.
+    it('counts a label on a blank passage as diarization', () => {
+      const tokens = parseM5Segments({ segments: [{ start: 0, end: 1, speaker: '1', text: ' ' }, { start: 1, end: 5, text: 'Hello.' }] });
+      expect(speakers(tokens)).toEqual([UNATTRIBUTED_SPEAKER]);
+    });
+
     it('marks them as not identified instead of inventing Speaker 1', () => {
       const tokens = parseM5Segments({
         segments: [

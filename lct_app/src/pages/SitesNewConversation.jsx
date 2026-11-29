@@ -1,7 +1,7 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { decideLiveChecks, shouldStopLiveChecksRun, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
+import { decideLiveChecks, nextLiveChecksFailure, shouldStopLiveChecksRun, standingLiveChecksFailure, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
 import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -447,6 +447,12 @@ export default function SitesNewConversation() {
   useEffect(() => {
     latestMap.current = map;
     liveWantsNow.current = { wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck };
+    const standing = standingLiveChecksFailure(failedLiveCheck.current, liveWantsNow.current);
+    if (failedLiveCheck.current && !standing) {
+      // The checks changed after a failure: it no longer applies, and neither does its message.
+      failedLiveCheck.current = null;
+      setLiveChecksStatus(status => ({ ...status, error: '' }));
+    }
     if (!wantEpistemicChecks && !liveFactCheck) {
       // Turning every live check off stops a run in flight: it must not keep spending or editing the map.
       failedLiveCheck.current = null;
@@ -484,7 +490,9 @@ export default function SitesNewConversation() {
     liveChecksRun.current = run;
     liveChecksController.current = controller;
     // A facts-only run after a failed analysis of this transcript keeps that failure visible.
-    const carriedError = !decision.checkFallacies && failedLiveCheck.current?.length === decision.length ? failedLiveCheck.current.message || '' : '';
+    const carried = !decision.checkFallacies && failedLiveCheck.current?.length === decision.length ? failedLiveCheck.current : null;
+    // Read when a status arrives: the failure may have been dropped while this run was working.
+    const carriedError = () => (carried && failedLiveCheck.current === carried ? carried.message || '' : '');
     void runParallelLiveChecks({
       source: recordingArtifact.source,
       bundle: map,
@@ -508,18 +516,18 @@ export default function SitesNewConversation() {
         failedLiveCheck.current = null;
       },
       onStatus: status => {
-        if (alive.current && !controller.signal.aborted) setLiveChecksStatus(carriedError && !status.error ? { ...status, error: carriedError } : status);
+        if (alive.current && !controller.signal.aborted) setLiveChecksStatus({ ...status, error: status.error || carriedError() });
       },
     }).then(result => {
       const current = liveChecksRun.current === run;
       if (current) liveChecksRun.current = null;
-      // A failed analysis is not retried for this transcript until the transcript grows or the checks change
-      // after the failure, so it is recorded against the checks wanted now, not when the run started.
-      if (!controller.signal.aborted && decision.checkFallacies && result.epistemicError) {
-        failedLiveCheck.current = { length: decision.length, ...liveWantsNow.current, message: result.epistemicError };
+      // Recorded against the checks wanted now, not when the run started (nextLiveChecksFailure).
+      if (!controller.signal.aborted) {
+        failedLiveCheck.current = nextLiveChecksFailure(failedLiveCheck.current, { decision, result, wants: liveWantsNow.current });
       }
-      // Checks turned on while this run was in flight may still have work (decideLiveChecks waits for it).
-      if (current && alive.current) setLiveChecksSettled(n => n + 1);
+      // Checks turned on while this run was in flight may still have work (decideLiveChecks waits for it). So may a run
+      // the user stopped: it gives its unfinished claims back only now, after the page decided without them.
+      if (alive.current && !liveChecksRun.current) setLiveChecksSettled(n => n + 1);
     });
   }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update, liveChecksSettled]);
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);
