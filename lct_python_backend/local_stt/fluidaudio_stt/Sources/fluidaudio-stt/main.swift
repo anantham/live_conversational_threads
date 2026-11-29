@@ -553,7 +553,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 // Start the HTTP server immediately so /health is reachable while models load.
 do {
     server.listenAddressIPv4 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
-    try server.start(port, forceIPv4: true)
+    // Swifter's default priority is `.background`, and it applies to the accept
+    // loop, to every request handler and to the recognizer and diarizer tasks the
+    // handlers start. macOS gives background work the least CPU, so on a busy
+    // machine requests stalled and /health stopped answering. Someone is waiting
+    // on each of these replies, which is what `.userInitiated` means.
+    try server.start(port, forceIPv4: true, priority: .userInitiated)
     log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
 } catch {
     log("FATAL: failed to bind port \(port): \(error)")

@@ -7,6 +7,8 @@ mlx-whisper STT server, but backed by **FluidAudio's Parakeet TDT 0.6b v3** ASR
 - Port: **5096** (the whisper server on **5095** is untouched — fully isolated).
 - Engine: `fluidaudio-parakeet`, model `parakeet-tdt-0.6b-v3`.
 - Models loaded **once at startup** (warm, persistent); never per request.
+- Requests are handled at user-initiated priority. The HTTP library's default is
+  background priority, which stalls requests (and `/health`) when the Mac is busy.
 - Network egress disabled at runtime (`DownloadUtils.enforceOffline = true`):
   if a model file is missing it fails loudly rather than hitting HuggingFace.
 
