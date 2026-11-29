@@ -260,3 +260,171 @@ describe("rankNodeEvidence", () => {
     expect(rank(nodes, [], "a")).toEqual([]);
   });
 });
+
+// The approved rule, one clause at a time (tests/intent/ranked-evidence.md). Word lists share no
+// words with the titles unless a case says so, so only the clause under test can decide.
+describe("the approved ranking rule", () => {
+  const filler = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
+  /** Lines u1, u11, u21 … with nine turns of "Mm." after each, so spread never applies. */
+  const far = (...texts) => texts.flatMap((text, i) => [line(`u${1 + 10 * i}`, text), ...Array.from({ length: 9 }, (_, j) => line(`u${2 + 10 * i + j}`, "Mm."))]);
+  const node = (id, ids, extra = {}) => ({ id, node_name: "Zebra", summary: "", source_ref: { utterance_ids: ids }, ...extra });
+  const top = (nodes, utterances, id = "arc", options = { limit: 1 }) => rank(nodes, utterances, id, options).map((l) => l.utteranceId);
+  /** An arc over one topic per mark; topic i cites u(1 + 10i). */
+  const arcOf = (marks, lines) => ({
+    nodes: [node("arc", []), ...marks.map((salience, i) => node(`t${i}`, [`u${1 + 10 * i}`], { parent_id: "arc", ...(salience === undefined ? {} : { salience }) }))],
+    utterances: far(...lines),
+  });
+  const order = (marks, lines) => {
+    const { nodes, utterances } = arcOf(marks, lines);
+    // Each line's place in the ranking: the limit at which it first appears.
+    const seen = [];
+    for (let limit = 1; limit <= lines.length; limit += 1) {
+      for (const l of rank(nodes, utterances, "arc", { limit })) if (!seen.includes(l.salience)) seen.push(l.salience);
+    }
+    return seen;
+  };
+
+  it("ranks core, then supporting, then aside, even when the lower tier shares the title's words and is longer and earlier", () => {
+    const same = filler(8);
+    expect(order(["aside", "supporting", "core"], [`zebra ${filler(30)}`, `zebra ${filler(20)}`, same])).toEqual(["core", "supporting", "aside"]);
+  });
+
+  it("ranks an unmarked line with supporting: below core and above aside, overlap deciding between the two", () => {
+    const pick = (marks, lines) => { const { nodes, utterances } = arcOf(marks, lines); return top(nodes, utterances); };
+    const strong = `zebra ${filler(30)}`;
+    const weak = filler(8);
+    expect(pick([undefined, "core"], [strong, weak])).toEqual(["u11"]);
+    expect(pick(["aside", undefined], [strong, weak])).toEqual(["u11"]);
+    expect(pick(["supporting", undefined], [weak, strong])).toEqual(["u11"]);
+    expect(pick([undefined, "supporting"], [weak, strong])).toEqual(["u11"]);
+  });
+
+  it("treats an unknown salience value as unmarked", () => {
+    const { nodes, utterances } = arcOf(["toString", "aside", "core"], [filler(8), `zebra ${filler(30)}`, filler(8)]);
+    const ranked = rank(nodes, utterances, "arc", { limit: 3 });
+    expect(ranked.map((l) => l.salience)).toEqual([null, "aside", "core"]);
+    expect(top(nodes, utterances, "arc", { limit: 2 })).toEqual(["u1", "u21"]);
+  });
+
+  it("takes the nearest mark: a card's own mark over its parent's, and the parent's when it has none", () => {
+    const utterances = far(filler(8), `zebra ${filler(30)}`);
+    const nodes = [
+      node("arc", [], { salience: "core" }),
+      node("own", ["u11"], { parent_id: "arc", salience: "aside" }),
+      node("inherits", ["u1"], { parent_id: "arc" }),
+    ];
+    expect(top(nodes, utterances)).toEqual(["u1"]);
+    expect(rank(nodes, utterances, "arc").map((l) => l.salience)).toEqual(["core", "aside"]);
+  });
+
+  it("walks every unmarked parent up to the nearest mark", () => {
+    const utterances = far(`zebra ${filler(30)}`, filler(8));
+    const nodes = [
+      node("top", []), node("aside", [], { parent_id: "top", salience: "aside" }), node("core", [], { parent_id: "top", salience: "core" }),
+      node("a1", [], { parent_id: "aside" }), node("a2", ["u1"], { parent_id: "a1" }),
+      node("c1", [], { parent_id: "core" }), node("c2", ["u11"], { parent_id: "c1" }),
+    ];
+    expect(rank(nodes, utterances, "top").map((l) => l.salience)).toEqual(["aside", "core"]);
+    expect(top(nodes, utterances, "top")).toEqual(["u11"]);
+    // Also when the card itself sits two levels below the mark.
+    expect(rank(nodes, utterances, "c2")[0].salience).toBe("core");
+  });
+
+  it("takes a line's best mark among supporting and core citers, in either order", () => {
+    const utterances = far(filler(8), `zebra ${filler(30)}`);
+    for (const marks of [["core", "supporting"], ["supporting", "core"], ["aside", "supporting"], ["supporting", "aside"]]) {
+      const nodes = [node("arc", []), node("x", ["u1"], { parent_id: "arc", salience: marks[0] }), node("y", ["u1"], { parent_id: "arc", salience: marks[1] }), node("z", ["u11"], { parent_id: "arc", salience: "aside" })];
+      expect(rank(nodes, utterances, "arc")[0].salience).toBe(marks.includes("core") ? "core" : "supporting");
+      expect(top(nodes, utterances)).toEqual(["u1"]);
+    }
+  });
+
+  it("ranks by how many title and summary words a line shares, before its length", () => {
+    const utterances = far(filler(30), `zebra ${filler(20)}`, `zebra yonder ${filler(8)}`, `zebra yonder river ${filler(8)}`);
+    const nodes = [node("n", ["u1", "u11", "u21", "u31"], { summary: "Yonder river" })];
+    expect(top(nodes, utterances, "n")).toEqual(["u31"]);
+    expect(top(nodes, utterances, "n", { limit: 2 })).toEqual(["u21", "u31"]);
+    expect(top(nodes, utterances, "n", { limit: 3 })).toEqual(["u11", "u21", "u31"]);
+  });
+
+  it("counts a word once however often the line repeats it, and reads the title as well as the summary", () => {
+    const repeated = far(`zebra zebra zebra ${filler(8)}`, `zebra river ${filler(9)}`);
+    expect(top([node("n", ["u1", "u11"], { summary: "river" })], repeated, "n")).toEqual(["u11"]);
+    const titled = far(filler(9), `zebra ${filler(8)}`);
+    expect(top([node("n", ["u1", "u11"])], titled, "n")).toEqual(["u11"]);
+    // Older maps name a node with `title`.
+    expect(top([node("n", ["u1", "u11"], { node_name: undefined, title: "Zebra" })], titled, "n")).toEqual(["u11"]);
+  });
+
+  it("gives a shared stopword or filler no weight", () => {
+    const utterances = far(`with their about um ${filler(6)}`, filler(12));
+    expect(top([node("n", ["u1", "u11"], { node_name: "With their um", summary: "about" })], utterances, "n")).toEqual(["u11"]);
+  });
+
+  it("prefers the longer line when salience and overlap tie, up to 40 words", () => {
+    const pick = (first, second) => top([node("n", ["u1", "u11"])], far(filler(first), filler(second)), "n");
+    expect(pick(8, 9)).toEqual(["u11"]);
+    expect(pick(39, 40)).toEqual(["u11"]);
+    // Past 40 words, length says nothing more and transcript order decides.
+    expect(pick(40, 41)).toEqual(["u1"]);
+    expect(pick(41, 90)).toEqual(["u1"]);
+    // Fillers are not length.
+    expect(top([node("n", ["u1", "u11"])], far(`um uh er ah ${filler(7)}`, filler(8)), "n")).toEqual(["u11"]);
+  });
+
+  it("keeps transcript order for lines that tie on everything, whatever order they are cited in", () => {
+    const utterances = far(...Array(4).fill(filler(9)));
+    expect(top([node("n", ["u31", "u21", "u11", "u1"])], utterances, "n")).toEqual(["u1"]);
+    expect(top([node("n", ["u31", "u21", "u11", "u1"])], utterances, "n", { limit: 2 })).toEqual(["u1", "u11"]);
+  });
+
+  it("drops a line of exactly five words and keeps one of six", () => {
+    const utterances = far(filler(5), filler(6));
+    expect(top([node("n", ["u1", "u11"])], utterances, "n", undefined)).toEqual(["u11"]);
+  });
+
+  // Ten rows, strength set by length: spread works on position in the transcript, not on strength.
+  const rows = (lengths) => lengths.map((n, i) => line(`u${i + 1}`, n ? filler(n) : "Mm."));
+  const all = (lengths) => rows(lengths).filter((_, i) => lengths[i]).map((u) => u.id);
+  const spread = (lengths, limit) => top([node("n", all(lengths))], rows(lengths), "n", limit ? { limit } : {});
+
+  it("skips lines one or two turns from a chosen line, before or after it, and takes one three turns away", () => {
+    expect(spread([0, 0, 0, 20, 19, 0, 0, 0, 0, 10], 2)).toEqual(["u4", "u10"]);
+    expect(spread([0, 0, 0, 20, 0, 19, 0, 0, 0, 10], 2)).toEqual(["u4", "u10"]);
+    expect(spread([0, 0, 0, 20, 0, 0, 19, 0, 0, 10], 2)).toEqual(["u4", "u7"]);
+    expect(spread([10, 0, 0, 0, 0, 0, 0, 19, 20, 0], 2)).toEqual(["u1", "u9"]);
+    expect(spread([10, 0, 0, 0, 0, 0, 19, 0, 20, 0], 2)).toEqual(["u1", "u9"]);
+    expect(spread([10, 0, 0, 0, 0, 19, 0, 0, 20, 0], 2)).toEqual(["u6", "u9"]);
+  });
+
+  it("keeps clear of every chosen line, not only the strongest or the latest", () => {
+    // u2 is next to u1, the strongest, and far from u9, chosen after it.
+    expect(spread([30, 28, 0, 0, 10, 0, 0, 0, 29, 0], 3)).toEqual(["u1", "u5", "u9"]);
+    // u10 is far from u1 but next to u9, which is already chosen; u5 is clear of both.
+    expect(spread([30, 0, 0, 0, 10, 0, 0, 0, 29, 28], 3)).toEqual(["u1", "u5", "u9"]);
+  });
+
+  it("counts distance in transcript turns, uncited ones included", () => {
+    // Uncited turns separate these lines; counted among cited lines alone, u4 would be too close.
+    expect(spread([20, 0, 0, 19, 0, 0, 8, 0, 0, 9], 2)).toEqual(["u1", "u4"]);
+  });
+
+  it("fills a short first pass with the best remaining lines, not the earliest", () => {
+    expect(spread([8, 9, 30, 10, 11], 2)).toEqual(["u3", "u5"]);
+    expect(spread([8, 9, 30, 29, 10, 0, 0, 0, 0, 0], 3)).toEqual(["u3", "u4", "u5"]);
+  });
+
+  it("shows three by default, strongest three when all are spread out", () => {
+    const utterances = far(...[8, 12, 9, 11, 10].map(filler));
+    const ids = [0, 1, 2, 3, 4].map((i) => `u${1 + 10 * i}`);
+    expect(top([node("n", ids)], utterances, "n", {})).toEqual(["u11", "u31", "u41"]);
+  });
+
+  it("labels a line without a time by its turn, as passages do", () => {
+    const utterances = [line("u1", "Mm."), line("u2", "Mm."), { id: "u3", speaker_id: "s1", text: filler(9) }];
+    const nodes = [node("n", ["u3"])];
+    const [visit] = buildSpatialLandscape(nodes, { utterances }).sourceVisitsById.get("n");
+    expect(rank(nodes, utterances, "n")[0]).toMatchObject({ label: "Turn 3", startSeconds: visit.startSeconds });
+    expect(visit.label).toBe("Turn 3");
+  });
+});
