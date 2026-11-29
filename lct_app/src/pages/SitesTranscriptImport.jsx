@@ -6,7 +6,7 @@ import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import RecordingConversationMap from '../components/recording/RecordingConversationMap.jsx';
 import LiveConversationGraph from '../components/recording/LiveConversationGraph.jsx';
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
-import { configuredMapRoutes, getOrderedMapStatus, mapUnavailableReason, sharedBudgetNotice, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
+import { configuredMapRoutes, getOrderedMapStatus, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetRefusal, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { driveTimestampUrl, formatClock } from '../services/cloud/geminiNotesParser.js';
 import { readTranscriptFile } from '../services/cloud/pdfTranscriptReader.js';
@@ -258,6 +258,12 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       } else {
         appendLog(`Stopped: ${cause?.message || 'error'}`);
         setPipelineError(cause?.message || 'Multi-tier pipeline did not finish.');
+        // Setup can say yes for a run the shared budget then refuses (a long transcript reserves more than
+        // the check tests). Stop inviting the same run until "Check again". A refusal that clears by itself
+        // (other requests holding the budget) does not do this.
+        if (isSharedBudgetRefusal(cause)) {
+          setReadiness(current => current?.routes === routes && current.status ? { ...current, status: afterSharedBudgetRefusal(current.status) } : current);
+        }
       }
     } finally {
       abortRef.current = null;

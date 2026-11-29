@@ -46,6 +46,12 @@ export const isSharedBudgetBusy = error => error?.code === 'budget_busy';
 export const mapUnavailableReason = status => !status?.enabled || status.available ? null
   : status.sharedBudget === false ? 'budget' : 'capacity';
 /**
+ * A checked status after a request was refused for the shared budget for good. Status tests the smallest
+ * request, so it can say yes for a request the budget then refuses (a long transcript reserves more). The
+ * page keeps this reading, and so stops inviting the same call, until it checks setup again.
+ */
+export const afterSharedBudgetRefusal = status => status ? { ...status, available: false, sharedBudget: false } : status;
+/**
  * What a page says when the shared budget is the reason. The status routes do not say whether the budget is
  * used up or paused, so the sentence covers both. The personal-key sentence needs the Site's own word that
  * it accepts personal keys (the ordered map status carries it; a provider route's own status does not).

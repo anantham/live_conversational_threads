@@ -3,6 +3,10 @@
 //   the attempt-limit sentence ("unresolved attempts may need owner review"), which is untrue for a budget;
 // - the personal-key sentence appears only when the Site says it accepts personal keys;
 // - when capacity is the reason, the capacity sentence stays as it was.
+// Latch (review round 8, STATUS-BAND, browser half): status tests the smallest request, so it can say yes for
+// a request the budget then refuses. After such a refusal the panel stops inviting the same call (button
+// disabled, budget sentence shown) until setup is checked again. A "budget_busy" refusal and an admission
+// refusal clear by themselves, so they must not latch.
 // Synthetic words and settings only; the Worker is a fetch stub that answers with the documented status shapes.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -25,6 +29,10 @@ const providerStatus = extra => ({ backend: 'openrouter', enabled: true, availab
 let root, container, replies;
 const flush = async (times = 12) => { for (let i = 0; i < times; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 2)); }); };
 const sentences = () => [...container.querySelectorAll('p')].map(node => node.textContent).join('\n');
+const alertText = () => container.querySelector('[role=alert]')?.textContent || '';
+const permission = () => [...container.querySelectorAll('label')].find(node => node.textContent.includes('I have permission')).querySelector('input');
+const generateCalls = path => fetch.mock.calls.filter(([url]) => url === path);
+const NOTICE = /shared budget for this Site has been reached or is paused/;
 const button = text => [...container.querySelectorAll('button')].find(node => node.textContent.includes(text));
 async function mount(runtime) {
   await act(async () => root.render(<SitesRuntimeContext.Provider value={runtime}><MemoryRouter>
@@ -86,5 +94,62 @@ describe('the map panel says why a set-up route is unavailable', () => {
     await mount(null);
     expect(sentences()).toMatch(/Shared generation capacity is unavailable/);
     expect(sentences()).not.toMatch(/shared budget/);
+  });
+});
+
+describe('the map panel after a request is refused for the shared budget', () => {
+  async function refusedClick(runtime, generatePath, statusPath, statusReply, refusal) {
+    replies[statusPath] = statusReply;
+    replies[generatePath] = () => json(...refusal);
+    await mount(runtime);
+    await act(async () => permission().click());
+    expect(button('Generate conversation map').disabled).toBe(false);
+    await act(async () => button('Generate conversation map').click());
+    await flush();
+  }
+
+  it('stops inviting the same call and says why, until setup is checked again', async () => {
+    await refusedClick(siteOnly, '/api/cloud/map/generate', '/api/cloud/map/status', () => json(orderedStatus({})),
+      [{ error: 'server text', code: 'budget_limit', personal_keys: true }, 429]);
+    expect(alertText()).toMatch(/shared budget for this Site has been reached, so nothing was sent/);
+    expect(button('Generate conversation map').disabled).toBe(true);
+    expect(sentences()).toMatch(NOTICE);
+    expect(sentences()).toMatch(/personal API key in Settings is not affected/);
+    // A disabled button sends nothing: one request in all.
+    await act(async () => button('Generate conversation map').click());
+    await flush();
+    expect(generateCalls('/api/cloud/map/generate')).toHaveLength(1);
+
+    await act(async () => button('Retry generation setup').click());
+    await flush();
+    expect(generateCalls('/api/cloud/map/status')).toHaveLength(2);
+    expect(button('Generate conversation map').disabled).toBe(false);
+    expect(sentences()).not.toMatch(NOTICE);
+  });
+
+  it.each(['budget_invalid', 'budget_unavailable'])('latches on a paused budget too (%s)', async code => {
+    await refusedClick(siteOnly, '/api/cloud/map/generate', '/api/cloud/map/status', () => json(orderedStatus({})),
+      [{ error: 'server text', code }, 503]);
+    expect(alertText()).toMatch(/paused/);
+    expect(button('Generate conversation map').disabled).toBe(true);
+    expect(sentences()).toMatch(NOTICE);
+  });
+
+  it('latches on a provider route as well', async () => {
+    await refusedClick(null, '/api/cloud/openrouter/generate', '/api/cloud/openrouter/status', () => json(providerStatus({})),
+      [{ error: 'server text', code: 'budget_limit' }, 429]);
+    expect(button('Generate conversation map').disabled).toBe(true);
+    expect(sentences()).toMatch(NOTICE);
+    expect(sentences()).not.toMatch(/personal API key/);
+  });
+
+  it.each([
+    ['other shared requests hold part of the budget', { error: 'server text', code: 'budget_busy' }, /Other shared requests are in progress/],
+    ['admission refuses', { error: 'server text', code: 'attempt_limit' }, /shared generation limit is reached or another attempt is starting/],
+  ])('does not latch when %s, because waiting helps', async (_name, body, sentence) => {
+    await refusedClick(siteOnly, '/api/cloud/map/generate', '/api/cloud/map/status', () => json(orderedStatus({})), [body, 429]);
+    expect(alertText()).toMatch(sentence);
+    expect(button('Generate conversation map').disabled).toBe(false);
+    expect(sentences()).not.toMatch(NOTICE);
   });
 });

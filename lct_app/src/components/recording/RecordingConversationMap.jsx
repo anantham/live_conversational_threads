@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import PropTypes from 'prop-types';
-import { describeModelRoute, getRecordingMapStatus, generateRecordingMap, getOrderedMapStatus, generateOrderedRecordingMap, configuredMapRoutes, mapUnavailableReason, sharedBudgetNotice, MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
+import { describeModelRoute, getRecordingMapStatus, generateRecordingMap, getOrderedMapStatus, generateOrderedRecordingMap, configuredMapRoutes, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetRefusal, MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
 import { useCloudTask } from '../../hooks/useCloudTask.js';
 import PublicTaskStatus from '../PublicTaskStatus.jsx';
@@ -109,7 +109,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   async function generate(fromTimer = false) {
     if (fromTimer && (!automatic || attempts.current >= maxAutoAttempts)) { setAutomatic(false); return; }
     if (stopSignal?.aborted || !consent || !status?.enabled || !status.available || activity || generating.current || saving) return;
-    const requestedSource = source;
+    const requestedSource = source, requestedSelection = routeSelection;
     generating.current = true;
     onMapAttempt?.();
     lastAttempt.current = Date.now();
@@ -142,6 +142,12 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     else {
       // Nothing was mapped, so a later retry or the final update on Stop must still see these words as new.
       lastText.current = mappedText.current;
+      // Status tests the smallest request, so it can say yes for a request the shared budget then refuses.
+      // Stop inviting the same call until setup is checked again. A refusal that clears by itself (other
+      // requests holding the budget, admission) does not do this.
+      if (isSharedBudgetRefusal(response.error)) {
+        setStatus(current => current?.selection === requestedSelection ? { ...current, data: afterSharedBudgetRefusal(current.data) } : current);
+      }
       setAutomatic(false); setError(response.outcome === 'cancelled' || response.outcome === 'timeout' ? interrupted : response.error.message);
     }
   }

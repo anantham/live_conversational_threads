@@ -3,6 +3,9 @@
 //   when that is the reason (with the personal-key sentence only on a Site that accepts personal keys),
 //   otherwise capacity. Before, the panel showed nothing at all;
 // - "Check again" reads setup again, so a budget that has come back enables the button without a reload.
+// Latch (review round 8, STATUS-BAND, browser half): status can say yes for a run the budget then refuses
+// (a long transcript reserves more than status tests). After such a refusal "Build map" stays disabled with
+// the budget sentence until setup is checked again. A "budget_busy" refusal clears by itself and does not latch.
 // The real browser client and the real pipeline run; the Worker is a fetch stub with the documented shapes.
 // Synthetic words only.
 import { act } from 'react';
@@ -97,5 +100,48 @@ describe('the transcript-import panel says why "Build map" is disabled', () => {
     expect(calls('/api/cloud/map/status')).toHaveLength(2);
     expect(button('Build map').disabled).toBe(false);
     expect(text()).not.toMatch(/shared budget/);
+  });
+});
+
+describe('the transcript-import panel after a run is refused for the shared budget', () => {
+  const alertText = () => [...host.querySelectorAll('[role=alert]')].map(node => node.textContent).join(' ');
+  const NOTICE = /shared budget for this Site has been reached or is paused/;
+  async function refusedRun(refusal) {
+    replies['/api/cloud/map/status'] = () => json(status({}));
+    replies['/api/cloud/map/generate'] = () => json(...refusal);
+    await mount();
+    await act(async () => consent().click());
+    expect(button('Build map').disabled).toBe(false);
+    await act(async () => button('Build map').click());
+    await flush(20);
+  }
+
+  it('stops inviting the same run and says why, until setup is checked again', async () => {
+    await refusedRun([{ error: 'server text', code: 'budget_limit', personal_keys: true }, 429]);
+    expect(alertText()).toMatch(/shared budget for this Site has been reached, so nothing was sent/);
+    expect(button('Build map').disabled).toBe(true);
+    expect(text()).toMatch(NOTICE);
+    await act(async () => button('Build map').click());
+    await flush();
+    expect(calls('/api/cloud/map/generate')).toHaveLength(1);
+
+    await act(async () => button('Check again').click());
+    await flush();
+    expect(button('Build map').disabled).toBe(false);
+    expect(text()).not.toMatch(NOTICE);
+  });
+
+  it('latches on a paused budget too', async () => {
+    await refusedRun([{ error: 'server text', code: 'budget_invalid' }, 503]);
+    expect(alertText()).toMatch(/paused/);
+    expect(button('Build map').disabled).toBe(true);
+    expect(text()).toMatch(NOTICE);
+  });
+
+  it('does not latch when other shared requests hold part of the budget, because waiting helps', async () => {
+    await refusedRun([{ error: 'server text', code: 'budget_busy' }, 429]);
+    expect(alertText()).toMatch(/Other shared requests are in progress/);
+    expect(button('Build map').disabled).toBe(false);
+    expect(text()).not.toMatch(NOTICE);
   });
 });
