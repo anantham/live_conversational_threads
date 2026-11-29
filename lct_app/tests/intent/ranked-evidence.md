@@ -78,16 +78,21 @@ rule below on 2026-11-27.
   from the card it was on (`hoveredId`), open or not.
 - **Focus is read from the document, not inferred from blur**, since a focused control that is removed,
   hidden or disabled reports none (the "+2 visits" expander, a claim's buttons, the boundary menu). A
-  removed one is noticed before the next draw, a hidden or disabled one just after it.
+  removed one is noticed before the next draw, a hidden or disabled one just after it. Known gap: a
+  pointer that jumps off the card within about 10 to 20 ms of clicking a control that removes itself
+  leaves the card open until it next crosses the cards (ISSUES.md, 2026-11-29).
 - **Opening and closing never take focus away.** Lines close only in a card that does not hold focus:
   the pointer or arrow keys going elsewhere, a focus change within the card, or the window losing focus
   leave them open. Focus can still be lost to the page for other reasons, as on main: a control that
   removes itself, drilling or paging. The card then closes as if focus had left it.
 - **Keyboard order.** Focusing the title opens them; Tab reaches them after the title and before the
   passages, and Shift+Tab from the next card reaches them too.
-- **Opening one never moves what the pointer is on.** While a reader has a card open, the stage keeps
-  its resting top and grows downward. It centres itself again when the cards, the lens or the stage's
-  size change.
+- **Pointing at a card never moves it, and closing a card never moves what the pointer is on.** While a
+  reader has a card open, the stage keeps its resting top and grows downward, and kept space covers
+  closing. It centres itself again when the cards, the lens or the stage's size change, and takes the
+  resting top again if the size comes back while the card is still open. Not covered: in a stacked
+  stage, opening a card above the pointer with the arrow keys or focus pushes the pointed card down by
+  the lines' height (ISSUES.md, 2026-11-29).
 - **Without hover** (`hover: none`) they sit behind a "Key lines" button with `aria-expanded`, closed at
   first on every card, a lone one or a lens match included. Taps and focus on the card don't open them;
   only the button does, and focus stays on it. A card with no key lines has no button.

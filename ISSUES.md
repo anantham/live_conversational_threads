@@ -3528,3 +3528,10 @@ Reported by a fresh reviewer of `82ad73e2` through the coordinating session, unl
 - **`useHeldTop` reads the computed style on every render** while nothing is held. Cost not measured. Next step: read it in the handlers that open a card.
 - **Safari's computed `margin-top` for an `auto` margin** may be a length or `auto`; if `auto`, the pin does nothing and the title moves on hover. Not checked. Next step: measure `offsetTop` against the container instead.
 - **The pager label wraps to one word a line on a phone** ("1–3 / of / 4" in four rows at 375 px). Seen here; the footer is main's.
+
+## 2026-11-29 — Key lines: two limits found in the review of `6358fa21` (PR #280)
+
+Both reported by a fresh reviewer through the coordinating session and reproduced here in Chromium (Playwright, a temporary map). Neither blocks; neither is fixed in #280.
+
+- **A jump off the card right after a control removes itself leaves it open and pinned** until the pointer next crosses the cards. Click "+2 visits", then move straight off the card: the reviewer saw 6 of 6 stuck at 0 ms, 2 of 6 at 10 ms, 0 of 18 at 30 ms or more and 0 of 12 for a glide; here 6 of 6 at 0 ms, 1 of 6 at 10 ms, 0 of 6 each at 30 and 100 ms. Cause (reviewer's, consistent with the code): the `mouseout` goes to the detached button, so React fires no `mouseleave`; `pointed` in `useActiveCards.js` stays stale and `focusIsOn` restores it. Main misses the same event, where it only changes opacity. Next step: check the pointer's real position, or `:hover`, when a removal is noticed.
+- **Opening a card above the pointer moves what it is on.** Stacked at 500 px with the pointer on the second card, ArrowLeft, or focus on the first card's title, opens the first card and moves the second's title down 237 px (408 to 645 here). Kept space covers closing only, and the held top only the stage. Next step: scroll the stage by the same amount, or leave it: the reader pressed a key to go there.
