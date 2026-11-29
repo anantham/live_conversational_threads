@@ -3,8 +3,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, posix } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { exportSiteSource } from '../../../sites/export-source.mjs';
 import { copySiteStorageMetadata } from '../../../sites/storage-packaging.mjs';
@@ -28,12 +28,13 @@ function fixture() {
     'sites/worker.js', 'sites/vite.config.mjs', 'sites/frontend.config.mjs', 'sites/build.mjs', 'sites/asset-limits.mjs',
     'sites/storage-packaging.mjs', 'sites/storage.js', 'sites/storagePolicy.js', 'sites/storageRecovery.js',
     'sites/publicThreads.js', 'sites/publicThreadsPolicy.js',
-    'sites/soniox.js', 'sites/sonioxPolicy.js', 'sites/serviceHealth.js',
-    'sites/openRouter.js', 'sites/openRouterPolicy.js', 'sites/openRouterIO.js',
+    'sites/soniox.js', 'sites/sonioxPolicy.js', 'sites/serviceHealth.js', 'sites/personalProviderCheck.js',
+    'sites/openRouter.js', 'sites/openRouterPolicy.js', 'sites/openRouterIO.js', 'sites/anthropic.js', 'sites/anthropicDiagnostics.js', 'sites/streamParser.js',
     'sites/auth.js', 'sites/authPolicy.js',
     'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
     'sites/hostedAttendee.js', 'sites/hostedTrial.js',
     'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
+    'sites/youtubeImport.js', 'sites/buildInfo.js',
     'db/schema.ts', 'drizzle.config.ts',
     'src/main.jsx', 'src/index.css', 'src/services/serverless/prompts.json',
   ]) file(name);
@@ -48,6 +49,45 @@ function fixture() {
 }
 
 describe('Site source export public API', () => {
+  // The fixture tests below use made-up files, so they cannot notice a real server module that the
+  // export list forgot (sites/youtubeImport.js was missing on 2026-11-28). Walk the real import graph.
+  it('exports every module the real Worker and build import', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lct-sites-real-export-'));
+    scratch.push(root);
+    const source = fileURLToPath(new URL('../../../', import.meta.url));
+    const output = join(root, 'export');
+    exportSiteSource(source, output);
+    const missing = [];
+    const seen = new Set();
+    // build.mjs reaches the two Vite configs through file URLs, not imports, so start from them too.
+    const queue = ['sites/worker.js', 'sites/build.mjs', 'sites/frontend.config.mjs', 'sites/vite.config.mjs'];
+    while (queue.length) {
+      const name = queue.pop();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (!existsSync(join(output, name))) { missing.push(name); continue; }
+      const text = readFileSync(join(source, name), 'utf8');
+      for (const [, spec] of text.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+        let target = posix.normalize(posix.join(posix.dirname(name), spec));
+        if (!/\.(?:[cm]?jsx?|json)$/.test(target)) target += '.js';
+        queue.push(target);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(20);
+    expect(missing).toEqual([]);
+  });
+
+  it('stamps the build identity into the export without touching the source tree', async () => {
+    const { source, output } = fixture();
+    const buildInfo = { sha: 'c'.repeat(40), branch: 'main', channel: 'production', dirty: false, exportedAt: '2026-11-28T18:00:00.000Z' };
+    expect(exportSiteSource(source, output, { buildInfo }).buildInfo).toEqual(buildInfo);
+    const stamped = execFileSync(process.execPath, ['--input-type=module', '-e',
+      'const m = await import(process.argv[1]); console.log(JSON.stringify(m.BUILD_INFO));',
+      pathToFileURL(join(output, 'sites/buildInfo.js')).href], { encoding: 'utf8' });
+    expect(JSON.parse(stamped)).toEqual(buildInfo);
+    expect(readFileSync(join(source, 'sites/buildInfo.js'), 'utf8')).toBe('fixture-source');
+  });
+
   it('exports required app source and only the approved public asset', () => {
     const { source, output, file } = fixture();
     for (const name of [

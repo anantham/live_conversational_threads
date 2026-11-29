@@ -218,7 +218,7 @@ An earlier reading in this study said a map had misread the guest as struggling 
 
 ## Review
 
-Gemini 4 Argon (High) via Antigravity (`agy --mode plan --model gemini-4-argon-high`), packet on stdin: this note, the measurement log, per-map granularity counts, the harness and code excerpts. "Gemini 4 Argon (High)" is the model requested. Which model answered, and what else agy loaded, were not verified for rounds 1–3: `--model` selects a model, and the runs kept no record beyond the reply. Round 1 (packet sha256 fb6fd192…): NO-GO. This version adopts its findings:
+Gemini 4 Argon (High) via Antigravity (`agy --mode plan --model gemini-4-argon-high`), packet on stdin: this note, the measurement log, per-map granularity counts, the harness and code excerpts. "Gemini 4 Argon (High)" is the model requested. Which model answered, and what else agy loaded, were not verified for rounds 1–3: `--model` only selects a model, and agy's own logs for those runs were not examined. Round 1 (packet sha256 fb6fd192…): NO-GO. This version adopts its findings:
 
 - disclosed the harness repairs and the "map finely" confound;
 - corrected the idea-tier, arc and topic-tier counts;

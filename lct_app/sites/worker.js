@@ -4,11 +4,14 @@ import { handleStorage } from './storage.js';
 import { handlePublicThreads } from './publicThreads.js';
 import { handleSoniox } from './soniox.js';
 import { handleOpenRouter } from './openRouter.js';
+import { handlePersonalProviderCheck } from './personalProviderCheck.js';
 import { handleServiceHealth } from './serviceHealth.js';
 import { handleAuth } from './auth.js';
 import { handleMeetings } from './meetings.js';
 import { handleHostedTrial } from './hostedTrial.js';
 import { handleReplayTrial } from './replayTrial.js';
+import { handleYouTubeImport } from './youtubeImport.js';
+import { BUILD_INFO } from './buildInfo.js';
 
 // The original proxy routes remain BYOK. Cloud handlers enforce separate admission.
 // Never log keys, request headers/payloads or upstream errors. NO_LOG_BYOK_KEY_ASSERTION
@@ -39,14 +42,24 @@ function isShellRedirect(response, url) {
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
+    // Public, content-free: which commit this Site was exported from (sites/buildInfo.js).
+    if (url.pathname === '/api/cloud/version' && ['GET', 'HEAD'].includes(request.method)) {
+      return new Response(request.method === 'HEAD' ? null : JSON.stringify(BUILD_INFO), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
     const auth = await handleAuth(request, env);
     if (auth) return auth;
     const replayTrial = await handleReplayTrial(request, env);
     if (replayTrial) return replayTrial;
     const hostedTrial = await handleHostedTrial(request, env);
     if (hostedTrial) return hostedTrial;
+    const youtubeImport = await handleYouTubeImport(request, env);
+    if (youtubeImport) return youtubeImport;
     const meetings = await handleMeetings(request, env);
     if (meetings) return meetings;
+    const personalCheck = await handlePersonalProviderCheck(request, env);
+    if (personalCheck) return personalCheck;
     const health = await handleServiceHealth(request, env);
     if (health) return health;
     const soniox = await handleSoniox(request, env);
