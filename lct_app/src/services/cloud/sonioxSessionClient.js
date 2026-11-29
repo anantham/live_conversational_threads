@@ -38,10 +38,14 @@ export async function requestTranscriptionSession({ signal, key }) {
     const budget = { budget_limit: 'authorization was refused: the shared budget for this Site has been reached. No audio was sent.',
       budget_invalid: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent.',
       budget_unavailable: 'authorization was refused: shared transcription is paused because the shared budget for this Site is not set up correctly. No audio was sent.' };
+    // The session would fit the budget, but shared requests still in progress hold part of it (about two
+    // minutes at most): never "reached". Like the session limit, the import may go on to the next provider.
+    const busy = code === 'budget_busy' && response.status === 429;
     const failure = error(response.status === 401 ? 'requires sign-in for this transcription test.'
-      : Object.hasOwn(budget, code ?? '') ? budget[code]
-        : 'authorization failed; check shared session limits and provider availability before retrying.');
-    if (['transcription_inactive', 'session_limit', 'sign_in', 'provider_refused', ...Object.keys(budget)].includes(code)) failure.canTryNext = true;
+      : busy ? 'authorization was refused for now: other shared requests in progress are holding part of the shared budget for this Site. No audio was sent. Try again in a minute or two.'
+        : Object.hasOwn(budget, code ?? '') ? budget[code]
+          : 'authorization failed; check shared session limits and provider availability before retrying.');
+    if (busy || ['transcription_inactive', 'session_limit', 'sign_in', 'provider_refused', ...Object.keys(budget)].includes(code)) failure.canTryNext = true;
     throw failure;
   }
   const raw = await readSessionResponse(response, signal);

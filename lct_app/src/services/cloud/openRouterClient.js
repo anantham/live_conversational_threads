@@ -30,9 +30,15 @@ const budgetRefusals = {
   budget_invalid: 'Shared generation is paused because the shared budget for this Site is not set up correctly. Nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
   budget_unavailable: 'Shared generation is paused because the shared budget for this Site is not set up correctly. Nothing was sent to an AI provider and no attempt was counted. Your audio and transcript are preserved.',
 };
-const BUDGET_STATUS = { budget_limit: 429, budget_invalid: 503, budget_unavailable: 503 };
-/** True for an error that says the Site's shared budget refused the request (nothing was sent or counted). */
+// The request would fit the shared budget, but other shared requests still in progress are holding part of
+// it. Their holds end within about two minutes, so this one is like an admission refusal: wait and ask again.
+// It is never "the budget has been reached", and it is deliberately not one of the final refusals above.
+const budgetBusy = 'Other shared requests are in progress and are holding part of the shared budget for this Site. Nothing was sent to an AI provider and no attempt was counted. Try again in a minute or two.';
+const BUDGET_STATUS = { budget_limit: 429, budget_invalid: 503, budget_unavailable: 503, budget_busy: 429 };
+/** True for an error that says the Site's shared budget refused the request for good (nothing was sent or counted). */
 export const isSharedBudgetRefusal = error => Object.hasOwn(budgetRefusals, error?.code ?? '');
+/** True for an error that says the shared budget is held by requests in progress: nothing was sent or counted, and waiting helps. */
+export const isSharedBudgetBusy = error => error?.code === 'budget_busy';
 // Fixed copy chosen by the provider's status code; the Worker never forwards provider text.
 function refusalDetail(status) {
   if (!Number.isInteger(status) || status < 400 || status > 599) return '';
@@ -133,6 +139,7 @@ export function publicAttempts(value) {
 
 function failure(status, payload) {
   if (BUDGET_STATUS[payload.code] === status) {
+    if (payload.code === 'budget_busy') return Object.assign(new Error(budgetBusy), { status, code: payload.code });
     const personal = payload.code === 'budget_limit' && payload.personal_keys === true
       ? ' A personal API key in Settings is not affected by this limit.' : '';
     return Object.assign(new Error(budgetRefusals[payload.code] + personal), { status, code: payload.code });

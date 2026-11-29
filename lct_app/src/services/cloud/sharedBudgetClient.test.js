@@ -6,9 +6,12 @@
 //   sent and no attempt was counted (2026-11-29: every 429 read "another attempt is starting", and the map
 //   pipeline retried it 13 times over five minutes);
 // - a live-transcription session refused for the budget says so and lets the import go on to the next
-//   provider the visitor already agreed to.
+//   provider the visitor already agreed to;
+// - "budget_busy" (the request would fit, but shared requests still in progress hold part of the budget) is
+//   not "the budget has been reached": it has its own code and sentence, is never read as a final budget
+//   refusal, and lets an import go on to the next provider.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { generateOrderedRecordingMap, generateRecordingMap, getOrderedMapStatus } from './openRouterClient.js';
+import { generateOrderedRecordingMap, generateRecordingMap, getOrderedMapStatus, isSharedBudgetBusy, isSharedBudgetRefusal } from './openRouterClient.js';
 import { requestTranscriptionSession } from './sonioxSessionClient.js';
 
 const source = { recordingId: 'fixture-budget', startedAt: 1_790_000_000_000, complete: true,
@@ -91,6 +94,45 @@ describe('a map request refused for the shared budget', () => {
   });
 });
 
+// Test intent: a hold by requests still in progress ends within about two minutes, so the browser must
+// treat it like an admission refusal (wait and ask again) and must not tell the visitor the budget is used up.
+describe('a map request refused while other shared requests hold part of the budget', () => {
+  it.each([
+    ['the ordered route', () => generateOrderedRecordingMap(source, signal(), [site])],
+    ['a provider route', () => generateRecordingMap(source, signal())],
+  ])('has its own code and a true sentence on %s', async (_name, call) => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_busy', personal_keys: true }, 429));
+    const error = await call().catch(value => value);
+    expect(error).toMatchObject({ status: 429, code: 'budget_busy' });
+    expect(error.message).toMatch(/in progress/);
+    expect(error.message).toMatch(/shared budget/);
+    expect(error.message).toMatch(/nothing was sent/i);
+    expect(error.message).toMatch(/no attempt was counted/i);
+    expect(error.message).toMatch(/try again/i);
+    expect(error.message).not.toMatch(/has been reached|paused|server text|another attempt is starting/i);
+  });
+
+  it('is not a final budget refusal, and a final one is not busy', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_busy' }, 429));
+    const busy = await generateOrderedRecordingMap(source, signal(), [site]).catch(value => value);
+    expect(isSharedBudgetRefusal(busy)).toBe(false);
+    expect(isSharedBudgetBusy(busy)).toBe(true);
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_limit' }, 429));
+    const final = await generateOrderedRecordingMap(source, signal(), [site]).catch(value => value);
+    expect(isSharedBudgetRefusal(final)).toBe(true);
+    expect(isSharedBudgetBusy(final)).toBe(false);
+    expect(isSharedBudgetBusy(Object.assign(new Error('limit'), { status: 429 }))).toBe(false);
+  });
+
+  it('reads the code only on the status the Worker sends it with', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_busy' }, 503));
+    const error = await generateOrderedRecordingMap(source, signal(), [site]).catch(value => value);
+    expect(error.status).toBe(503);
+    expect(error.code).toBeUndefined();
+    expect(isSharedBudgetBusy(error)).toBe(false);
+  });
+});
+
 describe('a live-transcription session refused for the shared budget', () => {
   it('says the shared budget was reached and lets the import try the next provider', async () => {
     fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_limit' }, 429));
@@ -107,6 +149,17 @@ describe('a live-transcription session refused for the shared budget', () => {
     expect(error.canTryNext).toBe(true);
     expect(error.message).toMatch(/paused/);
     expect(error.message).toMatch(/No audio was sent/);
+  });
+
+  it('says other shared requests hold part of the budget, and lets the import try the next provider', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_busy' }, 429));
+    const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
+    expect(error.canTryNext).toBe(true);
+    expect(error.message).toMatch(/in progress/);
+    expect(error.message).toMatch(/shared budget/);
+    expect(error.message).toMatch(/No audio was sent/);
+    expect(error.message).toMatch(/try again/i);
+    expect(error.message).not.toMatch(/has been reached|paused|server text/);
   });
 
   it('keeps the general text, and no fallback, for a refusal it does not know', async () => {
