@@ -22,7 +22,8 @@
   re-ask settles, on the kept overview. A cancel in the pacing wait, the 429 backoff or the call rejects with an
   AbortError that carries the first overview.
 - A reply to any overview call that arrives after the cancel is not used (2026-11-30): the run rejects with an AbortError,
-  emits no skeleton and reports no finished overview, also with `detail: 'none'`. No call starts for a cancelled run. A
+  emits no skeleton and reports no finished overview, also with `detail: 'none'`. With detail on, an overview that arrived
+  late used to be kept as the partial map; whether to keep it is open (`ISSUES.md`, 2026-11-29). No call starts for a cancelled run. A
   cancelled pacing or admission wait ends at once. "Overview done in" times the whole step: waits, refused calls, re-ask.
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,

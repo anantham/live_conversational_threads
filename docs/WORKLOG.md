@@ -1,3 +1,13 @@
+## 2026-11-30 00:43 IST — Correction to the late-reply record (PR #281)
+
+Records only, no code or test change (owner: "Yes, fix both", relayed; found by the re-review of `8211693b` by a fresh Claude reviewer: same family as the author, so not the merge-gate review; reported as GO, no P1 or P2, both fixes confirmed by running).
+
+- **The 2026-11-30 00:32 entry is wrong in one place and leaves out a change.** "On the first call the gap was also on `main`" is true only for overview-only runs (detail `none`), which finished as if not cancelled. With detail on, a cancelled run already rejected, and a first overview that arrived after the cancel was shown and kept as its partial map, on `main` too. `1262cbe8` discards it, although it is paid for. The same holds for the answer to a refused overview's re-ask, which exists only in this PR.
+- Checked by running `main` `82c00b73`, `eb2e63d4` and `1262cbe8` with a stub that answers after the cancel, for a complete first reply and for a refused one answered on the re-ask, with detail `all` and `none`.
+- Whether to keep the discard or the arrived overview is open for the owner (`ISSUES.md`). The intent doc says so too. The message of `1262cbe8` repeats the wrong claim and is left as it is.
+- The PR description is corrected: this change, the test gap it still listed (the admission wait under a longer pacing gap is tested), and the re-review (40 of 61 mutations rerun on `8211693b`, 38 killed; as reported, not rerun here).
+- No review of anything after `2c59b936` by another model family. No paid calls.
+
 ## 2026-11-30 00:32 IST — Leftover names and late replies of the overview re-ask (PR #281)
 
 Owner approved ("Yes, fix both", relayed by the session that started this work, after a second fresh Claude review, of `eb2e63d4`: same family as the author, so not the merge-gate review; reported as GO, no P1 or P2, seven P3s). Both causes were checked in the code and are right. `main` had not moved (`82c00b73`). Code in `1262cbe8`.
