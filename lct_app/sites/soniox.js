@@ -50,7 +50,7 @@ async function mint(request, env, policy, diagnostic, key, isPersonal = false) {
   // session of the lifetime limit. If the session limit then refuses, the reservation is given back.
   if (!isPersonal) {
     const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'stt', provider: 'soniox',
-      reservedUsd: estimateSttReserveUsd(policy.maxSessionSeconds), now }));
+      reservedUsd: estimateSttReserveUsd(policy.maxSessionSeconds), now }), { personalKeys: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true' });
     if (refusal) throw new SonioxError(refusal.status, refusal.code, refusal.message);
   }
   let reserved;
@@ -138,8 +138,9 @@ export async function handleSoniox(request, env) {
       && managed.maxSessions && managed.maxSessionSeconds && env.DB?.prepare);
     if (path === PREFIX + '/status' && request.method === 'GET') {
       if (env.LCT_SONIOX_DEBUG === 'true') logStatusCapabilities(request);
-      // Not enabled whenever a shared session would be refused for the budget: spent, not valid, or its table missing.
-      const { usable: budgetOk, budget, message: budgetMessage } = await sharedBudgetStatus(env);
+      // Not enabled whenever a shared session would be refused for the budget: it cannot cover one session,
+      // the setting is not valid, or its table is missing. A personal key is reported apart (personal_enabled).
+      const { usable: budgetOk, budget, message: budgetMessage } = await sharedBudgetStatus(env, estimateSttReserveUsd(managed.maxSessionSeconds));
       return sonioxJSON(200, {
         enabled: managed.enabled && budgetOk, audience: managed.audience, max_session_seconds: managed.maxSessionSeconds,
         ...(personalEnabled ? { personal_enabled: true } : {}),

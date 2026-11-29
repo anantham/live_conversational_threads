@@ -3,6 +3,7 @@ import { openRouterPolicy, geminiPolicy, anthropicPolicy, readOpenRouterAdmissio
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { anthropicHeaders } from './anthropic.js';
 import { meetingConfig } from './meetingPolicy.js';
+import { estimateSttReserveUsd, sharedBudgetStatus, smallestMapReserveUsd } from './sharedBudget.js';
 
 // Fixed slots per Worker, no visitor-controlled cache keys. Never cache identities.
 const checks = new Map();
@@ -178,7 +179,13 @@ export async function handleServiceHealth(request, env) {
       exhausted = attemptLimitReached(policy, row.attempts);
       available = !exhausted && row.unresolved < policy.maxConcurrent && (row.latest == null || row.latest <= Date.now() - policy.admissionIntervalMs);
     }
-    if (!available) return openRouterJSON(200, { ...base, capacity: exhausted ? 'exhausted' : 'busy', detail: exhausted ? (service !== 'soniox' && policy.windowMs ? `The shared attempt limit for the last ${policy.windowMs / 3_600_000} hours has been reached.` : 'The shared attempt limit has been reached.') : 'A request is active or the short admission interval has not elapsed.' });
+    if (exhausted) return openRouterJSON(200, { ...base, capacity: 'exhausted', detail: service !== 'soniox' && policy.windowMs ? `The shared attempt limit for the last ${policy.windowMs / 3_600_000} hours has been reached.` : 'The shared attempt limit has been reached.' });
+    // The same test the status routes and the reservation apply, before any provider is asked: a budget
+    // that cannot cover one call is a limit reached; one that cannot be read pauses shared calls.
+    const budget = await sharedBudgetStatus(env, service === 'soniox' ? estimateSttReserveUsd(policy.maxSessionSeconds) : smallestMapReserveUsd(policy));
+    if (budget.state === 'reached') return openRouterJSON(200, { ...base, capacity: 'exhausted', detail: budget.message });
+    if (!budget.usable) return openRouterJSON(200, { ...base, detail: budget.message });
+    if (!available) return openRouterJSON(200, { ...base, capacity: 'busy', detail: 'A request is active or the short admission interval has not elapsed.' });
     // Each request owns a deadline even when an originating request disappears.
     const check = await openRouterWait(new AbortController().signal, 6500, () => providerCheck(service, policy, env));
     return openRouterJSON(200, { ...base, ...check, available });

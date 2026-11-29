@@ -14,7 +14,11 @@
 // - the same holds for a live-transcription session: a budget refusal uses up no session of the lifetime limit;
 // - a budget setting that cannot be read as an amount or a window refuses shared calls. It never switches the
 //   cap off (2026-11-29: "720h" as the window disabled the cap silently);
-// - the status routes say "unavailable" whenever a shared call would be refused for the budget.
+// - status and health apply the reservation's own test, so they never invite a call that would be refused:
+//   the ordered map status keeps capacity (`available`, true for every route) apart from the shared budget
+//   (`shared_budget_available`, site-key routes only), so a visitor with their own key is not locked out
+//   (2026-11-29: one flag covered both, and the per-backend status and health ignored the budget);
+// - a budget refusal points to a personal key only on a Site that accepts them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -235,7 +239,8 @@ describe('a shared budget that cannot be applied refuses shared calls', () => {
     expect(attempts()).toBe(0);
     expect(sessions()).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: false });
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: true, shared_budget_available: false });
+    expect(await get('/api/cloud/openrouter/status', settings)).toMatchObject({ available: false, shared_budget_available: false });
     expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: false });
   });
 
@@ -251,7 +256,9 @@ describe('a shared budget that cannot be applied refuses shared calls', () => {
   it('reports shared calls unavailable while the budget is on but its table does not exist', async () => {
     sqlite.exec('DROP TABLE lct_shared_budget_ledger');
     const settings = env('5');
-    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: false });
+    vi.spyOn(console, 'error').mockImplementation(() => {}); // the unreadable ledger is logged
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: true, shared_budget_available: false });
+    expect(await get('/api/cloud/openrouter/status', settings)).toMatchObject({ available: false, shared_budget_available: false });
     expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: false });
     const stt = await session(settings);
     expect(stt.status).toBe(503);
@@ -262,8 +269,84 @@ describe('a shared budget that cannot be applied refuses shared calls', () => {
   it('reports available with the budget figures when the budget is on and has room', async () => {
     spend(1.25);
     const settings = env('5');
-    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: true, budget: { limit_usd: 5, spent_usd: 1.25, remaining_usd: 3.75 } });
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: true, shared_budget_available: true,
+      budget: { limit_usd: 5, spent_usd: 1.25, remaining_usd: 3.75 } });
+    expect(await get('/api/cloud/openrouter/status', settings)).toMatchObject({ available: true, shared_budget_available: true });
     expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: true, budget: { remaining_usd: 3.75 } });
-    expect(await get('/api/cloud/map/status', env())).not.toHaveProperty('budget'); // budget off: nothing to show
+    const off = await get('/api/cloud/map/status', env());
+    expect(off).not.toHaveProperty('budget'); // budget off: nothing to show
+    expect(off).toMatchObject({ available: true, shared_budget_available: true });
+  });
+});
+
+describe('status and health agree with what a shared call would get', () => {
+  // Four cents are left of $10. One site-key map call reserves at least $0.0512 (2,048 output tokens).
+  it('keeps map capacity apart from the shared budget when the budget cannot cover one call', async () => {
+    spend(9.96);
+    const settings = env('10');
+    expect(await get('/api/cloud/map/status', settings)).toMatchObject({ available: true, shared_budget_available: false,
+      budget: { remaining_usd: 0.04 } });
+    const status = await get('/api/cloud/openrouter/status', settings);
+    expect(status).toMatchObject({ enabled: true, available: false, shared_budget_available: false });
+    expect(status.message).toMatch(/shared budget/i);
+    const refused = await generate(settings);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ code: 'budget_limit' });
+  });
+
+  it('reports map making at its limit in the health check, without asking the provider', async () => {
+    spend(9.96);
+    const health = await get('/api/cloud/health/openrouter', env('10'));
+    expect(health).toMatchObject({ service: 'openrouter', enabled: true, available: false, capacity: 'exhausted' });
+    expect(health.detail).toMatch(/shared budget/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Half a cent is left of $1. A 300-second session reserves a cent.
+  it('reports live transcription at its limit when the budget cannot cover one session', async () => {
+    spend(0.995);
+    const settings = env('1');
+    expect(await get('/api/cloud/soniox/status', settings)).toMatchObject({ enabled: false, budget: { remaining_usd: 0.005 } });
+    const health = await get('/api/cloud/health/soniox', settings);
+    expect(health).toMatchObject({ service: 'soniox', enabled: true, available: false, capacity: 'exhausted' });
+    expect(health.detail).toMatch(/shared budget/i);
+    const refused = await session(settings);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ code: 'budget_limit' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('says shared calls are paused, not "at the limit", when the budget setting cannot be read', async () => {
+    for (const service of ['openrouter', 'soniox']) {
+      const health = await get(`/api/cloud/health/${service}`, env('$10'));
+      expect(health).toMatchObject({ service, enabled: true, available: false });
+      expect(health).not.toHaveProperty('capacity');
+      expect(health.detail).toMatch(/not valid/);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('goes on to the provider check when the budget has room', async () => {
+    spend(1.25);
+    const health = await get('/api/cloud/health/openrouter', env('10'));
+    expect(health).not.toHaveProperty('capacity');
+    expect(fetchMock).toHaveBeenCalled();
+  });
+});
+
+describe('what a budget refusal tells the visitor', () => {
+  it('points to a personal key only on a Site that accepts them', async () => {
+    spend(0.01);
+    const accepted = await (await generate(env('0.01'))).json();
+    expect(accepted).toMatchObject({ code: 'budget_limit', personal_keys: true });
+    expect(accepted.error).toMatch(/personal API key/);
+    const closed = { ...env('0.01'), LCT_PERSONAL_PROVIDERS_ENABLED: 'false' };
+    const refused = await (await generate(closed)).json();
+    expect(refused).toMatchObject({ code: 'budget_limit', personal_keys: false });
+    expect(refused.error).not.toMatch(/personal/i);
+    const stt = await (await session(closed)).json();
+    expect(stt).toMatchObject({ code: 'budget_limit' });
+    expect(stt.error).not.toMatch(/personal/i);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -81,6 +81,17 @@ it('renders Sites usage, latency, first-token, and reliability stats without cal
 });
 
 // Review finding: only some providers report a cost, so the headline must say what it covers.
+// Capacity and the shared budget are separate facts: with capacity free and the budget used up, the page
+// must not say "Available" (2026-11-29: one flag covered both).
+it('tells a used-up shared budget apart from free generation capacity', async () => {
+  fetch.mockImplementation(async () => Response.json({ available: true, shared_budget_available: false, personal: true, providers: {},
+    budget: { limit_usd: 10, spent_usd: 9.96, remaining_usd: 0.04, window_hours: null } }));
+  await act(async () => root.render(<MemoryRouter><SitesCostDashboard /></MemoryRouter>));
+  await vi.waitFor(() => expect(container.textContent).toContain('Shared budget reached or paused'));
+  expect(container.textContent).not.toContain('Site generation capacity: Available');
+  expect(container.textContent).toContain('$0.04');
+});
+
 it('says how many calls the provider-reported cost covers instead of implying a total', async () => {
   recordSitesCostEntry({ provider: 'openrouter', model: 'fixture/model', usage: { input_tokens: 10, output_tokens: 5, cost_usd: 0.25 } });
   recordSitesCostEntry({ provider: 'anthropic', model: 'claude-fixture', usage: { input_tokens: 10, output_tokens: 5 } });

@@ -1,7 +1,7 @@
 import { buildOpenRouterGenerationRequest, recordingThreadsFromOpenRouterResponse } from '../src/services/cloud/openRouterGeneration.js';
 import { resolveIdentity } from './auth.js';
 import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, attemptLimitReached, outputCapFor } from './openRouterPolicy.js';
-import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus } from './sharedBudget.js';
+import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus, smallestMapReserveUsd } from './sharedBudget.js';
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { MAP_INPUT_WINDOW_MS, MAP_PROVIDER_WINDOW_MS } from '../src/services/cloud/generationDeadlines.js';
 import { mapStructure } from '../src/services/cloud/mapStructure.js';
@@ -308,13 +308,14 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
   const firstSiteWire = wires.find(wire => !wire.policy.personal);
   let usesSharedKey = Boolean(firstSiteWire);
   if (usesSharedKey) {
+    const personalKeys = env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true';
     const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'map', provider: firstSiteWire.policy.backend,
-      reservedUsd: estimateMapReserveUsd(JSON.stringify(firstSiteWire.body).length, maxTokens), now }));
+      reservedUsd: estimateMapReserveUsd(JSON.stringify(firstSiteWire.body).length, maxTokens), now }), { personalKeys });
     if (refusal) {
       // The budget cannot cover a site-key call. A chain that also has the user's own key goes on with that
       // key alone; only a chain with nothing else is refused.
       wires = wires.filter(wire => wire.policy.personal);
-      if (!wires.length) throw new OpenRouterError(refusal.status, refusal.code, refusal.message);
+      if (!wires.length) throw new OpenRouterError(refusal.status, refusal.code, refusal.message, { personal_keys: personalKeys });
       usesSharedKey = false;
     }
   }
@@ -605,13 +606,14 @@ async function handleMapSettings(request, env, path) {
     const shared = policies[0][1];
     let admission;
     try { admission = await readOpenRouterAdmission(env, shared); } catch { /* Capacity is unavailable. */ }
-    // Not available whenever a shared call would be refused for the budget: spent, not valid, or its table missing.
-    const { usable: budgetOk, budget } = await sharedBudgetStatus(env);
+    // `available` is capacity, which applies to every route. The shared budget concerns site-key routes only
+    // and has its own flag, so a visitor using their own key is not told generation is unavailable.
+    const { usable: budgetOk, budget } = await sharedBudgetStatus(env, smallestMapReserveUsd(shared));
     const ready = Boolean(admission && shared.audience && shared.attemptLimitConfigured && shared.longMaxTokens
       && !attemptLimitReached(shared, admission.attempts) && admission.unresolved < shared.maxConcurrent
-      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs)
-      && budgetOk);
-    return openRouterJSON(200, { available: ready, audience: shared.audience, attempt_limit_enabled: shared.attemptLimitEnabled,
+      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs));
+    return openRouterJSON(200, { available: ready, shared_budget_available: budgetOk,
+      audience: shared.audience, attempt_limit_enabled: shared.attemptLimitEnabled,
       personal: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true',
       ...(budget ? { budget } : {}),
       providers: Object.fromEntries(policies.map(([id, policy]) => [id, { enabled: policy.enabled, model: policy.model,
@@ -634,15 +636,20 @@ export async function handleOpenRouter(request, env) {
       let admission = null;
       if (policy.configured) { try { admission = await readOpenRouterAdmission(env, policy); } catch { /* Disabled readiness, no provider access. */ } }
       const enabled = policy.enabled && Boolean(admission);
-      const available = enabled && !attemptLimitReached(policy, admission.attempts) && admission.unresolved < policy.maxConcurrent
+      // Every call on this route uses the site key, so it is available only if the shared budget covers one.
+      const sharedBudget = await sharedBudgetStatus(env, smallestMapReserveUsd(policy));
+      const capacity = enabled && !attemptLimitReached(policy, admission.attempts) && admission.unresolved < policy.maxConcurrent
         && (admission.latest == null || admission.latest <= Date.now() - policy.admissionIntervalMs);
-      return openRouterJSON(200, { enabled, available, configured: policy.configured, schema_ready: Boolean(admission),
+      const available = capacity && sharedBudget.usable;
+      return openRouterJSON(200, { enabled, available, shared_budget_available: sharedBudget.usable,
+        configured: policy.configured, schema_ready: Boolean(admission),
         backend: policy.backend, audience: policy.audience, model: policy.model, fallback_models: policy.fallbackModels,
         provider: policy.provider, max_output_tokens: policy.maxTokens, long_max_output_tokens: policy.longMaxTokens,
         attempt_limit_enabled: policy.attemptLimitEnabled, attempt_window_hours: policy.windowMs ? policy.windowMs / 3_600_000 : null,
         message: !enabled ? 'Generation is waiting for provider, admission storage and spending-limit setup.'
           : available ? 'Generation is available.'
-            : admissionUnavailableMessage(policy) });
+            : capacity ? sharedBudget.message
+              : admissionUnavailableMessage(policy) });
     }
     if (path !== prefix + '/generate') throw new OpenRouterError(404, 'route', 'This generation endpoint does not exist.');
     if (request.method !== 'POST') throw new OpenRouterError(405, 'method', 'Use POST to generate a conversation map.');

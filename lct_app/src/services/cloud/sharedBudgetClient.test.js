@@ -1,0 +1,118 @@
+// @vitest-environment node
+// Test intent (how the browser reads the Site's shared USD budget; synthetic intercepted network only):
+// - readiness: a route that uses the visitor's own key stays available when the shared budget is used up;
+//   a route that uses the site key does not. A Site that does not report the budget is read as before;
+// - a budget refusal is told apart from the attempt limit: it has its own code and says that nothing was
+//   sent and no attempt was counted (2026-11-29: every 429 read "another attempt is starting", and the map
+//   pipeline retried it 13 times over five minutes);
+// - a live-transcription session refused for the budget says so and lets the import go on to the next
+//   provider the visitor already agreed to.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateOrderedRecordingMap, generateRecordingMap, getOrderedMapStatus } from './openRouterClient.js';
+import { requestTranscriptionSession } from './sonioxSessionClient.js';
+
+const source = { recordingId: 'fixture-budget', startedAt: 1_790_000_000_000, complete: true,
+  finalTokens: [{ text: 'Synthetic words.', speaker: 'fixture-speaker', startMs: 0, endMs: 1200 }] };
+const response = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+const site = { backend: 'openrouter' };
+const own = { backend: 'openrouter', key: 'synthetic-own-key', model: 'vendor/own-model' };
+const status = extra => ({ available: true, personal: true, audience: 'public',
+  providers: { openrouter: { enabled: true, model: 'vendor/site-model', provider: 'approved-provider', fallback_models: [] } }, ...extra });
+const signal = () => new AbortController().signal;
+
+beforeEach(() => vi.stubGlobal('fetch', vi.fn()));
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('map readiness and the shared budget', () => {
+  const readiness = async (routes, extra) => {
+    fetch.mockResolvedValueOnce(response(status(extra)));
+    const { enabled, available } = await getOrderedMapStatus(signal(), routes);
+    return { enabled, available };
+  };
+
+  it('keeps a visitor\'s own key available when the shared budget is used up', async () => {
+    expect(await readiness([own], { shared_budget_available: false })).toEqual({ enabled: true, available: true });
+    expect(await readiness([own, site], { shared_budget_available: false })).toEqual({ enabled: true, available: true });
+    expect(await readiness([site, own], { shared_budget_available: false })).toEqual({ enabled: true, available: true });
+  });
+
+  it('reports site-key routes unavailable when the shared budget is used up', async () => {
+    expect(await readiness([site], { shared_budget_available: false })).toEqual({ enabled: true, available: false });
+    // Their own key cannot be used on a Site that does not accept personal keys, so only the site route counts.
+    expect(await readiness([own, site], { shared_budget_available: false, personal: false })).toEqual({ enabled: true, available: false });
+  });
+
+  it('reads a Site that does not report the budget as before', async () => {
+    expect(await readiness([site], {})).toEqual({ enabled: true, available: true });
+    expect(await readiness([site], { shared_budget_available: true })).toEqual({ enabled: true, available: true });
+  });
+
+  it('still requires capacity for every route', async () => {
+    expect(await readiness([own], { available: false, shared_budget_available: true })).toEqual({ enabled: true, available: false });
+  });
+
+  it('refuses a status whose budget flag is not a yes or a no', async () => {
+    fetch.mockResolvedValueOnce(response(status({ shared_budget_available: 'no' })));
+    await expect(getOrderedMapStatus(signal(), [site])).rejects.toThrow(/unreadable/);
+  });
+});
+
+describe('a map request refused for the shared budget', () => {
+  it('has its own code and says nothing was sent and no attempt was counted', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_limit', personal_keys: false }, 429));
+    const error = await generateOrderedRecordingMap(source, signal(), [site]).catch(value => value);
+    expect(error).toMatchObject({ status: 429, code: 'budget_limit' });
+    expect(error.message).toMatch(/shared budget/i);
+    expect(error.message).toMatch(/no attempt was counted/i);
+    expect(error.message).not.toMatch(/another attempt is starting|server text|personal/i);
+  });
+
+  it('points to a personal key only when the Site says it accepts them', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_limit', personal_keys: true }, 429));
+    const error = await generateRecordingMap(source, signal()).catch(value => value);
+    expect(error).toMatchObject({ status: 429, code: 'budget_limit' });
+    expect(error.message).toMatch(/personal API key/);
+  });
+
+  it.each(['budget_invalid', 'budget_unavailable'])('says shared generation is paused for %s', async code => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code }, 503));
+    const error = await generateOrderedRecordingMap(source, signal(), [site]).catch(value => value);
+    expect(error).toMatchObject({ status: 503, code });
+    expect(error.message).toMatch(/shared budget/i);
+    expect(error.message).toMatch(/paused/i);
+  });
+
+  it('keeps the attempt-limit text for any other 429', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'limit' }, 429));
+    const error = await generateOrderedRecordingMap(source, signal(), [site]).catch(value => value);
+    expect(error.status).toBe(429);
+    expect(error.code).toBeUndefined();
+    expect(error.message).toMatch(/shared generation limit/);
+  });
+});
+
+describe('a live-transcription session refused for the shared budget', () => {
+  it('says the shared budget was reached and lets the import try the next provider', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'budget_limit' }, 429));
+    const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
+    expect(error.canTryNext).toBe(true);
+    expect(error.message).toMatch(/shared budget/i);
+    expect(error.message).toMatch(/No audio was sent/);
+    expect(error.message).not.toMatch(/server text/);
+  });
+
+  it.each(['budget_invalid', 'budget_unavailable'])('says shared transcription is paused for %s', async code => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code }, 503));
+    const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
+    expect(error.canTryNext).toBe(true);
+    expect(error.message).toMatch(/paused/);
+    expect(error.message).toMatch(/No audio was sent/);
+  });
+
+  it('keeps the general text, and no fallback, for a refusal it does not know', async () => {
+    fetch.mockResolvedValueOnce(response({ error: 'server text', code: 'something_new' }, 429));
+    const error = await requestTranscriptionSession({ signal: signal() }).catch(value => value);
+    expect(error.canTryNext).toBeUndefined();
+    expect(error.message).toMatch(/authorization failed/);
+  });
+});
