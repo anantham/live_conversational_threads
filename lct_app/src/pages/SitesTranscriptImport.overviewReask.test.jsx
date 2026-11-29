@@ -131,3 +131,30 @@ it('keeps the first overview in place, without flicker, when the second is no be
   expect(new Set(bundles.mock.calls.map(c => c[0])).size).toBe(1);
   expect((text().match(/Overview ready \(\d+ skeleton nodes/g) || [])).toHaveLength(1);
 });
+
+// The consent sentence, in full: what a run may send, before it can be started.
+const SENTENCE = 'I have permission to send these 3 transcript turns to Anthropic: the whole transcript for the overview, and a second time if the first reply is refused or leaves turns out';
+const DETAIL_SENTENCE = `${SENTENCE}, then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses.`;
+const consentText = () => host.querySelector('input[type="checkbox"]').closest('label').textContent.trim().replace(/\s+/g, ' ');
+const choose = value => act(async () => {
+  const select = host.querySelector('select');
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, value);
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+});
+
+it.each([['all', DETAIL_SENTENCE], ['core', DETAIL_SENTENCE], ['none', `${SENTENCE}.`]])(
+  'says before a run that the transcript may be sent a second time, and waits for consent (detail: %s)', async (detail, sentence) => {
+    await act(async () => root.render(<MemoryRouter><MultiWindowPipelinePanel parsed={parsed} onBundleReady={bundles} /></MemoryRouter>));
+    await tick(0);
+    if (detail !== 'all') await choose(detail);
+    expect(consentText()).toBe(sentence);
+    expect(button('Build map').disabled).toBe(true);
+    await act(async () => { button('Build map').click(); });
+    await tick(100);
+    expect(generate).not.toHaveBeenCalled();
+    act(() => host.querySelector('label input[type="checkbox"]').click());
+    expect(button('Build map').disabled).toBe(false);
+    await act(async () => { button('Build map').click(); });
+    await tick(0);
+    expect(generate).toHaveBeenCalledTimes(1);
+  });

@@ -23,4 +23,5 @@
   AbortError that carries the first overview, and a reply arriving after the cancel is not used.
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,
-  and names streamed by a reply that is not kept are dropped.
+  and names streamed by a reply that is not kept are dropped. Before a run, the consent line says the
+  transcript may be sent a second time, for every detail choice, and the run still waits for consent.
