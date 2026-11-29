@@ -525,23 +525,28 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
  * - an accepted overview whose topics leave turns out is asked again with those turns named. The reply
  *   that leaves fewer turns out is kept (the first on a tie); turns still left out stay under the
  *   "Uncovered turns" placeholder, and a failed coverage re-ask keeps the first overview.
+ * The first overview is usable, and the coverage re-ask can wait minutes for admission, so it is emitted
+ * before the re-ask (`reasking`). A kept second reply is emitted as its replacement (`replaces`); a kept first
+ * one is not emitted again, only named as kept. A cancel from then on rejects with the first overview as
+ * `partialBundle`, as a cancelled detail run does.
  * Pacing and admission follow runSegments: a call starts no sooner than `intervalMs` after the previous
  * call started, and a call refused at admission (429, nothing spent) waits out the admission backoff
  * (or the pacing gap, if longer) and tries again. A cancelled run rejects quietly, never as a failure.
- * Returns the kept reply and when the overview step started (for its "done in" time).
+ * Returns the kept reply, its skeleton, when the step started (for its "done in" time), and whether that
+ * skeleton was already emitted (`shown`) or replaces one that was (`replaces`).
  */
-async function glanceWithReask({ source, routes, guidance, signal, onProgress, generate, utterances, totalWords, intervalMs, admissionDelays }) {
+async function glanceWithReask({ source, routes, guidance, signal, onProgress, generate, utterances, totalWords, skeletonOf, intervalMs, admissionDelays }) {
   const aborted = error => signal?.aborted || error?.name === 'AbortError';
   // Once the run is cancelled, whatever the call rejected with, the run rejects with an AbortError.
   const cancelled = error => (signal?.aborted ? new DOMException('Aborted', 'AbortError') : error);
   const stepStarted = Date.now();
   let lastStart = null, started = stepStarted;
-  const call = async (note, why) => {
+  const call = async (note, why, extra = {}) => {
     for (let tries = 0; ; tries += 1) {
       if (lastStart != null) await sleep(lastStart + intervalMs - Date.now(), signal);
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       started = lastStart = Date.now();
-      onProgress?.({ phase: 'glance', startedAt: started });
+      onProgress?.({ phase: 'glance', startedAt: started, ...extra });
       activity(onProgress, 'info', `${why ? `Overview, asked again (${why})` : 'Overview'}: streaming all ${number(utterances.length)} turns (${number(totalWords)} words) to ${routeText(routes)}.`, { running: true });
       try {
         return await generate(source, signal, routes, note, { task: 'skeleton',
@@ -572,21 +577,27 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
     activity(onProgress, 'warn', `Overview was refused (${rule}) after ${seconds(Date.now() - started)}; asking once more with that rule named.`, attemptsOf(error));
     try { glance = await call(retryGuidance(guidance, rule, 'skeleton'), `refused at ${rule}`); }
     catch (again) { throw aborted(again) ? cancelled(again) : failed(again, true); }
-    return { glance, started: stepStarted };
+    return { glance, skeleton: skeletonOf(glance), started: stepStarted };
   }
   const missing = uncoveredTurns(glance);
-  if (!missing.length) return { glance, started: stepStarted };
+  const skeleton = skeletonOf(glance);
+  if (!missing.length) return { glance, skeleton, started: stepStarted };
   const utteranceIds = utterances.map(u => u.id);
   const plural = n => `${n} turn${n === 1 ? '' : 's'}`;
   log('glance coverage retry', { ms: Date.now() - started, uncovered: missing.length });
   activity(onProgress, 'warn', `Overview left ${plural(missing.length)} in no topic (${turnRanges(missing, utteranceIds).slice(0, MAX_NAMED_RANGES).join(', ')}); asking once more with those turns named.`, attemptsOf(glance));
+  onProgress?.({ phase: 'skeleton', partialBundle: skeleton, backend: glance.backend, model: glance.model, reasking: true });
+  const keptFirst = { glance, skeleton, started: stepStarted, shown: true };
   let second;
-  try { second = await call(coverageGuidance(guidance, missing, utteranceIds), `${plural(missing.length)} in no topic`); }
-  catch (error) {
-    if (aborted(error)) throw cancelled(error);
+  try {
+    second = await call(coverageGuidance(guidance, missing, utteranceIds), `${plural(missing.length)} in no topic`, { reasking: true });
+    // A reply that arrives after the cancel is not used: the run was stopped with the first overview.
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  } catch (error) {
+    if (aborted(error)) throw Object.assign(cancelled(error), { partialBundle: skeleton });
     log('glance coverage retry failed', { error: error?.message });
     activity(onProgress, 'warn', `The second overview failed (${error?.message || 'unknown error'}); keeping the first, with ${plural(missing.length)} under "Uncovered turns".`, attemptsOf(error));
-    return { glance, started: stepStarted };
+    return keptFirst;
   }
   const still = uncoveredTurns(second).length;
   const keep = still < missing.length;
@@ -594,7 +605,7 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
   if (!keep || still) {
     activity(onProgress, 'warn', `The second overview left ${plural(still)} in no topic (${missing.length} before); keeping the ${keep ? 'second' : 'first'}, with ${plural(keep ? still : missing.length)} under "Uncovered turns".`, attemptsOf(second));
   }
-  return { glance: keep ? second : glance, started: stepStarted };
+  return keep ? { glance: second, skeleton: skeletonOf(second), started: stepStarted, replaces: true } : keptFirst;
 }
 
 /**
@@ -609,12 +620,12 @@ export async function runGlanceDetailPipeline({ source, routes, guidance = '', t
   const totalWords = utterances.reduce((s, u) => s + countWords(u.text), 0);
   const pace = detailPacing(routes, intervalMs, concurrency);
   log('glance start', { turns: utterances.length, words: totalWords });
-  const { glance, started } = await glanceWithReask({ source, routes, guidance, signal, onProgress, generate, utterances, totalWords,
-    intervalMs: pace.intervalMs, admissionDelays: admissionRetryDelays(admissionRetryMs, admissionBudgetMs) });
-  const skeleton = { ...glance.bundle, conversation_title: title || glance.bundle.conversation_title,
+  const skeletonOf = glance => ({ ...glance.bundle, conversation_title: title || glance.bundle.conversation_title,
     built_by: glance.backend ? [{ backend: glance.backend, model: glance.model }] : [],
     ...(glance.glossary?.length ? { glossary: glance.glossary } : {}),
-    ...(mediaRefs?.length ? { media_refs: mediaRefs } : {}), ...(meetingMetadata ? { meeting_metadata: meetingMetadata } : {}) };
+    ...(mediaRefs?.length ? { media_refs: mediaRefs } : {}), ...(meetingMetadata ? { meeting_metadata: meetingMetadata } : {}) });
+  const { glance, skeleton, started, shown, replaces } = await glanceWithReask({ source, routes, guidance, signal, onProgress, generate,
+    utterances, totalWords, skeletonOf, intervalMs: pace.intervalMs, admissionDelays: admissionRetryDelays(admissionRetryMs, admissionBudgetMs) });
   const levels = [3, 4, 5].map(level => skeleton.graph_data.filter(n => n.semantic_level === level).length);
   log('glance done', { ms: Date.now() - started, topics: levels[0], themes: levels[1], arcs: levels[2], model: glance.model });
   const gap = skeleton.graph_data.find(n => n.generated_gap);
@@ -622,7 +633,9 @@ export async function runGlanceDetailPipeline({ source, routes, guidance = '', t
     + `${glance.glossary?.length ? `, ${glance.glossary.length} glossary entries` : ''}${gap ? `; ${gap.source_ref.utterance_ids.length} turns no topic covered (kept as "Uncovered turns")` : ''}`
     + `${glance.coverage?.higherTierRangesIgnored ? `; ${glance.coverage.higherTierRangesIgnored} ranges cited on themes or arcs ignored (their evidence comes from their topics)` : ''}.`,
     { attempts: (glance.attempts || []).map(describeAttempt) });
-  onProgress?.({ phase: 'skeleton', partialBundle: skeleton, backend: glance.backend, model: glance.model });
+  const from = { backend: glance.backend, model: glance.model };
+  if (shown) onProgress?.({ phase: 'overview_kept', ...from });
+  else onProgress?.({ phase: 'skeleton', partialBundle: skeleton, ...from, ...(replaces ? { replaces: true } : {}) });
   if (detail === 'none') return { bundle: skeleton, json: JSON.stringify(skeleton, null, 2), backend: glance.backend, model: glance.model, segmentCount: 0 };
 
   const topicIds = detail === 'core' ? new Set(skeleton.graph_data.filter(n => n.semantic_level === 3 && n.salience === 'core').map(n => n.id)) : null;

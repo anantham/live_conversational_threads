@@ -812,6 +812,108 @@ describe('glance re-ask', () => {
     expect(error.name).toBe('AbortError');
   });
 
+  // The first accepted overview reaches the page before its coverage re-ask, which can wait minutes.
+  const recorded = (generate, over = {}) => {
+    const events = [];
+    const run = runGlanceDetailPipeline({ source, routes: [], intervalMs: 0, title: 'Given title', mediaRefs: [{ id: 'm' }], meetingMetadata: { code: 'x' },
+      onProgress: e => events.push(e),
+      generate: async (...args) => { events.push({ phase: 'CALL', task: args[4].task, topics: (args[4].topics || []).map(t => t.id) }); return generate(...args); }, ...over });
+    return { events, run };
+  };
+  const skeletons = events => events.filter(e => e.phase === 'skeleton');
+  // Skeleton events and calls, in order: [first overview call, first skeleton, re-ask call, ...].
+  const order = events => events.filter(e => ['CALL', 'skeleton', 'overview_kept'].includes(e.phase)).map(e => (e.phase === 'CALL' ? e.task + ' call' : e.phase));
+  const topicIds = bundle => bundle.graph_data.filter(n => n.semantic_level === 3).map(n => n.id);
+
+  it('shows the first accepted overview before the coverage re-ask starts, with the usual fields', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const { events, run } = recorded(scriptedGlance([noIntro, skeletonReply]), { detail: 'none' });
+    const { bundle } = await run;
+    expect(order(events)).toEqual(['skeleton call', 'skeleton', 'skeleton call', 'skeleton']);
+    const [first, second] = skeletons(events);
+    expect(gapTopic(first.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(first).toMatchObject({ backend: 'anthropic', model: 'claude-synthetic', reasking: true,
+      partialBundle: { conversation_title: 'Given title', media_refs: [{ id: 'm' }], meeting_metadata: { code: 'x' },
+        built_by: [{ backend: 'anthropic', model: 'claude-synthetic' }], glossary: [{ canonical: 'Mirela', variants: ['Mirella', 'Mireya'] }] } });
+    expect(Object.keys(first.partialBundle).sort()).toEqual(Object.keys(second.partialBundle).sort());
+    expect(second.replaces).toBe(true);
+    // Only the re-ask's own call is marked, so the page can tell it from the first reading.
+    expect(events.filter(e => e.phase === 'glance').map(e => Boolean(e.reasking))).toEqual([false, true]);
+    expect(second.partialBundle).toBe(bundle);
+    expect(gapTopic(bundle)).toBeUndefined();
+  });
+
+  it('starts detail only after the re-ask settles, on the kept second overview, with nothing left of the first', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    // The first overview names its sea topic differently, so anything built on it would show.
+    const firstReply = () => noIntro().replaceAll('"id":"sea"', '"id":"ocean"');
+    const { events, run } = recorded(scriptedGlance([firstReply, skeletonReply]));
+    const { bundle } = await run;
+    expect(order(events)).toEqual(['skeleton call', 'skeleton', 'skeleton call', 'skeleton', 'detail call']);
+    expect(topicIds(skeletons(events)[0].partialBundle)).toContain('3:ocean');
+    expect(events.find(e => e.phase === 'CALL' && e.task === 'detail').topics).toContain('sea');
+    expect(JSON.stringify(bundle)).not.toMatch(/ocean|uncovered-turns/);
+    expect(events.filter(e => e.partialBundle).slice(1).some(e => JSON.stringify(e.partialBundle).includes('ocean'))).toBe(false);
+  });
+
+  it.each([['no better', () => noBudget], ['failed', () => new Error('provider down')]])(
+    'keeps the first overview shown, once and unchanged, when the second reply is %s', async (_what, step) => {
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+      const { events, run } = recorded(scriptedGlance([noIntro, step()]));
+      const { bundle } = await run;
+      expect(order(events)).toEqual(['skeleton call', 'skeleton', 'skeleton call', 'overview_kept', 'detail call']);
+      const shown = skeletons(events)[0].partialBundle;
+      // Until detail changes it, the page is given the very same map again, so nothing re-renders or repeats.
+      const beforeDetail = events.slice(0, events.findIndex(e => e.phase === 'CALL' && e.task === 'detail')).filter(e => e.partialBundle);
+      expect(beforeDetail.length).toBeGreaterThan(1);
+      expect(beforeDetail.every(e => e.partialBundle === shown)).toBe(true);
+      expect(gapTopic(bundle)).toBeDefined();
+      expect(events.filter(e => e.phase === 'log' && /^Overview done/.test(e.entry.text))).toHaveLength(1);
+    });
+
+  it('emits one skeleton, once, for a complete first overview and for a refused overview answered on the re-ask', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    for (const steps of [[skeletonReply], [refusal(), skeletonReply], [refusal(), noIntro]]) {
+      const { events, run } = recorded(scriptedGlance(steps), { detail: 'none' });
+      const { bundle } = await run;
+      expect(skeletons(events)).toEqual([{ phase: 'skeleton', partialBundle: bundle, backend: 'anthropic', model: 'claude-synthetic' }]);
+      expect(events.some(e => e.phase === 'overview_kept' || e.reasking || e.replaces)).toBe(false);
+    }
+  });
+
+  const admissionRefusal = () => Object.assign(new Error('limit'), { status: 429 });
+  it.each([
+    ['the pacing wait', [noIntro, skeletonReply], { intervalMs: 5_000 }, 1],
+    ['the admission backoff', [noIntro, admissionRefusal(), skeletonReply], { admissionRetryMs: 5_000 }, 2],
+    ['the call itself', [noIntro, 'hang'], {}, 2],
+    ['the call itself, when it still answers', [noIntro, 'late'], {}, 2],
+  ])('a cancel during %s keeps the first overview and rejects quietly', async (_when, steps, over, calls) => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const scripted = scriptedGlance(steps.map(s => (s === 'late' ? skeletonReply : s)));
+    let overviewCalls = 0;
+    const { events, run } = recorded(async (...args) => {
+      overviewCalls += 1;
+      const step = steps[overviewCalls - 1];
+      if (step === 'hang') return new Promise((_, reject) => args[1].addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }));
+      if (step === 'late') await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
+      return scripted(...args);
+    }, { signal: controller.signal, detail: 'none', ...over });
+    const settled = run.catch(e => e);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(overviewCalls).toBe(calls);
+    expect(skeletons(events)).toHaveLength(1);
+    controller.abort();
+    const error = await settled;
+    expect(error.name).toBe('AbortError');
+    expect(error.partialBundle).toBe(skeletons(events)[0].partialBundle);
+    expect(gapTopic(error.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(skeletons(events)).toHaveLength(1);
+    expect(events.some(e => e.phase === 'log' && e.entry.level === 'error')).toBe(false);
+    expect(events.some(e => e.phase === 'log' && /^Overview done|second overview/.test(e.entry.text))).toBe(false);
+    expect(events.filter(e => e.phase === 'CALL')).toHaveLength(calls);
+  });
+
   it('names at most eight uncovered ranges and stays within the guidance limit', () => {
     const ids = Array.from({ length: 40 }, (_, i) => `utterance-${String(i + 1).padStart(4, '0')}`);
     const odd = ids.filter((_, i) => i % 2 === 0);

@@ -83,6 +83,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const [pipelineError, setPipelineError] = useState('');
   const [served, setServed] = useState('');
   const [completedBundle, setCompletedBundle] = useState(null);
+  // Counts overviews replaced by their coverage re-ask: the canvas starts afresh on a replacement, because its
+  // drill-down path and selection name nodes of the map it replaces.
+  const [overviewVersion, setOverviewVersion] = useState(0);
   const [showLiveCanvas, setShowLiveCanvas] = useState(true);
   const [detail, setDetail] = useState('all');
   const [learnedCorrections, setLearnedCorrections] = useState(() => loadBoundaryCorrections());
@@ -207,6 +210,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           }
 
           setProgress(event);
+          // Names streamed by one overview reply do not belong to another: drop them when a re-ask starts or is discarded.
+          if ((event.phase === 'glance' && event.reasking) || event.phase === 'overview_kept') setLiveNodes([]);
+          if (event.replaces) setOverviewVersion(v => v + 1);
           if (event.phase === 'skeleton') {
             const count = event.partialBundle?.graph_data?.length || 0;
             appendLog(`✓ Overview ready (${count} skeleton nodes${event.model ? ` via ${event.model}` : ''}).`);
@@ -260,18 +266,20 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
 
   const percent = !progress ? 0 : progress.phase === 'done' ? 100
     : progress.totalSegments ? 10 + Math.round(90 * (progress.completedSegments || 0) / progress.totalSegments)
-      : ['skeleton', 'detail'].includes(progress.phase) ? 10 : 0;
-  const progressText = !progress ? '' : {
+      : ['skeleton', 'overview_kept', 'detail'].includes(progress.phase) || progress.reasking ? 10 : 0;
+  const overviewReady = `Overview ready${progress?.model ? ` (${progress.model})` : ''}.`;
+  const progressText = !progress ? '' : progress.reasking && progress.phase !== 'stopped' ? 'Overview ready. Asking once more about the turns it left out…' : {
     starting: 'Starting…',
     glance: 'Reading the whole conversation for its overview: topics, themes and arcs…',
-    skeleton: `Overview ready${progress.model ? ` (${progress.model})` : ''}. Preparing detail…`,
+    skeleton: `${overviewReady} Preparing detail…`,
+    overview_kept: `${overviewReady} Preparing detail…`,
     detail: progress.totalSegments
       ? `Detailing topic group ${(progress.segmentIndex ?? 0) + 1} of ${progress.totalSegments}: ${(progress.topics || []).slice(0, 3).join(', ')}${(progress.topics || []).length > 3 ? '…' : ''}`
       : 'Detailing topics…',
     done: `Map complete${served ? ` via ${served}` : ''}.`,
     stopped: progress.totalSegments
       ? `Stopped after ${progress.completedSegments || 0} of ${progress.totalSegments} topic groups. The overview is kept.`
-      : 'Stopped before the overview finished.',
+      : progress.reasking ? 'Stopped while asking again about the turns the overview left out. The overview is kept.' : 'Stopped before the overview finished.',
   }[progress.phase] || '';
 
   return (
@@ -400,7 +408,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
               </div>
               {showLiveCanvas && (
                 <div className="relative flex h-[480px] flex-col overflow-hidden rounded-lg border border-slate-200 bg-[#fbfaf7]">
-                  <LiveConversationGraph bundle={liveCanvasBundle} recording={running} />
+                  <LiveConversationGraph key={overviewVersion} bundle={liveCanvasBundle} recording={running} />
                 </div>
               )}
             </div>
