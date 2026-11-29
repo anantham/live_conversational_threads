@@ -1,4 +1,4 @@
-## 2026-11-29 22:40 IST — Live text and request priority installed on the M5 (Claude Code)
+## 2026-11-29 22:31 IST — Live text and request priority installed on the M5 (Claude Code)
 
 - Owner: "Yes, install it". LaunchAgent `com.aditya.fluidaudio-stt` now runs a build of #291 (`b70d906b`) merged with #292 (`1549f88b`): tree `72b883bc`, binary SHA-256 `b77a21a84769c9e8…`, installed 21:49 IST, healthy after 8 s on localhost and the tailnet, `live_text: configured`. One plist change: `FLUIDAUDIO_STT_LIVE_TEXT_URL=http://127.0.0.1:5095/v1/audio/transcriptions`. The binary does not match the main checkout's source. Previous binary and plist, the installed binary, its source and `rollback.sh` (not exercised): `~/Documents/archive/fluidaudio-stt-20261129-pre-live-text/`.
 - Found and fixed just before installing: an upload that neither CoreAudio nor ffmpeg could read was still sent to the second server, and an empty reply from it turned the 500 into a 200 with no words. `main.swift` now passes on only what it opened or converted. Two new checks in `check_live_text.py`, both red on the build before the fix; 31 of 31 pass on the installed binary's file before install.
