@@ -88,6 +88,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const [eventLog, setEventLog] = useState([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pipelineError, setPipelineError] = useState('');
+  // How the last run ended. The alert above can be dismissed ("Check again" clears it); this cannot, so it is
+  // what decides whether the map on the page is a whole one.
+  const [runStopped, setRunStopped] = useState(false);
   const [served, setServed] = useState('');
   const [completedBundle, setCompletedBundle] = useState(null);
   const [showLiveCanvas, setShowLiveCanvas] = useState(true);
@@ -172,6 +175,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     setEventLog([{ id: 'start', stamp: '0:00', text: 'Starting overview → detail pipeline…' }]);
     setRunning(true);
     setPipelineError('');
+    setRunStopped(false);
     setProgress({ phase: 'starting' });
     try {
       const combinedGuidance = [baseGuidance, learnedNote].filter(Boolean).join('\n\n').slice(0, MAP_GUIDANCE_LIMIT);
@@ -255,6 +259,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       }
     } catch (cause) {
       setProgress(current => ({ ...current, phase: 'stopped' }));
+      setRunStopped(true);
       setStreamStats(null);
       if (cause?.name === 'AbortError') {
         appendLog('Cancelled by user.');
@@ -477,8 +482,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           onBundleChange={bundle => publishBundle(withAuditSignals(latestBundleRef.current || bundle, bundle.audit_signals))} />
       )}
 
-      {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. */}
-      {completedBundle && !running && !pipelineError && <PublishLinkPanel bundle={completedBundle} />}
+      {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. This
+          follows how the run ended, never the alert, which the visitor can clear. */}
+      {completedBundle && !running && !runStopped && <PublishLinkPanel bundle={completedBundle} />}
     </section>
   );
 }

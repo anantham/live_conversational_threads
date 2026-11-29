@@ -159,3 +159,28 @@ it('does not offer a partial map from a stopped run for publishing', async () =>
   await flush();
   expect(host.textContent).toMatch(/publish-panel/);
 });
+
+// "Check again" clears the stopped run's alert. Publishing was gated on that alert's text, so one press offered
+// the overview-only map for publishing (second review of the browser budget fixes, 2026-11-29). What decides is
+// how the run ended, not what is on screen.
+it('still does not offer a stopped run\'s partial map for publishing after "Check again" clears its alert', async () => {
+  pipeline.mockImplementationOnce(async ({ onProgress }) => {
+    onProgress({ phase: 'skeleton', partialBundle: { id: 'partial' } });
+    throw Object.assign(new Error('The shared budget for this Site has been reached.'), { status: 429, code: 'budget_limit' });
+  }).mockResolvedValueOnce({ bundle: { id: 'whole' } });
+  epistemic.mockImplementation(() => new Promise(() => {}));
+  await render(vi.fn());
+  await act(async () => { button('Build map').click(); });
+  await flush();
+  expect(host.querySelector('[role=alert]').textContent).toMatch(/shared budget/);
+  expect(host.textContent).not.toMatch(/publish-panel/);
+
+  await act(async () => { button('Check again').click(); });
+  await flush();
+  expect(host.querySelector('[role=alert]')).toBeNull();
+  expect(host.textContent).not.toMatch(/publish-panel/);
+
+  await act(async () => { button('Regenerate map').click(); });
+  await flush();
+  expect(host.textContent).toMatch(/publish-panel/);
+});
