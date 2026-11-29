@@ -15,7 +15,9 @@ let modelsParent = URL(fileURLWithPath: NSHomeDirectory())
     .appendingPathComponent("Library/Application Support/FluidAudio/Models")
 let modelDir = modelsParent.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml")
 
-let port: UInt16 = 5096
+/// Port 5096 unless FLUIDAUDIO_STT_PORT names another (used to run a second
+/// copy beside the live service when checking a change).
+let port: UInt16 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_PORT"].flatMap { UInt16($0) } ?? 5096
 let engineName = "fluidaudio-parakeet"
 let modelName = "parakeet-tdt-0.6b-v3"
 
@@ -181,17 +183,58 @@ actor TranscriptionService {
 // MARK: - Diarizer service (warm, persistent)
 
 actor DiarizerService {
+    private struct Session {
+        let epoch: String
+        let speakers: SpeakerManager
+        let lastUsed: ContinuousClock.Instant
+    }
+
     private let manager: DiarizerManager
+    private let emptySpeakers: SpeakerManager
+    private let sessionLimit = 16
+    private let idleLimit: Duration = .seconds(300)
+    private var sessions: [String: Session] = [:]
 
     init(manager: DiarizerManager) {
         self.manager = manager
+        self.emptySpeakers = manager.speakerManager
     }
 
-    /// Run diarization on pre-decoded 16 kHz mono Float samples.
-    /// Reset speaker clusters before each file so IDs never leak across requests.
-    func diarize(samples: [Float]) throws -> DiarizationResult {
-        manager.speakerManager.reset()
-        return try manager.performCompleteDiarization(samples, sampleRate: 16000)
+    /// Reuse the loaded models while giving each recording its own speaker state.
+    func diarize(samples: [Float], sessionId: String?, includeEmbeddings: Bool) throws
+        -> (result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)
+    {
+        let now = ContinuousClock.now
+        sessions = sessions.filter { $0.value.lastUsed.duration(to: now) < idleLimit }
+        let prior = sessionId.flatMap { sessions[$0] }
+        manager.speakerManager = prior?.speakers ?? emptySpeakers
+        defer { manager.speakerManager = emptySpeakers }
+
+        let result = try manager.performCompleteDiarization(samples, sampleRate: 16000)
+        var epoch: String?
+        if let sessionId {
+            let currentEpoch = prior?.epoch ?? UUID().uuidString
+            if prior == nil && sessions.count >= sessionLimit,
+               let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+                sessions.removeValue(forKey: oldest.key)
+            }
+            sessions[sessionId] = Session(
+                epoch: currentEpoch, speakers: manager.speakerManager, lastUsed: .now
+            )
+            epoch = currentEpoch
+        }
+
+        // Export vectors from this upload only. The tracking state can contain
+        // vectors from earlier uploads that did not request embedding export.
+        guard includeEmbeddings else { return (result, nil, epoch) }
+        var candidates: [String: TimedSpeakerSegment] = [:]
+        for segment in result.segments where
+            segment.embedding.count == SpeakerManager.embeddingSize && segment.embedding.allSatisfy(\.isFinite)
+        {
+            if let prior = candidates[segment.speakerId], prior.qualityScore >= segment.qualityScore { continue }
+            candidates[segment.speakerId] = segment
+        }
+        return (result, candidates.mapValues(\.embedding), epoch)
     }
 }
 
@@ -243,11 +286,76 @@ func jsonResponse(_ code: Int, _ reason: String, data: Data) -> HttpResponse {
     return .raw(code, reason, headers) { try $0.write(data) }
 }
 
+// MARK: - CORS
+
+/// A browser page on another origin (https://threads.adityaarpitha.com, or a
+/// local preview) calls this server directly over Tailscale Serve HTTPS. The
+/// browser discards the reply unless it carries CORS headers, and it sends an
+/// OPTIONS preflight first whenever the request has an Authorization header.
+///
+/// LOCAL_STT_CORS_ORIGINS matches the Python server (`local_stt/server.py`):
+/// "*" (the default) allows any origin; otherwise a comma-separated allowlist of
+/// exact origins (scheme://host[:port]). A list that includes "*" allows any
+/// origin, as it does there. A trailing slash on an entry is ignored, since
+/// browsers never send one. An empty value allows no origin.
+/// This governs who may READ a reply. It is not access control: a page can
+/// still send a plain multipart POST that the server will run.
+let corsOriginsSetting = (ProcessInfo.processInfo.environment["LOCAL_STT_CORS_ORIGINS"] ?? "*")
+    .trimmingCharacters(in: .whitespaces)
+let corsAllowlist = Set(
+    corsOriginsSetting.split(separator: ",")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+        .filter { !$0.isEmpty }
+)
+let corsAllowAnyOrigin = corsAllowlist.contains("*")
+
+/// CORS headers for a reply to `request`; empty when the request has no
+/// Origin (curl, the backend) or its origin is not allowed.
+func corsHeaders(for request: HttpRequest) -> [String: String] {
+    guard let origin = request.headers["origin"], !origin.isEmpty else { return [:] }
+    if corsAllowAnyOrigin {
+        return ["Access-Control-Allow-Origin": "*"]
+    }
+    guard corsAllowlist.contains(origin) else { return [:] }
+    return ["Access-Control-Allow-Origin": origin, "Vary": "Origin"]
+}
+
+/// Wrap a route so every reply it builds carries the CORS headers.
+func withCORS(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
+    return { request in
+        let response = handler(request)
+        let cors = corsHeaders(for: request)
+        guard !cors.isEmpty, case .raw(let code, let reason, let headers, let writer) = response else {
+            return response
+        }
+        return .raw(code, reason, (headers ?? [:]).merging(cors) { _, new in new }, writer)
+    }
+}
+
 // MARK: - HTTP server
 
 let server = HttpServer()
 
-server["/health"] = { _ in
+// Answer every preflight before routing. A disallowed origin gets a 204 with
+// no Access-Control-Allow-Origin, which the browser treats as a refusal.
+server.middleware.append { request in
+    guard request.method == "OPTIONS" else { return nil }
+    var headers = corsHeaders(for: request)
+    if !headers.isEmpty {
+        headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+        headers["Access-Control-Max-Age"] = "600"
+        // Chrome asks this when a public page calls a private (tailnet) address.
+        if request.headers["access-control-request-private-network"] == "true" {
+            headers["Access-Control-Allow-Private-Network"] = "true"
+        }
+    }
+    headers["Connection"] = "close"
+    return .raw(204, "No Content", headers, nil)
+}
+
+server["/health"] = withCORS { _ in
     let ready = holder.service != nil
     let hasDiarizer = diarizerHolder.service != nil
     let body: [String: Any] = [
@@ -259,7 +367,7 @@ server["/health"] = { _ in
     return jsonResponse(ready ? 200 : 503, ready ? "OK" : "Service Unavailable", body)
 }
 
-server.POST["/v1/audio/transcriptions"] = { request in
+server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let reqStart = Date()
 
     guard let service = holder.service else {
@@ -272,28 +380,64 @@ server.POST["/v1/audio/transcriptions"] = { request in
         return jsonResponse(400, "Bad Request", ["error": "missing 'file' multipart field"])
     }
 
-    // Check if diarization was requested.
+    // Check if diarization, live session tracking, or speaker embeddings were requested.
     let diarizeRequested = parts.first(where: { $0.name == "diarize" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.lowercased() == "true" } ?? false
+    let rawSessionId = parts.first(where: { $0.name == "session_id" })
+        .flatMap { String(bytes: $0.body, encoding: .utf8) }?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let sessionId = rawSessionId.flatMap { $0.isEmpty || $0.utf8.count > 128 ? nil : $0 }
+    let includeEmbeddings = parts.first(where: { $0.name == "include_embeddings" })
+        .flatMap { String(bytes: $0.body, encoding: .utf8) }
+        .map { $0.lowercased() == "true" } ?? false
 
-    // Persist the uploaded bytes to a temp WAV.
-    let tmpURL = FileManager.default.temporaryDirectory
+    // Persist uploaded bytes preserving extension; transcode WebM/Ogg/Opus (e.g. Chrome MediaRecorder
+    // live slices) to 16 kHz mono WAV via ffmpeg when CoreAudio cannot open the upload natively.
+    let rawExt = (filePart.fileName as NSString?)?.pathExtension.lowercased() ?? ""
+    let safeExt = rawExt.isEmpty || rawExt.count > 8 ? "bin" : rawExt
+    let rawURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("fa-stt-raw-\(UUID().uuidString).\(safeExt)")
+    let wavURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("fa-stt-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: tmpURL) }
+    defer {
+        try? FileManager.default.removeItem(at: rawURL)
+        try? FileManager.default.removeItem(at: wavURL)
+    }
 
     do {
-        try Data(filePart.body).write(to: tmpURL)
+        try Data(filePart.body).write(to: rawURL)
     } catch {
         log("transcribe: failed to write temp file: \(error)")
         return jsonResponse(500, "Internal Server Error", ["error": "failed to buffer upload"])
+    }
+
+    var tmpURL = rawURL
+    if (try? AVAudioFile(forReading: rawURL)) == nil {
+        let ffmpegPaths = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+        if let ffmpeg = ffmpegPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: ffmpeg)
+            proc.arguments = ["-y", "-hide_banner", "-loglevel", "error", "-i", rawURL.path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavURL.path]
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 {
+                    tmpURL = wavURL
+                } else {
+                    log("transcribe: ffmpeg exited with \(proc.terminationStatus) for \(filePart.fileName ?? "?")")
+                }
+            } catch {
+                log("transcribe: ffmpeg failed to launch: \(error)")
+            }
+        }
     }
 
     log("transcribe: \(filePart.fileName ?? "?") bytes=\(filePart.body.count) diarize=\(diarizeRequested)")
 
     // Run ASR and (optionally) diarization concurrently.
     let asrBox = ResultBox<ASRResult>()
-    let diarBox = ResultBox<DiarizationResult?>()
+    let diarBox = ResultBox<(result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)?>()
     let sem = DispatchSemaphore(value: 0)
     let sem2 = DispatchSemaphore(value: 0)
 
@@ -311,8 +455,8 @@ server.POST["/v1/audio/transcriptions"] = { request in
         Task {
             if let samples = extractAudioSamples(from: tmpURL) {
                 do {
-                    let result = try await diarService.diarize(samples: samples)
-                    diarBox.set(.success(result))
+                    let out = try await diarService.diarize(samples: samples, sessionId: sessionId, includeEmbeddings: includeEmbeddings)
+                    diarBox.set(.success(out))
                 } catch {
                     log("transcribe: diarization failed: \(error) — continuing without speakers")
                     diarBox.set(.success(nil))
@@ -341,7 +485,13 @@ server.POST["/v1/audio/transcriptions"] = { request in
         let segments = buildSegments(from: asr.tokenTimings, fullText: cleanText)
 
         var diarResult: DiarizationResult? = nil
-        if case .success(let d) = diarBox.get() { diarResult = d }
+        var speakerEmbMap: [String: [Float]]? = nil
+        var trackingEpoch: String? = nil
+        if case .success(let d) = diarBox.get(), let pair = d {
+            diarResult = pair.result
+            speakerEmbMap = pair.embeddings
+            trackingEpoch = pair.epoch
+        }
 
         let segmentDicts = buildSegmentDicts(segments, diarResult: diarResult)
 
@@ -363,18 +513,30 @@ server.POST["/v1/audio/transcriptions"] = { request in
             diarizationValue = NSNull()
         }
 
+        let embeddingsValue: Any
+        if let emb = speakerEmbMap, !emb.isEmpty {
+            embeddingsValue = [
+                "model_id": "wespeaker-256",
+                "speakers": emb.mapValues { $0.map { Double($0) } },
+            ] as [String: Any]
+        } else {
+            embeddingsValue = NSNull()
+        }
+
         let body: [String: Any] = [
             "text": cleanText,
             "segments": segmentDicts,
             "language": NSNull(),
             "speakers": speakersValue,
-            "speaker_embeddings": NSNull(),
+            "speaker_embeddings": embeddingsValue,
             "diarization": diarizationValue,
             "embeddings": NSNull(),
             "_engine": engineName,
             "_model": modelName,
             "_elapsed_seconds": elapsed,
             "_diarized": diarResult != nil,
+            "_session_tracked": trackingEpoch != nil,
+            "_session_tracking_epoch": trackingEpoch.map { $0 as Any } ?? NSNull(),
         ]
         log("transcribe: ok chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0)")
         return jsonResponse(200, "OK", body)
@@ -390,8 +552,9 @@ server.POST["/v1/audio/transcriptions"] = { request in
 
 // Start the HTTP server immediately so /health is reachable while models load.
 do {
+    server.listenAddressIPv4 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
     try server.start(port, forceIPv4: true)
-    log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName))")
+    log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
 } catch {
     log("FATAL: failed to bind port \(port): \(error)")
     exit(1)

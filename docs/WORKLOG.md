@@ -1,3 +1,9 @@
+## 2026-11-29 — ADR-058 Phase 1 M5 handoff
+
+- On `codex/anthropic-sites` at base `22cc8b2d`, the synthetic API probe found that the original candidate returned a stored vector for an opt-in silent upload and reset the active tracker on interleaved imports. The corrected build keeps independent in-memory trackers, separates reused labels after a tracker expiry or restart, and exports vectors from the requesting upload. Local and Tailnet health, missing-file refusal, interleaving and embedding opt-in passed on the installed LaunchAgent.
+- Independent review via Claude Code, `claude-sonnet-5-5`, tools disabled. The 31,249-byte code-only packet (SHA-256 `fd78a06c2f6b790f833a4c0b06277d21fc10ce8e9cc7f38c4617d8f8dab7e397`) contained the Swift STT server, M5 live adapter and test, and a draft of the streaming eval. Credential scan clean. No recordings, transcripts, logs, runtime files, biometric vectors, or private documents were sent. Grok returned HTTP 402 before completing a review.
+- SDK inspection showed that `SpeakerManager` is a value type and the compiled API probe confirmed independent trackers, resolving the reported shared-reference concern. The client now requires a nonempty tracking epoch and sends a session ID only for diarization. The existing upload queue serializes browser uploads. The original browser eval was retained and the installed service was tested separately for embedding and tracker boundaries. CORS and ffmpeg behavior retain the supplied candidate's existing scope.
+
 ## 2026-11-27 22:45 IST — Review of the round-2 fixes (Gemini) and of `79573178` (Claude), and fixes (Claude Code)
 
 - Gemini (`gemini-4-argon-high` via Antigravity) reviewed the uncommitted round-2 fixes in three packets: 12 must-fix in total, all confirmed and fixed with tests except three rejected with reasons; see "Round 3" in `docs/reviews/2026-11-27-anthropic-sites-a054f2f2-gemini.md`.

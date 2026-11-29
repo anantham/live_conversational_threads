@@ -115,6 +115,43 @@ describe('M5TailnetLiveSession', () => {
     second.cancel();
     expect(cancelled).toEqual([stream, null]);
   });
+
+  // Test intent: repeat a provider speaker ID across slices, then reset the provider tracker.
+  // Verify the recording ID survives pause/resume and the reused speaker ID stays distinct.
+  it('keeps speaker labels across slices and isolates labels after the server tracker resets', async () => {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) },
+    });
+    const tracked = (epoch, text, start) => Response.json({
+      _session_tracked: true,
+      _session_tracking_epoch: epoch,
+      segments: [{ start, end: start + 1, speaker: '1', text }],
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' }))
+      .mockResolvedValueOnce(tracked('original', 'First slice.', 0.1))
+      .mockResolvedValueOnce(tracked('original', 'Same tracker.', 0.2))
+      .mockResolvedValueOnce(tracked('reset', 'Different tracker.', 0.3));
+    vi.stubGlobal('fetch', fetchMock);
+    const transcripts = [];
+    const session = new M5TailnetLiveSession({
+      sliceMs: 60_000,
+      onTranscript: t => transcripts.push(t),
+    });
+    await session.start();
+    await session.pause();
+    await session.resume();
+    await session.pause();
+    await session.resume();
+    await session.stop();
+
+    const sessionIds = fetchMock.mock.calls.slice(1).map(([, options]) => options.body.get('session_id'));
+    expect(sessionIds[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(sessionIds).toEqual([sessionIds[0], sessionIds[0], sessionIds[0]]);
+    expect(transcripts.at(-1)?.finalTokens.map(token => token.speaker)).toEqual(['1', '1', 'tracker-1:1']);
+  });
 });
 
 // Review fixes, 2026-11-27 (two Claude Opus reviews of 1f900d2e). Synthetic audio and a fake recorder only.
