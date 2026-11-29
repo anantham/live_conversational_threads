@@ -52,7 +52,7 @@ export function decideLiveChecks({
   const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
     const key = liveClaimKey(claim);
     return key && !claim.external_verification && !checkedClaims.has(key);
-  });
+  }) && !(failedHere && failed.crashed); // a run that broke may not have marked its claims, so it would start again
   if (!freshEpistemic && !uncheckedFacts) return { run: false, length };
   // A run is already working on this transcript. It verifies facts only if it was started with them; otherwise
   // the page decides again when it settles.
@@ -74,6 +74,27 @@ export function shouldStopLiveChecksRun(run, { wantEpistemic = false, wantFacts 
   return Boolean(run.checkFallacies && !analysisWanted);
 }
 
+/**
+ * What to remember of a run that has finished, for the next decision (`failed` above). A failed analysis holds that
+ * analysis back; a run that crashed holds everything back. Both are recorded against the checks wanted now, not when
+ * the run started, and end when the transcript grows or the checks change (standingLiveChecksFailure). A failed fact
+ * check needs no record: its claim is already marked as checked.
+ */
+export function nextLiveChecksFailure(previous, { decision, result, wants }) {
+  const at = { length: decision.length, wantEpistemic: Boolean(wants?.wantEpistemic), wantFacts: Boolean(wants?.wantFacts) };
+  if (result.crashed) return { ...at, message: result.epistemicError || result.factError, crashed: true };
+  if (decision.checkFallacies && result.epistemicError) return { ...at, message: result.epistemicError };
+  return previous?.crashed ? null : previous;
+}
+
+/**
+ * The recorded failure, if it still applies to the checks wanted now. Changing the checks is how a user retries once
+ * recording has stopped, so it forgets the failure for good: turning a check off and on again tries again.
+ */
+export function standingLiveChecksFailure(failed, { wantEpistemic = false, wantFacts = false } = {}) {
+  return failed && failed.wantEpistemic === wantEpistemic && failed.wantFacts === wantFacts ? failed : null;
+}
+
 export function countEpistemicFindings(bundle) {
   const ep = bundle?.epistemic;
   if (!ep || typeof ep !== 'object') return 0;
@@ -92,16 +113,31 @@ export function countVerifiedClaims(bundle) {
  */
 export async function runParallelLiveChecks(options = {}) {
   // The page settles a run (and decides again) only when this resolves, so it never rejects. A throwing status
-  // callback is contained inside the run; this catch is a backstop for anything unforeseen. It reports the error as
-  // an analysis failure on purpose: the page then waits for a new transcript or new checks instead of retrying a
-  // paid call. Results already delivered through onBundle stay delivered.
+  // callback is contained inside the run; this catch is a backstop for anything unforeseen. It returns what the run
+  // had finished, turns the spinner off, and marks the result `crashed`, which nextLiveChecksFailure records so the
+  // page waits for a new transcript or new checks instead of starting the run again.
   const opts = options || {};
+  const progress = { bundle: opts.bundle, checkingFacts: false, epistemicError: '', giveBack: null };
   try {
-    return await runLiveChecks(opts);
+    return await runLiveChecks(opts, progress);
   } catch (error) {
-    if (opts.signal?.aborted) return { bundle: opts.bundle, epistemicError: '', factError: '' };
-    return { bundle: opts.bundle, epistemicError: error?.message || 'Live checks did not finish.', factError: '' };
+    try { progress.giveBack?.(); } catch { /* the claim record itself is what broke; the crash below still holds */ }
+    if (opts.signal?.aborted) return { bundle: progress.bundle, epistemicError: '', factError: '' };
+    const message = error?.message || 'Live checks did not finish.';
+    console.error('[liveChecks] The run stopped on an unexpected error.', error);
+    reportStatus(opts.onStatus, { epistemicRunning: false, factCheckRunning: false, error: message });
+    return {
+      bundle: progress.bundle,
+      epistemicError: progress.checkingFacts ? progress.epistemicError : message,
+      factError: progress.checkingFacts ? message : '',
+      crashed: true,
+    };
   }
+}
+
+// A status display that throws is not a failed check: say so and carry on, so the results stay true.
+function reportStatus(onStatus, status) {
+  try { onStatus?.(status); } catch (error) { console.warn('[liveChecks] The status callback failed; the checks continue.', error); }
 }
 
 async function runLiveChecks({
@@ -119,17 +155,14 @@ async function runLiveChecks({
   onBundle,
   onStatus,
   onEpistemicDone,
-} = {}) {
+}, progress) {
   if (!bundle || !Array.isArray(routes) || !routes.length || (!checkFallacies && !checkFacts)) {
     return { bundle, epistemicError: '', factError: '' };
   }
   let current = bundle;
   let epistemicError = '';
   let factError = '';
-  // A status display that throws is not a failed check: say so and carry on, so the results stay true.
-  const report = status => {
-    try { onStatus?.(status); } catch (error) { console.warn('[liveChecks] The status callback failed; the checks continue.', error); }
-  };
+  const report = status => reportStatus(onStatus, status);
 
   const needsEpistemic = checkFallacies || (checkFacts && !current.epistemic?.factual_claims?.length);
   if (needsEpistemic && !signal?.aborted) {
@@ -151,6 +184,7 @@ async function runLiveChecks({
           ...res.bundle,
           epistemic: { ...res.bundle.epistemic, factual_claims: mergedClaims },
         };
+        progress.bundle = current;
         onEpistemicDone?.();
         onBundle?.(current);
       } else if (!signal?.aborted) {
@@ -166,8 +200,14 @@ async function runLiveChecks({
   }
 
   if (checkFacts && !signal?.aborted) {
+    Object.assign(progress, { checkingFacts: true, epistemicError });
     const claims = Array.isArray(current.epistemic?.factual_claims) ? current.epistemic.factual_claims : [];
     const pending = [];
+    const settled = new Set();
+    // Claims are marked as checked before they are sent. A run that stops early gives back the ones it never finished,
+    // so a later run can verify them.
+    const giveBack = () => { for (const item of pending) if (!settled.has(item.key)) checkedClaims.delete(item.key); };
+    progress.giveBack = giveBack;
     for (let index = 0; index < claims.length; index += 1) {
       // Pending claims are added to checkedClaims as they are picked, so the set alone is the count.
       if (checkedClaims.size >= maxSessionFacts) break;
@@ -182,7 +222,6 @@ async function runLiveChecks({
     if (pending.length) {
       report({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
       let cursor = 0;
-      const settled = new Set();
       const worker = async () => {
         while (cursor < pending.length && !signal?.aborted) {
           const item = pending[cursor];
@@ -205,6 +244,7 @@ async function runLiveChecks({
               ...current,
               epistemic: { ...current.epistemic, factual_claims: nextClaims },
             };
+            progress.bundle = current;
             onBundle?.(current);
           } catch (error) {
             if (!signal?.aborted) {
@@ -215,9 +255,11 @@ async function runLiveChecks({
         }
       };
       const poolSize = Math.max(1, Math.min(maxConcurrentFacts, pending.length));
-      await Promise.all(Array.from({ length: poolSize }, () => worker()));
-      // An aborted run gives back the claims it never finished, so a later run can verify them.
-      if (signal?.aborted) for (const item of pending) if (!settled.has(item.key)) checkedClaims.delete(item.key);
+      // Wait for every worker even if one breaks: a claim still being checked must not be given back and paid for twice.
+      const workers = await Promise.allSettled(Array.from({ length: poolSize }, () => worker()));
+      const broken = workers.find(outcome => outcome.status === 'rejected');
+      if (broken) throw broken.reason;
+      if (signal?.aborted) giveBack();
       if (!signal?.aborted) {
         report({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
       }
