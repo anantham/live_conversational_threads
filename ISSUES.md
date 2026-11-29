@@ -1,3 +1,24 @@
+## 2026-11-29 — Left open by the review of the overview re-ask (PR #281)
+
+A fresh Claude review read `1b144d99` (reported by the session that ran it: no P1). The findings the owner approved fixing are fixed in PR #281. These are open. None blocks the PR.
+
+- **A 429 at the shared limit is retried for about 300 s (checked).** A first overview call refused because the shared attempt limit is reached waits out the whole admission backoff, which cannot help. It cannot fail at once: with the attempt limit on, the Worker sends one code (`attempt_limit`) and one message for "limit reached", "every slot is busy" and "another attempt just started" (`lct_app/sites/openRouter.js:51` and `:387`), and the browser client drops the code and the text of that 429 (`failure()` in `lct_app/src/services/cloud/openRouterClient.js`). Detail calls behave the same. The shared-budget 429s that #294 added carry their own codes and are not retried on an overview. Next step: give the limit its own code in the Worker, pass it through the client, and fail at once on it.
+- **Where the import consent line is not exact (checked by reading).** Owner's wording, kept as approved.
+  - It undercounts detail: a topic group whose reply is refused is sent once more, and one cut off at the output limit is sent again in halves.
+  - "Refuses" is narrower than it reads: the Worker moves on only for HTTP 401, 403, 404 and 429, and for 503 only between models of the OpenRouter route. Any other refusal ends the request.
+  - "The next one listed" can be another model of the same provider, which the line does not list. After a 401 or 403, routes with the same key are skipped, and a route on the Site's key is passed over when the shared budget cannot cover it. The last route listed has no next.
+- **`budget_busy` on an overview (owner decision).** #294 shows it at once on the overview ("This matches the admission refusal, as asked"). This PR makes admission refusals on an overview wait, so the two no longer match. The merge kept what `main` tests: `budget_busy` is still shown at once, and on a coverage re-ask it keeps the first overview. The alternative is to wait it out as detail segments do: drop `isSharedBudgetBusy` from the check in `glanceWithReask` and change the tests that pin it.
+- **The stop alert is untrue before the first overview (checked by reading; already on `main`).** A cancel before any overview shows "The overview and any detailed topics are preserved in your partial map" beside the correct "Stopped before the overview finished".
+- **Overview-only runs end on "Preparing detail…" at 10% (checked by reading; already on `main`).** With detail set to "Overview only" the pipeline sends no `done` event.
+
+Reported by the reviewer, not checked for this entry:
+
+- Regenerating while drilled into the live canvas shows "No nodes at this level yet" (already on `main`).
+- The rule for keeping the second overview counts uncovered turns only, so a worse map that covers one more turn wins.
+- A rejected reply can hold one of the Worker's two slots for up to 300 s, so its own re-ask can wait that long.
+- The import page's intro says "One overview call reads the whole conversation".
+- A copy saved while the re-ask runs stays the first overview until it is saved again.
+
 ## 2026-11-29 — Left open after merging `codex/anthropic-sites` `bcba7a5d` (shared budget, OpenRouter audio, live speaker tracking, M5 speech server)
 
 What was fixed is in `docs/WORKLOG.md` (2026-11-29 19:03 IST). These are not fixed. Sources: the seventh review (one Gemini round, packet `61c4415c…`, and six lenses of agents, each finding challenged by a skeptic), a second agent review of the budget fixes (three lenses), and two rounds of source mutation against the budget tests.

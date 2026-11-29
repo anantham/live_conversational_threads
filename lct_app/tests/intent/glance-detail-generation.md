@@ -31,5 +31,7 @@
   kept, at 10%; from the first detail call, the count of topic groups. An earlier run's map never counts.
 - What a refused overview streamed leaves the list and the live canvas at once, before the wait for its re-ask.
 - Every overview call has its own admission budget. A coverage re-ask that runs out of it keeps the first overview.
+  A shared-budget refusal (`budget_limit`, `budget_busy`) is not waited out on an overview: it ends the first
+  overview at once, and on a coverage re-ask it keeps the first overview.
   The wait reported for a 429 is the one really waited, also when the pacing gap is longer than the backoff.
 - Which errors are re-asked, retried or final is also checked with the errors the real browser client builds.
