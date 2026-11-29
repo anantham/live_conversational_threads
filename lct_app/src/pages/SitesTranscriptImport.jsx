@@ -339,7 +339,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       )}
       {(unavailable || statusError) && (
         <button type="button" className="text-sm underline underline-offset-4 disabled:opacity-50" disabled={checking || running}
-          onClick={() => setReadinessChecks(count => count + 1)}>
+          onClick={() => { setPipelineError(''); setReadinessChecks(count => count + 1); }}>
           {checking ? 'Checking…' : 'Check again'}
         </button>
       )}

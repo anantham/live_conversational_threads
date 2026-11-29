@@ -129,6 +129,8 @@ describe('the transcript-import panel after a run is refused for the shared budg
     await flush();
     expect(button('Build map').disabled).toBe(false);
     expect(text()).not.toMatch(NOTICE);
+    // The refused run's alert does not stay beside a button that invites the run again.
+    expect(alertText()).toBe('');
   });
 
   // Saved keys are read again whenever a Settings tab refreshes them. That hands the panel a new order with
