@@ -64,6 +64,7 @@ describe('openRouterFileSession', () => {
       const caught = await session.start({ file }).then(() => null, error => error);
       expect(caught?.message).toContain('no usable speech passages');
       expect(caught?.canTryNext).toBeUndefined();
+      expect(caught?.reason).toBe('no_speech');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -110,30 +111,100 @@ describe('openRouterFileSession', () => {
     }
   });
 
-  it('marks HTTP 429/502 errors with canTryNext=true so fallback providers run', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 429 }));
+  const clip = () => new File([new Uint8Array([1, 2, 3, 4])], 'sample.m4a', { type: 'audio/mp4' });
+  const failureOf = session => session.start({ file: clip() }).then(() => null, error => error);
+
+  // 2026-11-29 review (ORA-9): no OpenRouter failure said why it failed, so the cost ledger recorded a bad key, a
+  // rate limit and a timeout alike as 'stt_failed'. Every failure now carries a reason.
+  it.each([401, 402, 403, 408, 413, 422, 429, 500, 502, 503])('names HTTP %i as the reason and lets the next provider run', async status => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status }));
     try {
-      const session = new OpenRouterFileSession({ key: 'or-synthetic-key' });
-      const file = new File([new Uint8Array([1, 2])], 'sample.wav', { type: 'audio/wav' });
-      await expect(session.start({ file })).rejects.toMatchObject({ canTryNext: true });
+      const caught = await failureOf(new OpenRouterFileSession({ key: 'or-synthetic-key' }));
+      expect(caught).toMatchObject({ reason: 'http', canTryNext: true });
+      expect(caught.message).toContain(`OpenRouter audio transcription returned HTTP ${status}`);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  const clip = () => new File([new Uint8Array([1, 2, 3, 4])], 'sample.m4a', { type: 'audio/mp4' });
+  // Whether these two hand over is an open owner decision (review item ORA-5), so only the reason is checked.
+  it.each([400, 404])('names HTTP %i as the reason', async status => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status }));
+    try {
+      const caught = await failureOf(new OpenRouterFileSession({ key: 'or-synthetic-key' }));
+      expect(caught?.reason).toBe('http');
+      expect(caught.message).toContain(`OpenRouter audio transcription returned HTTP ${status}`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends nothing without a key, and says a key is what is missing', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const caught = await failureOf(new OpenRouterFileSession({ key: '   ' }));
+      expect(caught).toMatchObject({ reason: 'no_key', canTryNext: true });
+      expect(caught.message).toContain('No OpenRouter API key');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // The 180 s wait was reported as "could not reach OpenRouter": it was reached, and it may still bill the request.
+  it('says OpenRouter did not answer when 180 seconds pass without a reply, stops the request and hands over', async () => {
+    vi.useFakeTimers();
+    let requestSignal;
+    vi.stubGlobal('fetch', vi.fn((_url, init) => { requestSignal = init.signal; return new Promise(() => {}); }));
+    try {
+      const stages = [];
+      let caught;
+      void failureOf(new OpenRouterFileSession({ key: 'or-synthetic-key', onStage: value => stages.push(value.stage) }))
+        .then(error => { caught = error; });
+      await vi.advanceTimersByTimeAsync(179_000);
+      expect(caught).toBeUndefined();
+      expect(requestSignal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(caught).toMatchObject({ reason: 'timeout', canTryNext: true });
+      expect(caught.message).toContain('OpenRouter did not answer within 180 seconds');
+      expect(caught.message).toContain('may still bill');
+      expect(caught.message).not.toContain('Could not reach');
+      expect(requestSignal.aborted).toBe(true);
+      expect(stages).toEqual(['transcribing', 'error']);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('hands over when OpenRouter cannot be reached, and when its reply body is not JSON', async () => {
     try {
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
       const unreachable = await new OpenRouterFileSession({ key: 'or-synthetic-key' }).start({ file: clip() }).then(() => null, error => error);
-      expect(unreachable).toMatchObject({ canTryNext: true });
+      expect(unreachable).toMatchObject({ canTryNext: true, reason: 'network' });
       expect(unreachable.message).toContain('Could not reach OpenRouter');
 
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => { throw new SyntaxError('Unexpected token <'); } }));
       const notJson = await new OpenRouterFileSession({ key: 'or-synthetic-key' }).start({ file: clip() }).then(() => null, error => error);
       expect(notJson).toMatchObject({ canTryNext: true, reason: 'bad_reply' });
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves no timer running once OpenRouter has answered', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 429 }));
+    try {
+      let caught;
+      void failureOf(new OpenRouterFileSession({ key: 'or-synthetic-key' })).then(error => { caught = error; });
+      // One second: time for the file to be read, and far short of every wait in the module.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(caught?.reason).toBe('http');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });

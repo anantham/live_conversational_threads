@@ -39,6 +39,7 @@ import SitesAudioImport from './SitesAudioImport.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 import { DEFAULT_M5_TAILNET_URL } from '../services/cloud/m5TailnetFileSession.js';
 import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
+import { readSitesCostEntries } from '../services/cloud/sitesCostStore.js';
 let root, container, posts, holdMap, finishMap, finishUpload;
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const mapped = source => createRecordingThreads({ ...source, graph: { metadata: { conversation_title: 'Garden plan' },
@@ -595,4 +596,40 @@ it('ignores an M5 address supplied by a link, so a crafted URL cannot redirect t
   // The saved token goes to the configured host's health check and nowhere else.
   expect(m5Calls('/health')).toHaveLength(1);
   expect(m5Calls('/health')[0][1].headers.Authorization).toBe('Bearer synthetic-m5-token');
+});
+
+// OpenRouter Audio runs for real here (only its network reply is synthetic); Soniox is the stub session above.
+const OPENROUTER_AUDIO_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const openRouterRuntime = (speech = ['openrouter', 'soniox']) => ({
+  preferences: { speech, map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+  keys: { openrouter: 'synthetic-openrouter-key', anthropic: 'synthetic-map-key' },
+});
+function withOpenRouterAudio(reply) {
+  const oldFetch = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => {
+    if (path === OPENROUTER_AUDIO_URL) return reply(options);
+    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
+    if (path === '/api/cloud/map/generate') {
+      const input = JSON.parse(options.body); posts.push(input);
+      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic', model: 'claude-test', artifact: mapped(input.source) });
+    }
+    return oldFetch(path, options);
+  });
+}
+const ledger = provider => readSitesCostEntries().filter(entry => entry.provider === provider)
+  .map(({ kind, outcome, errorCode }) => ({ kind, outcome, errorCode }));
+
+// 2026-11-29 review (ORA-9): the cost ledger recorded every OpenRouter failure as 'stt_failed', so a bad key, a rate
+// limit and a timeout could not be told apart afterwards.
+it('records why OpenRouter Audio failed in the cost ledger and gives the file to the next provider', async () => {
+  withOpenRouterAudio(async () => new Response('synthetic provider text', { status: 429 }));
+  await mount('/import-audio', openRouterRuntime());
+  await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+  expect(fetch.mock.calls.filter(([path]) => path === OPENROUTER_AUDIO_URL)).toHaveLength(1);
+  expect(ledger('openrouter')).toEqual([{ kind: 'stt', outcome: 'error', errorCode: 'http' }]);
+  expect(fixture.sessions).toHaveLength(1);
+  const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
+  expect(notice).toBe('OpenRouter Audio could not transcribe this file (OpenRouter audio transcription returned HTTP 429. Your original audio is preserved). '
+    + 'It was transcribed by Soniox instead, the next provider in the order you agreed to.');
+  expect(container.textContent).not.toContain('synthetic provider text');
 });

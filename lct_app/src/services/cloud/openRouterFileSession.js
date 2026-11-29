@@ -8,6 +8,9 @@
 //   object or a body that is not JSON all raise reason 'bad_reply' and hand over to the next provider.
 //   A well-formed reply with no passages stays a no-speech result for this provider.
 // - Marks auth/quota/rate-limit/5xx/network/timeout errors with canTryNext=true for clean STT fallback.
+// - Each failure to get a transcript from OpenRouter names its reason for the cost ledger (no_key, network,
+//   timeout, http, bad_reply, no_speech) instead of all being recorded as 'stt_failed'. A request left
+//   unanswered for 180 s is a timeout that names OpenRouter, not "could not reach".
 // - Only a failure of the request itself is a network failure. A fault raised after a good reply (in the caller's
 //   onTranscript, say) is reported as it is and never hands the file to another provider.
 // - Asks OpenRouter to route only to providers that do not keep or train on the data
@@ -18,6 +21,7 @@ import { importFileType, importWait } from './audioImportFile.js';
 export const DEFAULT_OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const MAX_INLINE_BYTES = 20 * 1024 * 1024;
+const REQUEST_MS = 180_000;
 const REPLY_READ_MS = 60_000;
 const NEXT_PROVIDER = 'The next provider in your order will be tried, if there is one. Your original audio is preserved.';
 
@@ -134,11 +138,7 @@ export class OpenRouterFileSession {
     });
 
     try {
-      if (!this.key) {
-        const err = new Error('No OpenRouter API key is configured for audio transcription.');
-        err.canTryNext = true;
-        throw err;
-      }
+      if (!this.key) throw openRouterFailure('no_key', 'No OpenRouter API key is configured for audio transcription.');
       if (upload.size > MAX_INLINE_BYTES) {
         const err = new Error('Audio file exceeds the 20 MB OpenRouter inline audio limit.');
         err.canTryNext = true;
@@ -157,6 +157,10 @@ export class OpenRouterFileSession {
       const format = audioFormatFromMime(mimeType, upload.name);
 
       let response;
+      // Started before the wait below starts its own timer of the same length, and timers of equal length fire in
+      // the order they were started: when that wait gives up, this has already recorded that the time ran out.
+      let timedOut = false;
+      const requestTimer = setTimeout(() => { timedOut = true; }, REQUEST_MS);
       try {
         response = await importWait(fetch(OPENROUTER_CHAT_URL, {
         method: 'POST',
@@ -181,18 +185,20 @@ export class OpenRouterFileSession {
           ],
         }),
         signal,
-        }), signal, 180_000);
-      } catch (networkErr) {
+        }), signal, REQUEST_MS);
+      } catch (requestErr) {
         // A cancel also lands here; the handler below reports it as a cancellation.
-        const err = new Error('Could not reach OpenRouter for audio transcription. Your original audio is preserved.');
-        err.canTryNext = true;
-        err.cause = networkErr;
-        throw err;
+        throw timedOut
+          ? openRouterFailure('timeout', `OpenRouter did not answer within ${REQUEST_MS / 1000} seconds, so the request was stopped. OpenRouter may still bill it. ${NEXT_PROVIDER}`, requestErr)
+          : openRouterFailure('network', 'Could not reach OpenRouter for audio transcription. Your original audio is preserved.', requestErr);
+      } finally {
+        clearTimeout(requestTimer);
       }
 
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (!response.ok) {
         const err = new Error(`OpenRouter audio transcription returned HTTP ${response.status}. Your original audio is preserved.`);
+        err.reason = 'http';
         if (response.status >= 500 || [401, 402, 403, 408, 413, 422, 429].includes(response.status)) {
           err.canTryNext = true;
         }
@@ -210,7 +216,9 @@ export class OpenRouterFileSession {
       }
       const finalTokens = parseOpenRouterTranscriptPayload(payload);
       if (!finalTokens.length) {
-        throw new Error('OpenRouter audio transcription returned no usable speech passages. Your original audio is preserved.');
+        const err = new Error('OpenRouter audio transcription returned no usable speech passages. Your original audio is preserved.');
+        err.reason = 'no_speech';
+        throw err;
       }
       const transcript = {
         finalTokens,
