@@ -329,12 +329,31 @@ actor DiarizerService {
         self.emptySpeakers = manager.speakerManager
     }
 
+    /// Forget trackers nobody has used for `idleLimit`. Runs before every lookup and once a minute (see
+    /// Startup), so a quiet server does not keep the last recordings' voice vectors until the next request.
+    func forgetIdleSessions() {
+        let now = ContinuousClock.now
+        let before = sessions.count
+        sessions = sessions.filter { $0.value.lastUsed.duration(to: now) < idleLimit }
+        if sessions.count < before { log("diarize: forgot \(before - sessions.count) idle speaker tracker(s)") }
+    }
+
     /// Reuse the loaded models while giving each recording its own speaker state.
     func diarize(samples: [Float], sessionId: String?, includeEmbeddings: Bool) throws
         -> (result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)
     {
-        let now = ContinuousClock.now
-        sessions = sessions.filter { $0.value.lastUsed.duration(to: now) < idleLimit }
+        forgetIdleSessions()
+        // A new session id gets a tracker only while one is free; a tracker is given up when its recording
+        // has been idle for `idleLimit`, never to make room. Session ids are free to invent (the server has
+        // no authentication), and "the newest id takes the oldest tracker" let 16 throwaway ids reset the
+        // speakers of every recording in progress. With every tracker taken the upload is diarized
+        // untracked and the reply says so (`_session_tracked: false`); the live client then labels that
+        // slice's speakers on their own, as it does for any untracked reply.
+        var sessionId = sessionId
+        if let id = sessionId, sessions[id] == nil, sessions.count >= sessionLimit {
+            log("diarize: all \(sessionLimit) speaker trackers are taken; this upload is diarized untracked")
+            sessionId = nil
+        }
         let prior = sessionId.flatMap { sessions[$0] }
         manager.speakerManager = prior?.speakers ?? emptySpeakers
         defer { manager.speakerManager = emptySpeakers }
@@ -343,10 +362,6 @@ actor DiarizerService {
         var epoch: String?
         if let sessionId {
             let currentEpoch = prior?.epoch ?? UUID().uuidString
-            if prior == nil && sessions.count >= sessionLimit,
-               let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
-                sessions.removeValue(forKey: oldest.key)
-            }
             sessions[sessionId] = Session(
                 epoch: currentEpoch, speakers: manager.speakerManager, lastUsed: .now
             )
@@ -883,7 +898,14 @@ Task {
         let models = try await DiarizerModels.download()
         let manager = DiarizerManager()
         manager.initialize(models: models)
-        diarizerHolder.service = DiarizerService(manager: manager)
+        let diarizer = DiarizerService(manager: manager)
+        diarizerHolder.service = diarizer
+        Task {
+            while true {
+                try? await Task.sleep(for: .seconds(60))
+                await diarizer.forgetIdleSessions()
+            }
+        }
         log("Diarizer ready in \(String(format: "%.2f", Date().timeIntervalSince(t0)))s (pyannote + wespeaker)")
     } catch {
         log("Diarizer not available: \(error) — transcription will work without speaker labels")

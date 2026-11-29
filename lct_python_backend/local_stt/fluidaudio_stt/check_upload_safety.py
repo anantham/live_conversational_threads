@@ -344,7 +344,7 @@ def check_trackers(target, args, assets):
     first, epoch, reply = tracked(recording)
     if first is not True or not epoch:
         report(False, "live_tracker_kept", f"the recording did not get a tracker to begin with: {reply.describe()} "
-               "(every tracker may be in use by an earlier run: wait two minutes or restart the copy)")
+               "(every tracker may be taken by an earlier run: wait five minutes or restart the copy)")
         return
     others = [tracked("other-" + uuid.uuid4().hex)[0] for _ in range(TRACKER_LIMIT)]
     again, epoch_again, reply = tracked(recording)
