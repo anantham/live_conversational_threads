@@ -1,3 +1,59 @@
+## 2026-11-29 — Left open after merging `codex/anthropic-sites` `bcba7a5d` (shared budget, OpenRouter audio, live speaker tracking, M5 speech server)
+
+What was fixed is in `docs/WORKLOG.md` (2026-11-29 19:03 IST). These are not fixed. Sources: the seventh review (one Gemini round, packet `61c4415c…`, and six lenses of agents, each finding challenged by a skeptic), a second agent review of the budget fixes (three lenses), and two rounds of source mutation against the budget tests.
+
+**No outside-model review of the fixes.** Gemini through Antigravity ran out of quota (every model; resets about 3 December) and Grok returned `402 usage balance exhausted`. Everything after the seventh review's Gemini round was reviewed by fresh-context Claude agents only. A Gemini or Grok round on `c387d9ab..HEAD` is still owed.
+
+**Shared USD budget**
+
+- **The reserve is an estimate, not a worst case (owner decision).** A site-key map request reserves $5 per 1M input tokens and $25 per 1M output tokens at four characters a token. It is corrected only when the provider reports a cost (OpenRouter). Direct Gemini and Anthropic requests keep the estimate, so a site model priced above it, or a script that takes more than one token per four characters, can spend past the cap without the ledger showing it. Options: owner-set prices per site model, or refuse to switch the budget on for a route whose price is unknown.
+- **The cost rules come from OpenRouter's documentation, not from a real reply.** The docs say every reply carries `usage.cost` without being asked, and that on an account using the owner's own provider key `cost` is only OpenRouter's fee, with the provider's charge in `cost_details.upstream_inference_cost` (now added). Check one plain and one streamed reply on the owner's key. If OpenRouter also reported a provider charge on an ordinary account, calls would be counted high, never low.
+- **An uncertain outcome keeps the whole reservation** (a server error, a dropped connection, a reply without a cost). With no window the unused part never returns. In two rare cases a known cost above the reservation is lost: the settle statement fails, or a stream breaks after its cost chunk.
+- **A Soniox session is never settled.** It reserves its full allowed length at $0.12 an hour (hard-coded, not checked against a bill), every Resume reserves a full session, and a request cancelled after its session row is written keeps its reservation. `spent_usd` therefore means "reserved or spent". A safe later step: settle to zero whenever the temporary key was never returned to the browser.
+- **The owner replay trial is outside the budget.** It spends on the shared OpenRouter and Soniox keys (up to 28 map calls and a 21-minute session).
+- **The status routes show the cap and the running spend to anyone** (`budget` in `/api/cloud/map/status` and `/api/cloud/soniox/status`). `shared_budget_available` carries the coarse state, so the figures could be limited to the signed-in owner (owner decision).
+- **Pacing changed for mixed provider orders (please confirm).** An order that can reach the site key is now admitted at the site key's pacing (two at a time, 10 s apart) whichever route is first. Before, a made-up "personal" key listed first got the site key called six at a time, 0.5 s apart. The browser already paced mixed orders this way; a visitor whose own key is first with the Site's as fallback now also waits for that pacing in the Worker.
+- **Status is exact only for the smallest request.** It tests the smallest request that starts a map. A longer transcript reserves more and can be refused after status said yes; the refusal is clean and the map and import panels then stop inviting the call until setup is checked again. A follow-up check on an existing map (an audit, a claim check) reserves slightly less than a map start, so in a band about a cent wide status says no while such a check would pass.
+- **Not checked:** whether the Site host applies migration 0021 before the new Worker serves. With the budget unset nothing reads the table. With it set and the table missing, site-key calls are refused with `503 budget_unavailable`.
+- **Old tabs.** A browser tab opened before this version reads a budget refusal as the attempt limit and may retry it, at no cost, until it is reloaded.
+
+**OpenRouter audio import**
+
+- **Never run against the real service.** Nothing shows this path has made a real request. One synthetic clip per format on the owner's key is needed before relying on it. OpenRouter's documentation does not say when it sends the status line of a long non-streamed request; the code no longer depends on that (one 180 s deadline for request and reply).
+- **HTTP 400 and 404 end the provider chain** for OpenRouter Audio and for Gemini direct (owner decision, open since the Gemini provider). With `data_collection: deny` a 404 "no endpoint matches your data policy" would stop every import where OpenRouter Audio is first. It fails with a message; it does not hand over.
+- **The 20 MiB OpenRouter size guard cannot fire**, because the import-wide 20 MiB check runs first. The real inline-audio limit is not measured.
+- **The direct audio POSTs do not refuse redirects** (`redirect: 'error'`), for OpenRouter and Gemini.
+- **Gemini siblings of two fixes are not done:** its parser does not shorten a speaker label over 128 characters, and Settings → Prompts has no row for the Gemini audio request.
+- **Speech rows in the cost log carry no tokens or cost.**
+
+**Live speaker tracking (browser)**
+
+- **"Not identified" follows what the session asked for, not the server's `_diarized` flag (owner decision).** Against a server that never names speakers (diarizer not loaded, or another server at that address) every live line now reads "Speaker not identified" and merges into long passages; before it read "Speaker 1 · part N" per slice. Switching to the server's flag is one line in `m5TailnetLiveSession.js` and one test.
+- **A pause over five minutes renumbers every speaker.** The server forgets a tracker idle for 300 s and the browser sends nothing while paused. Later speakers show as "Speaker 1 · after reset 1", and names typed before the pause do not apply to them. Options: a longer idle limit, a keep-alive while paused, or accept it. The wording "after reset N" has not been approved.
+- **A 200 reply that is JSON but not a transcription** is counted as a transcribed, silent slice (older than this merge).
+
+**M5 speech server (`fluidaudio-stt`)**
+
+- **Not deployed, and the live service still has the playlist hole.** The running binary was installed by another session from `bcba7a5d` at 14:26 IST on 2026-11-29. Until it is rebuilt from this branch, an uploaded `.m3u8` playlist can make it transcribe another audio file on that Mac and return the words (reproduced end to end on a loopback copy of that build, synthetic files only). The server has no authentication and answers browsers from any site (`CORS *`).
+- **Deploy gate: TemporalCoordination uses this server as a fallback speech tier** (`grimoire/IndrasNet/core/compute_router.py:170`) and treats a 4xx it cannot retry as final (`core/reprocessing/worker.py:374`). The new limits are 512 MiB per upload and 4 hours of audio. An original WAV over 512 MiB (44.1 kHz stereo passes that at about 50 minutes) or a recording over 4 hours that reaches this tier gets 413 and is marked failed for good. Before deploying, raise `FLUIDAUDIO_STT_MAX_UPLOAD_MB` / `FLUIDAUDIO_STT_MAX_AUDIO_SECONDS` or make that caller treat a 413 from this tier as "try another tier".
+- **The accepted containers are narrower.** WMA/ASF, MPEG-TS and AVI returned 200 before and return 415 now. The app's own clients send WebM, Ogg, MP4/M4A, MP3 and WAV.
+- **The default bind is still every interface, with no authentication** (owner decision; other machines reach it on its tailnet address).
+- **The connection loop was replaced** (about 150 lines; the upload limits need control of the read before the library allocates). It was exercised on loopback only: not through Tailscale Serve, not from a real browser, not under launchd or the watchdog, and not with Safari's real recorder output.
+- **Still unbounded:** a caller that opens connections and sends nothing holds a worker each (no read timeout); concurrency is not limited; a 512 MiB body is held about three times in memory.
+- **The watchdog (`fluidaudio_stt_watchdog.sh`) uses `pgrep -f "fluidaudio-stt"`,** so any process with that text in its command line, even a build, stops it restarting a dead service.
+- **Smaller:** if the server stops during a conversion, ffmpeg and its temporary files are left behind (for at most 120 s); audio under 300 ms gets a 500 from FluidAudio; a FLAC written to a pipe (no sample count in its header) is refused with 415; when ffmpeg fails for the server's own reasons the caller is told "not audio"; no codec allowlist; `speaker_embeddings` has a different shape from the Python server under the same key (ADR-058 decision). 22 `fa-stt-raw-*.aiff` files from 15:37 to 15:45 on 2026-11-29, not from this work, are still in the user's temporary folder.
+- **Update to the entry below ("M5 speaker reset changes the Python live path").** Since `bcba7a5d` the reset is skipped for a request that carries `session_id`, which the browser's live session sends. The Python live path sends none, so its speakers still restart at "1" on every chunk once the server is rebuilt.
+- **Update to the entry below ("Live M5 path and the marker").** Fixed for new recordings: the marker is never prefixed. Recordings saved before this keep the prefixed form.
+
+**Browser pages (from the second review of `fix/r9-browser`; see also the next entry)**
+
+- **The seams that entry asks to confirm were checked at integration** by tests on the merged tree: the paused health reply keeps `service`, `enabled`, `reachable` and `checked_at`; the Soniox session route sends `budget_busy` with status 429; status keeps `shared_budget_available` true while the budget is only held; the README names `budget_busy`.
+- **The import panel's latch can be lost in one narrow race.** If saved keys are re-read during a run and that setup read is still on its way when the budget refusal lands, the late reply replaces the latched status, so "Build map" is enabled again and one more click is refused (reproduced by the reviewer in a scratch test, not in the repository's tests).
+- **"Check again" on the import panel has no deadline.** A setup read that never answers leaves it on "Checking…". The read had no deadline before either; the button is new.
+- **"Check again" clears the alert of any stopped run**, not only a budget refusal. The run log keeps the reason, and publishing follows how the run ended (`238c3476`).
+- **On `/import-audio` the map panel keeps its own earlier status,** so after the automatic map is refused for the budget the visitor can get one more refused click before the panel latches.
+- **Wording to approve:** "Speaker 1 · after reset 1"; "Available with your key"; both map sentences now end "You can still record audio."; session refusals end "No audio was sent for this attempt."; the new Privacy sentence about audio imports.
+
 ## 2026-11-29 — Left open by the shared-budget browser fixes (branch `fix/r9-browser`)
 
 Found while fixing the browser side of the shared USD budget review (rounds 8 and 9). None blocks that work; none is fixed there.

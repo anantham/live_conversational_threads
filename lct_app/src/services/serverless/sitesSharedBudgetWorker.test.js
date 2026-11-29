@@ -616,7 +616,9 @@ describe('status and health agree with what a shared call would get', () => {
   it('says shared calls are paused, not "at the limit" or "unreachable", when the budget cannot be read', async () => {
     for (const service of ['openrouter', 'soniox']) {
       const health = await get(`/api/cloud/health/${service}`, env('$10'));
-      expect(health).toMatchObject({ service, enabled: true, available: false, capacity: 'paused' });
+      // The page's indicator reads these four as well; without them it falls back to "Not reachable".
+      expect(health).toMatchObject({ service, enabled: true, available: false, capacity: 'paused', reachable: false });
+      expect(typeof health.checked_at).toBe('number');
       expect(health.detail).toMatch(/not valid/);
     }
     vi.spyOn(console, 'error').mockImplementation(() => {}); // the unreadable ledger is logged
