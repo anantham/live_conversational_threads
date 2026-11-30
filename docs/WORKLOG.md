@@ -1,3 +1,8 @@
+## 2026-11-30 20:34 IST — `main` `74f962a2` (#289) merged into `feat/collapse-live-tags` (PR #300)
+
+- Clean; both sides change `SitesNewConversation.jsx`, in different places. No line of this file missing from either side.
+- On the merged code: full suite three times, 2761 of 2762 (`publicDrive`: the sandbox refuses a local port); lint 0 errors; app and Sites builds ok; the 35 deliberate breaks each fail a test (229 tests of the page and its parts). Not looked at again in a browser after the merge.
+
 ## 2026-11-30 20:06 IST — The live tags are collapsed into one button, and pins can be removed (`feat/collapse-live-tags`)
 
 Owner: "is there no way to close pins?", "can we have the click tags all collapsed so its not blocking". Branch from `main` `638c15bf`. Intent: `tests/intent/recording-live-tags.md`.
