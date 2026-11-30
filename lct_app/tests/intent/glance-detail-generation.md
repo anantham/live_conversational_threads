@@ -34,7 +34,9 @@
 - Wherever a run stops, the page says what is true (2026-11-29): before this run's overview, "before the overview
   finished" at 0%; after the overview and before the first detail call, "before detail started" with the overview
   kept, at 10%; from the first detail call, the count of topic groups. An earlier run's map never counts.
-- What a refused overview streamed leaves the list and the live canvas at once, before the wait for its re-ask.
+- What a refused overview streamed leaves the list and the live canvas at once, before the wait for its re-ask. When
+  the re-ask is refused too, its names go as well (2026-11-30). A re-ask that ends in a provider error, a cut-off
+  reply or a cancel keeps them, as a first call does.
 - A run stopped once the coverage re-ask was sent, by a cancel or otherwise, drops the names that reply streamed. A stop
   before it was sent keeps the first overview's names, and a stopped detail run keeps its own (2026-11-30).
 - Only a replacement restarts the canvas: the view chosen while names stream stays when the first overview arrives.

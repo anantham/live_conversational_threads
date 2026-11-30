@@ -27,12 +27,13 @@ A fresh Claude review read `1b144d99` (reported by the session that ran it: no P
 
 Confirmed by the second fresh Claude review (it read `eb2e63d4`; reported by the session that ran it: GO, no P1 or P2):
 
-- Regenerating while drilled into the live canvas shows "No nodes at this level yet" (already on `main`).
+- Regenerating while drilled into the live canvas shows "No nodes at this level yet" (already on `main`). The canvas key (`overviewVersion`) changes when an overview is replaced, not when a new run starts, so a new run keeps the old drill-down (cause by reading, not reproduced here).
 - The rule for keeping the second overview counts uncovered turns only, so a worse map that covers one more turn wins.
 
 Found while fixing that review's findings, left as it is:
 
-- A run stopped before any overview (in the first call, or while a refused overview is asked again) keeps the names that call streamed in "Live nodes emerging" and on the draft canvas, beside "Stopped before the overview finished" (checked by reading; the first-call case is already on `main`). A test pins the first-call case as it is.
+- A run stopped before any overview (by an error or a cancel in the first call, or while a refused overview is asked again) keeps the names that call streamed in "Live nodes emerging" and on the draft canvas, beside "Stopped before the overview finished" (checked by reading; the first-call case is already on `main`). A test pins the first-call case as it is. **Narrowed 2026-11-30:** an overview that is refused twice no longer leaves its names. A re-ask of a refused overview that ends in a provider error, a cut-off reply or a cancel still does; tests pin those as they are.
+- **A finished map can reach the page after the panel is gone, in a window of 4 microtasks (OPEN, owner decision; reproduced; already on `main`).** `publishBundle(result.bundle)` in `SitesTranscriptImport.jsx` is not behind the run-id check that the partial maps have. Unmounting at microtask 0 to 60 after the last detail reply published the finished map at 4 of 61 timings (3 to 6); with `if (runIdRef.current === runId)` before it, at none. Unmounting by a timer, as a click is, gave 0 of 40. Found by free OpenRouter models (`nemotron-3.5-lightning`, `particle-1`), confirmed with a probe.
 
 Reported by the first reviewer, not checked for this entry:
 

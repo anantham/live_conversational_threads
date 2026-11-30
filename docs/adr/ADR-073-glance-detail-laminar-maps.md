@@ -103,7 +103,8 @@ The text above is left as written. Where this addendum differs, it replaces it.
   on). The Worker's fallback applies to the overview, detail and lens requests alike. The line is not exact in some
   cases; `ISSUES.md` (2026-11-29) lists them.
 - **Refused overview.** The pipeline emits `glance_refused` before the refusal re-ask, so the page drops what the
-  refused reply streamed at once. It does not change status or progress.
+  refused reply streamed at once. It does not change status or progress. (2026-11-30: also emitted when the re-ask is
+  refused, before the run fails.)
 - **Stopping.** A stop after the overview settled and before the first detail call now says that the overview is
   kept, at 10%. It said "before the overview finished", at 0%.
 - **Not changed: the admission wait at the shared limit.** A 429 on an overview call is still retried for about
