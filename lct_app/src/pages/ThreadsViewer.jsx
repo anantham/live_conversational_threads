@@ -25,6 +25,7 @@ import MobileConversationDeck from "../components/threads/MobileConversationDeck
 import YouTubeSourcePanel from "../components/threads/YouTubeSourcePanel";
 import TextSourcePanel from "../components/threads/TextSourcePanel";
 import {CardDisplayProvider,CardDisplaySettings} from "../components/threads/CardDisplaySettings";
+import {viewerMenuRow} from "../components/threads/viewerMenuRow";
 import {withThreadLanes} from "../components/threads/threadPresentation";
 import {buildMobileConversationDeck,mobileDeckStateForNode} from "../components/threads/mobileConversationDeckModel";
 import { renameArtifactSpeaker, selectYouTubeRef, validMediaSeconds } from "../services/youtubeMedia";
@@ -943,7 +944,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     onDownloadTranscript={downloadTranscript}
     onEnterFocus={() => { if (renderedViewMode === "discussion") setViewMode("graph"); setSourceOpen(false); setMobileMapOpen(false); setFocusMode(true); }}
     onOpenLibrary={openLibrary} onOpenAnother={openAnother} onRefreshFromDrive={refreshFromDrive}
-    cardSettings={<CardDisplaySettings />} libraryStatus={libraryStatus} coverage={bundle.coverage}
+    cardSettings={<CardDisplaySettings rowClassName={viewerMenuRow} />} libraryStatus={libraryStatus} coverage={bundle.coverage}
   />;
   const header = <ThreadsViewerHeader bundle={bundle} focusNode={focusNode} libraryStatus={libraryStatus} overviewOpen={overviewOpen} onToggleOverview={() => setOverviewOpen((value) => !value)} />;
   if (renderedViewMode === "landscape") {

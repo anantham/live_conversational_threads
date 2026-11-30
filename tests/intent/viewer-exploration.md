@@ -55,3 +55,13 @@ Prediction: containing the graph and suspending the phone sheet while Source is 
 makes naming reachable, with navigation below Source and the same detail restored.
 Confidence: 0.95. Fallback: retain the current deployed desktop behavior and report
 the phone correction incomplete if the focused browser interaction does not pass.
+
+## 2026-12-01 — The Graph and Discussion menu's rows
+
+- Every row of "More options" starts its icon on one line and its label on another,
+  at one text size, whichever component draws it. What a row opens starts under its label.
+- An arrow points right while its own row is closed and down while it is open. It
+  does not follow the menu around it or the other row.
+- No heading stands above the actions, and Close closes the menu.
+- Measure the drawn menu in a browser, after its animations end, in both views and
+  at desktop and phone width. Class names cannot show any of this.

@@ -1,3 +1,14 @@
+## 2026-12-01 02:16 IST — The Graph and Discussion menu: heading gone, arrows and alignment fixed (Claude Code)
+
+Branch `claude/menu-remove-more-tools` from `main` `849e2813`, rebased over #308, a draft PR. Owner, with a screenshot: "Remove more tools from there", and why are the two rows collapsed and misaligned; then "All three fixes".
+
+- `components/threads/ThreadsViewerToolbar.jsx`: the "More tools" heading removed, Close stays on the right; both disclosures name their own group; what Artifact details opens starts under its label.
+- `components/threads/viewerMenuRow.js` (new): the one look of a row, used by the actions, Artifact details and (through `rowClassName`, passed by `pages/ThreadsViewer.jsx`) `CardDisplaySettings.jsx`. Without it that component looks as before, so the phone deck's "Conversation options" is unchanged.
+- **Tests first.** `tests/e2e-sites/viewer-menu-rows.spec.js`: the menu as drawn, Graph and Discussion, 1280 and 375 px; 8 of 8 red before the fix with the numbers in `ISSUES.md`. Its first version had one check that passed only because the arrow had not finished turning; it now waits. Nine deliberate breakages, each caught. The jsdom test whose name promised alignment is renamed to what it reads.
+- **Suites.** Sites browser tests 43 of 43. Unit 3350 of 3351; the other (`publicDrive.test.js`) opens a local server, refused by the sandbox, and passes outside it. A first run at load 192 also had three timing failures in two untouched files; both pass alone, three times.
+- **Review.** Independent family: none. Gemini (Antigravity) 429 for about 68 h; `grok-review -m grok-4.5` empty.
+- **Not tested:** Safari and Firefox, a real phone, the published Site.
+
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
 
 Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.
@@ -23,13 +34,6 @@ Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The 
 - **Review.** Independent family: none. Gemini (Antigravity) 429 for about 74 h on two models; `grok-review -m grok-4.5` gave no output in 240 s. Two fresh-context Claude reviews (same family, an extra net). First: 2 blocking (Back after opening another file offered this conversation's audio on it; a meeting without its MP3 called complete) and 7 others. Second, of the revised version: no blocking, damage joined instead of refused, a meeting's pieces in Files & export, focus lost, joined files over private storage's 2 MiB. All fixed except what ISSUES.md lists.
 - **Not tested:** Safari and Firefox (not installed for Playwright here), phones, VLC, a real microphone, the published Site.
 - **`main` `6b20ad76` (#302, #303, #307) merged, 23:36 IST.** One conflict, the signature of `RecordingConversationMap`: both sides kept. #304 (in #307) makes a header-only last slice common, and Chrome's is 110 bytes without a Segment [instrument: real recorders stopped after 0 to 120 ms], which the joiner refused: one Stop just after a cut would have turned the whole recording into a zip. Exactly that shape now counts as nothing recorded.
-## 2026-11-30 23:42 IST — The Graph menu loses its "More tools" heading (Claude Code)
-
-Branch `claude/menu-remove-more-tools` from `main` `6b20ad76`. Owner: "Remove more tools from there".
-
-- `lct_app/src/components/threads/ThreadsViewerToolbar.jsx` (the menu's first row): heading removed, Close stays on the right.
-- Test first: `ThreadsViewerToolbar.test.jsx` fails with the heading back and with Close broken. 316 of 316 threads and viewer tests pass. Opened and closed in the browser on `macro-overview.threads`.
-- Found, not changed: the two rows below it (`ISSUES.md`, same date).
 
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 

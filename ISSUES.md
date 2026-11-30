@@ -1,10 +1,12 @@
 ## 2026-11-30 — Graph and Discussion menu: two rows misaligned, arrows point the wrong way (branch `claude/menu-remove-more-tools`)
 
-Measured in the browser on `main` `6b20ad76`. Not blocking. Since `0e9fdc31` (2 October), whose own test intent asked to align the detail disclosures.
+Measured in the browser on `main` `6b20ad76`. In the code since `0e9fdc31` (2 October), whose own test intent asked to align the detail disclosures.
 
-- **Arrows (OPEN).** "Card details" and "Artifact details" are closed but their arrows point down, as if open, and do not move when opened. `group-open:rotate-90` matches any open `group` above it, and the whole menu is one. Removing the outer `group` in the page fixed both. Next step: name the outer one (`group/more`).
-- **Alignment (OPEN).** Icons start at 21, 17 and 9 px and labels at 49, 41 and 33 px (actions, Card details, Artifact details); labels are 14 px, then 12 px. Each row sets its own padding. Next step: give all rows the actions' padding, gap and size.
-- **No check can see either (OPEN).** "shows aligned, vertically readable card detail toggles" reads class names in jsdom, which has no layout. The one browser spec that opens this menu checks that Download transcript shows and clicks Close.
+- **Arrows (FIXED 1 December).** "Card details" and "Artifact details" were closed while their arrows pointed down, and opening them changed nothing. `group-open:rotate-90` matches any open `group` above it, and the whole menu is one. Each row now names its own group.
+- **Alignment (FIXED 1 December).** Icons started at 21, 17 and 9 px and labels at 49, 41 and 33 px, at 14, 12 and 12 px, because each row set its own padding. All six rows share `viewerMenuRow.js`: 21 and 49 px, 14 px.
+- **No check could see either (FIXED 1 December).** jsdom has no layout. `tests/e2e-sites/viewer-menu-rows.spec.js` measures the drawn menu and runs in the `Sites e2e` workflow.
+- **The same caret opens two menus (OPEN, design).** Landscape's has no icons, 12 px text, no Close and different items; Graph's and Discussion's covers its own button. Next step: one menu for every view, after the owner decides what belongs in it.
+- **"Artifact details" hides one line (OPEN, small, design).** With no coverage to report it holds only "Saved on this device", which Landscape's menu shows outright.
 
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
