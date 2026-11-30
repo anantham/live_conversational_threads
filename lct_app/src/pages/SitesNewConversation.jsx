@@ -608,8 +608,7 @@ export default function SitesNewConversation() {
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
-      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet>
-      </LiveConversationGraph>
+      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet />
       {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         tools={<LiveChecksBar
           available={personalMapRoutes.length > 0}
