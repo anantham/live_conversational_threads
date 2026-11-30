@@ -992,8 +992,12 @@ func openListener() -> Int32 {
     return listener
 }
 
-/// Accept for as long as the process lives. Each connection is served on a background queue, as under Swifter.
+/// Accept for as long as the process lives. Each connection is served at user-initiated priority, which the
+/// recognizer and diarizer tasks started for it inherit. Not `.background`, Swifter's default: macOS gives that
+/// the least CPU, so on a busy machine requests stalled and /health stopped answering. Someone is waiting on
+/// each of these replies, which is what `.userInitiated` means.
 func acceptConnections(on listener: Int32) {
+    Thread.current.qualityOfService = .userInitiated
     while true {
         let client = accept(listener, nil, nil)
         guard client >= 0 else {
@@ -1006,7 +1010,7 @@ func acceptConnections(on listener: Int32) {
             continue
         }
         Socket.setNoSigPipe(client)
-        DispatchQueue.global(qos: .background).async { serve(BoundedSocket(descriptor: client)) }
+        DispatchQueue.global(qos: .userInitiated).async { serve(BoundedSocket(descriptor: client)) }
     }
 }
 
