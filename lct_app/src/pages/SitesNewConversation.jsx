@@ -586,7 +586,7 @@ export default function SitesNewConversation() {
   // Opening the map leaves this page, so it gets the same warning as any other way out.
   function exploreMap() {
     if (!map || (warnBeforeLeaving && !window.confirm(LEAVE_WARNING))) return;
-    navigate('/view', { state: { generatedMapId: stageGeneratedMap(map), remember: false } });
+    navigate('/view', { state: { generatedMapId: stageGeneratedMap(map, { audio: recording?.source !== 'youtube-import' }), remember: false } });
   }
   const settled = !active && activity?.stage !== 'paused';
   // While a recording runs or is paused, the indicator describes the provider transcribing it. Once it has
