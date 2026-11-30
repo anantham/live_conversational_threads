@@ -1,6 +1,6 @@
 // Test Intent: tests/intent/cloud-audio-import.md. Public file/decoder outcomes.
 import { describe, expect, it, vi } from 'vitest';
-import { decodeAudioImport, importFileType, MAX_IMPORT_BYTES } from './audioImportFile.js';
+import { decodeAudioImport, importFileType, MAX_DECODE_BYTES, MAX_IMPORT_BYTES } from './audioImportFile.js';
 class MetadataAudio extends EventTarget {
   duration = 0.1;
   load() { if (this.src) queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata'))); }
@@ -26,6 +26,15 @@ describe('audio import decoding', () => {
     class LongAudio extends MetadataAudio { duration = 301; }
     await expect(decodeAudioImport(file('long.m4a'), { ...options(), AudioClass: LongAudio, ContextClass: NeverDecode })).rejects.toThrow('up to 300 seconds');
     expect(decode).not.toHaveBeenCalled();
+  });
+  it('takes files up to 512 MiB, and decodes only small ones', async () => {
+    expect(MAX_IMPORT_BYTES).toBe(512 * 1024 * 1024);
+    expect(importFileType({ name: 'long.wav', size: MAX_IMPORT_BYTES })).toBe('audio/wav');
+    expect(() => importFileType({ name: 'long.wav', size: MAX_IMPORT_BYTES + 1 })).toThrow('no larger than 512 MiB');
+    const large = file('large.mp3'); Object.defineProperty(large, 'size', { value: MAX_DECODE_BYTES + 1 });
+    large.arrayBuffer = vi.fn();
+    await expect(decodeAudioImport(large, options())).rejects.toThrow('no larger than 20 MiB');
+    expect(large.arrayBuffer).not.toHaveBeenCalled();
   });
   it('refuses corrupt decoded duration and cancels late metadata with URL cleanup', async () => {
     class Oversize extends Decoder { async decodeAudioData() { return { sampleRate: 16000, length: 4800001, numberOfChannels: 1 }; } }

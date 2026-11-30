@@ -45,6 +45,7 @@ describe("Sites privacy disclosure", () => {
     expect(container.textContent).toContain("OpenRouter receives the audio and passes it on to Google, which runs the Gemini 2.5 Flash model");
     expect(container.textContent).toContain("not a promise of zero retention");
     expect(container.textContent).toContain("Updated 30 November 2026");
+    expect(container.textContent).toContain("An imported audio file is never sent to Soniox.");
   });
 
   it("says that the recording, import and Settings pages check for the operator's own speech server, and what that sends", async () => {

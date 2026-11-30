@@ -13,7 +13,7 @@ import { TAILNET_POLICY, normalizeTailnetUrl } from '../../services/tailnetEndpo
 
 const speechGroup = {
   title: 'Speech-to-text',
-  intro: 'Drag to set the order. Audio files try the enabled providers from top to bottom.',
+  intro: 'Drag to set the order. Audio files try the enabled providers from top to bottom, except Soniox, which takes live recordings only.',
   providers: SPEECH_PROVIDERS,
 };
 

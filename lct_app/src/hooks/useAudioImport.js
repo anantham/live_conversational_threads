@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AudioImportSession } from '../services/cloud/AudioImportSession.js';
-import { importFileType, importWait } from '../services/cloud/audioImportFile.js';
+import { importAudioSeconds, importFileType } from '../services/cloud/audioImportFile.js';
+import { coverageNote, importEngineOrder, noOtherEngine, plausibleSeconds, planImport, refusalText } from '../services/cloud/importEngines.js';
 import { audioCacheKey, hashAudioFile, isAudioCacheAvailable } from '../services/cloud/audioTranscriptCache.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
@@ -10,7 +10,6 @@ import { OpenRouterFileSession } from '../services/cloud/openRouterFileSession.j
 import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
 import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
 import { readEdgeConfig } from '../components/audio/edgeConfig.js';
-import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient.js';
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { getRecordingMapStatus, generateRecordingMap, configuredMapRoutes, getOrderedMapStatus, generateOrderedRecordingMap } from '../services/cloud/openRouterClient.js';
 import { readCachedAudioTranscript, readLocalConversation } from '../services/cloud/localConversationStore.js';
@@ -24,6 +23,8 @@ function transcriptAudioSeconds(transcript) {
   const ms = last?.endMs ?? last?.startMs;
   return Number.isFinite(ms) && ms > 0 ? Math.round((ms / 1000) * 10) / 10 : null;
 }
+// M5 failures that come before any audio is sent: its health check did not pass.
+const NOT_REACHED = ['unreachable', 'health_timeout', 'health_bad_reply', 'health_http', 'invalid_url'];
 const empty = () => ({ finalText: '', partialText: '', finalTokens: [], partialTokens: [] });
 const BUSY_STAGES = ['preparing', 'authorizing', 'connecting', 'transcribing', 'finalizing', 'mapping'];
 
@@ -37,61 +38,37 @@ export function useAudioImport() {
   // Says which provider failed and which one received the audio instead, and stays up after the run.
   const [fallbackNotice, setFallbackNotice] = useState('');
   const [nextSpeech, setNextSpeech] = useState(null);
-  const [setupError, setSetupError] = useState('');
   const [bypassCache, setBypassCache] = useState(false);
-  const [capability, setCapability] = useState(null), [loading, setLoading] = useState(true), [elapsed, setElapsed] = useState(0);
+  // What this device could read about the chosen file: nothing has been sent. seconds is null when the length is not known.
+  const [fileCheck, setFileCheck] = useState(null), [elapsed, setElapsed] = useState(0);
   const task = useCloudTask('recording-map');
   const [mapStopSignal, setMapStopSignal] = useState(null);
-  const mapStop = useRef(null), liveMapClaimed = useRef(false), setup = useRef(null);
+  const mapStop = useRef(null), liveMapClaimed = useRef(false), fileRead = useRef(null);
   const claimLiveMap = useCallback(() => { liveMapClaimed.current = true; }, []);
   const running = useRef(false), current = useRef(null), alive = useRef(true), epoch = useRef(0);
   const localId = new URLSearchParams(location.search).get('local');
   const busy = BUSY_STAGES.includes(activity?.stage);
   const edgeConfig = readEdgeConfig(location.search);
-  const configuredSpeech = runtime ? runtime.preferences.speech.filter(id => id === 'soniox'
-    ? runtime.keys.soniox ? capability?.personal_enabled : capability?.enabled
-    : id === 'm5_tailnet' ? true : id === 'gemini' ? runtime.keys.gemini : id === 'openrouter' ? runtime.keys.openrouter : runtime.keys.openai) : capability?.enabled ? ['soniox'] : [];
-  const speechProviders = runtime?.credentialsReady === false
+  const loading = runtime?.credentialsReady === false;
+  const configuredSpeech = importEngineOrder(runtime?.preferences.speech, runtime?.keys);
+  const engineOrder = loading
     ? []
     : edgeConfig.enabled && !configuredSpeech.includes('m5_tailnet')
       ? ['m5_tailnet', ...configuredSpeech]
       : configuredSpeech;
+  // The engines this file may go to. What the page names, what is agreed to and what is tried are this one list.
+  const plan = fileCheck?.ready ? planImport(engineOrder, fileCheck) : { engines: engineOrder, refused: [] };
+  const speechProviders = plan.engines;
+  const refusedNote = refusalText(plan);
   const speechSelection = speechProviders.join(',');
   const consent = consentSelection?.routes === (runtime || backend) && consentSelection.speech === speechSelection;
   const setConsent = value => setConsentSelection(value ? { routes: runtime || backend, speech: speechSelection } : null);
   const mapRoutes = runtime ? configuredMapRoutes(runtime) : null;
 
-  const check = useCallback(async () => {
-    setup.current?.abort();
-    const controller = new AbortController();
-    setup.current = controller;
-    setLoading(true);
-    try {
-      const value = await importWait((async () => {
-        const response = await fetch('/api/cloud/soniox/status', { signal: controller.signal, credentials: 'same-origin', cache: 'no-store' });
-        const status = await response.json();
-        if (!response.ok || typeof status?.enabled !== 'boolean' || !Number.isInteger(status.max_session_seconds) ||
-            status.max_session_seconds < 15 || status.max_session_seconds > 900) throw new Error('Transcription setup is unavailable.');
-        return status;
-      })(), controller.signal);
-      if (alive.current && setup.current === controller) { setCapability(value); setSetupError(''); }
-    } catch {
-      if (alive.current && setup.current === controller) {
-        setCapability(null);
-        setSetupError('Transcription setup could not be checked. Your file has not been sent.');
-      }
-    } finally {
-      controller.abort();
-      if (setup.current === controller) {
-        setup.current = null;
-        if (alive.current) setLoading(false);
-      }
-    }
-  }, []);
   useEffect(() => {
-    alive.current = true; void check();
-    return () => { alive.current = false; setup.current?.abort(); epoch.current++; current.current?.cancel(); mapStop.current?.abort(); };
-  }, [check]);
+    alive.current = true;
+    return () => { alive.current = false; fileRead.current?.abort(); epoch.current++; current.current?.cancel(); mapStop.current?.abort(); };
+  }, []);
   useEffect(() => {
     if (!localId || recording) return;
     let cancelled = false;
@@ -106,6 +83,7 @@ export function useAudioImport() {
         setRecording(temporary); archive.begin(temporary, 'ephemeral');
         setError('The saved map could not be read. Its stored copy is unchanged; this tab will not overwrite it. Download available files before leaving.');
       } else archive.restored(value);
+      if (value.recording.audioLeftOut) setFallbackNotice('The original audio could not be saved in this browser when it was imported. Your own file is the only copy.');
       setActivity({ stage: value.stage === 'stopped' ? 'complete' : 'cancelled',
         message: value.stage === 'stopped' ? 'Opened from this device.' : 'Previous import interrupted. Your saved audio and confirmed words are available.' });
     }).catch(error => { if (!cancelled && alive.current) setError(error.message); });
@@ -119,7 +97,7 @@ export function useAudioImport() {
   }, [busy]);
   const mapReady = useCallback(bundle => { setMap(bundle); archive.update({ map: bundle }); }, [archive.update]);
   async function start() {
-    if (running.current || !file || !consent || busy || loading || !speechProviders.length) return;
+    if (running.current || !file || !consent || busy || loading || !fileCheck?.ready || !speechProviders.length) return;
     running.current = true;
     const id = globalThis.crypto?.randomUUID?.();
     if (!id) { running.current = false; setError('This browser cannot create a conversation identifier. No file was sent.'); return; }
@@ -127,8 +105,8 @@ export function useAudioImport() {
     mapStop.current?.abort(); mapStop.current = new AbortController();
     setMapStopSignal(mapStop.current.signal); liveMapClaimed.current = false;
     const next = { id, startedAt: Date.now(), transcribe: true, retention: archive.preference,
-      source: 'audio-import', originalFilename: file.name.slice(0, 240) };
-    setRecording(next); setAudio(null); setMap(null); setTranscript(empty()); setError(''); setFallbackNotice('');
+      source: 'audio-import', originalOnDevice: true, originalFilename: file.name.slice(0, 240) };
+    setRecording(next); setAudio(null); setMap(null); setTranscript(empty()); setError(''); setFallbackNotice(refusedNote);
     archive.begin(next, next.retention);
     navigate(next.retention === 'local' ? '/import-audio?local=' + id : '/import-audio', { replace: true });
     const valid = () => alive.current && epoch.current === generation;
@@ -147,12 +125,13 @@ export function useAudioImport() {
       // Every provider that failed before the one that worked, said out loud in order.
       const failures = [];
       const providerName = id => SPEECH_PROVIDERS[id]?.name || id;
-      const failureText = () => failures.map(({ name, message }) => `${name} could not transcribe this file (${message}).`).join(' ');
+      const failureText = () => [...(refusedNote ? [refusedNote] : []), ...failures.map(({ name, message }) => `${name} could not transcribe this file (${message}).`)].join(' ');
       const allowLocalCache = next.retention === 'local' && isAudioCacheAvailable();
       const cacheStart = Date.now();
       const audioSha = allowLocalCache ? await hashAudioFile(file) : null;
       if (audioSha && !bypassCache) {
-        for (const provider of speechProviders) {
+        // A transcript Soniox made earlier is reused: that sends nothing anywhere.
+        for (const provider of [...speechProviders, 'soniox']) {
           const cached = await readCachedAudioTranscript(audioCacheKey({ sha256: audioSha, provider, diarize: true }));
           if (!valid() || mapStop.current?.signal.aborted) return;
           if (cached?.finalTokens?.length) {
@@ -184,15 +163,13 @@ export function useAudioImport() {
               url: runtime?.preferences?.m5TailnetUrl || DEFAULT_M5_TAILNET_URL,
               token: key || edgeConfig.token,
               diarize: true,
+              readSeconds: async () => fileCheck.seconds,
             })
           : provider === 'openai'
             ? new OpenAIFileSession({ ...callbacks, key })
             : provider === 'gemini'
               ? new GeminiFileSession({ ...callbacks, key })
-              : provider === 'openrouter'
-                ? new OpenRouterFileSession({ ...callbacks, key })
-                : new AudioImportSession({ ...callbacks,
-              ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
+              : new OpenRouterFileSession({ ...callbacks, key });
         current.current = session;
         // OpenRouter is a router, so its ledger row names the model that received the audio. The other speech
         // providers' rows keep the provider's own name.
@@ -200,14 +177,17 @@ export function useAudioImport() {
         setNextSpeech(speechProviders[index + 1] || null);
         const sttStart = Date.now();
         try {
-          words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
+          words = await session.start({ file });
           recordSitesCostEntry({
             provider, model: sttModel, kind: 'stt', conversationId: id,
             durationMs: Date.now() - sttStart, outcome: 'ok',
             audioSeconds: transcriptAudioSeconds(words),
           });
           if (failures.length && valid()) setFallbackNotice(`${failureText()} It was transcribed by ${providerName(provider)} instead, the next provider in the order you agreed to.`);
-          if (valid() && audioSha && words?.finalTokens?.length) {
+          const ended = coverageNote(words, fileCheck.seconds);
+          if (ended && valid()) setFallbackNotice(current => [current, ended].filter(Boolean).join(' '));
+          // A transcript that may have stopped early is not offered again for this file.
+          if (valid() && audioSha && !ended && words?.finalTokens?.length) {
             archive.update({ transcript: words, audioCacheKey: audioCacheKey({ sha256: audioSha, provider }), audioCacheTime: Date.now() });
           }
           break;
@@ -264,7 +244,9 @@ export function useAudioImport() {
       mapStop.current?.abort();
       if (valid()) {
         const stoppedByUser = failure.name === 'AbortError';
-        if (!stoppedByUser) setError(failure.message);
+        // The M5 was the only engine this browser has, and it could not be reached: say what would make one available.
+        const noneLeft = NOT_REACHED.includes(failure.reason) && engineOrder.length === 1;
+        if (!stoppedByUser) setError(noneLeft ? `${failure.message} ${noOtherEngine(runtime?.keys)}` : failure.message);
         // A provider that fails without reporting a final stage must not leave the page waiting forever.
         setActivity(current => BUSY_STAGES.includes(current?.stage)
           ? { stage: stoppedByUser ? 'cancelled' : 'error', message: stoppedByUser ? 'Import stopped. Your original audio is preserved.' : failure.message, startedAt: Date.now() }
@@ -279,8 +261,20 @@ export function useAudioImport() {
     next: activity.skippable && nextSpeech ? SPEECH_PROVIDERS[nextSpeech]?.name : null,
   } : null;
   // A notice about an earlier run does not describe a newly chosen file.
-  const chooseFile = useCallback(value => { setFallbackNotice(''); setFile(value); }, []);
-  return { archive, file, setFile: chooseFile, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
+  const chooseFile = useCallback(value => {
+    setFallbackNotice(''); setFile(value);
+    fileRead.current?.abort();
+    if (!value) { setFileCheck(null); return; }
+    const controller = new AbortController(); fileRead.current = controller;
+    try { importFileType(value); } catch (failure) { setFileCheck({ error: failure.message }); return; }
+    setFileCheck({ ready: false });
+    // Only the file's metadata is read, on this device.
+    importAudioSeconds(value, { signal: controller.signal }).then(
+      seconds => setFileCheck({ ready: true, bytes: value.size, seconds: plausibleSeconds(seconds, value.size) }),
+      () => { /* Stopped: another file was chosen, or the page was left. */ },
+    );
+  }, []);
+  return { archive, file, setFile: chooseFile, fileCheck, refusedNote, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
     mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, skip,
-    error: error || (recording || speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
+    credentialError: runtime?.credentialError || '', error, speechProviders, mapRoutes, start, cancel };
 }

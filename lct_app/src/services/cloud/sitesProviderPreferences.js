@@ -9,7 +9,7 @@ export const MAX_MAP_ROUTES = 6;
 export const OPENROUTER_SPEECH_MODEL = { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', host: 'Google' };
 // recipient completes "I have permission to send this audio to …": every party that receives the recording.
 export const SPEECH_PROVIDERS = {
-  soniox: { name: 'Soniox', detail: 'Live recording and audio files', recipient: 'Soniox' },
+  soniox: { name: 'Soniox', detail: 'Live recording only; audio files are never sent to it', recipient: 'Soniox' },
   openai: { name: 'OpenAI', detail: 'Audio files with speaker labels', recipient: 'OpenAI' },
   gemini: { name: 'Gemini', detail: 'Audio files with speaker labels (Google AI Studio)', recipient: 'Google Gemini through Google AI Studio' },
   openrouter: {

@@ -2,11 +2,12 @@
 // - Posts audio files directly from the browser to the owner's HTTPS tailnet M5 STT server
 //   with diarization enabled and parses timed speaker segments into canonical finalTokens.
 // - Rejects non-HTTPS URLs and hosts outside the build's own tailnet (services/tailnetEndpoint.js).
-// - Marks network/unreachable errors with canTryNext=true so Sites falls back cleanly to Soniox
+// - Marks network/unreachable errors with canTryNext=true so an import moves on to the next engine
 //   when the browser is off-tailnet.
 // - Checks /health before uploading, so an unreachable or blocked server fails in seconds
 //   and nothing is sent to it.
-// - Allows a wait scaled to the audio's length, publishes the deadline with the stage, and
+// - Never decodes the file or reads it into memory: the browser streams it from disk.
+// - Allows a wait scaled to the audio's length and the file's size, publishes the deadline with the stage, and
 //   names the reason it stopped: health check, timeout, dropped connection, bad reply, skipped.
 // - Fails closed for an address outside the configured tailnet;
 //   a health reply that is not JSON does not count as the speech server; redirects are refused.
@@ -17,6 +18,7 @@
 //   one part of a longer recording (the live session) has it marked as not identified instead.
 
 import { importAudioSeconds, importFileType } from './audioImportFile.js';
+import { lengthText, MAX_IMPORT_SECONDS } from './importEngines.js';
 import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
@@ -24,15 +26,46 @@ export { isAllowedTailnetUrl };
 export const DEFAULT_M5_TAILNET_URL = DEFAULT_TAILNET_STT_URL;
 
 export const M5_DEFAULT_LIMIT_MS = 180_000;
+const SLOW_UPLOAD_BYTES_PER_SECOND = 512 * 1024;
+const LOW_BITRATE_BYTES_PER_SECOND = 1000;
 
 /**
- * How long to wait for one file. The M5 transcribes with speaker labels at roughly 30x
- * real time (an hour of audio in about two minutes), so allow a minute to get going plus
- * a tenth of the audio's length, capped at 15 minutes. Unknown length keeps 3 minutes.
+ * How long to wait for one file, upload included. The M5 transcribes with speaker labels at roughly 30x
+ * real time (an hour of audio in about two minutes), so allow a minute to get going plus a tenth of the
+ * audio's length, plus the upload at 512 KiB/s (a slow relayed tailnet link). When the length cannot be
+ * read it is taken from the size, as if the file were speech at 8 kbit/s, up to the 4 hours the server takes.
  */
-export function m5TranscriptionLimitMs(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return M5_DEFAULT_LIMIT_MS;
-  return Math.round(Math.min(900, 60 + seconds / 10) * 1000);
+export function m5TranscriptionLimitMs(seconds, bytes = 0) {
+  const size = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  const known = Number.isFinite(seconds) && seconds > 0;
+  const length = Math.min(known ? seconds : size / LOW_BITRATE_BYTES_PER_SECOND, MAX_IMPORT_SECONDS);
+  const limit = Math.round((60 + length / 10 + size / SLOW_UPLOAD_BYTES_PER_SECOND) * 1000);
+  return known ? limit : Math.max(limit, M5_DEFAULT_LIMIT_MS);
+}
+
+// The server returns one passage per sentence. In a long recording that is more than a transcript file may hold
+// (8192) and makes the map request too large, so one person's consecutive sentences are joined into passages of
+// at most 30 s. Shorter recordings keep every sentence's own time.
+export const MAX_SEPARATE_PASSAGES = 1500;
+const JOINED_MS = 30_000;
+export function joinPassages(tokens) {
+  if (tokens.length <= MAX_SEPARATE_PASSAGES) return tokens;
+  const joined = [];
+  for (const token of tokens) {
+    const last = joined.at(-1);
+    if (last && last.speaker === token.speaker && token.endMs - last.startMs <= JOINED_MS && token.startMs >= last.startMs) {
+      last.text += ` ${token.text.trim()}`; last.endMs = Math.max(last.endMs, token.endMs);
+    } else joined.push({ ...token });
+  }
+  return joined;
+}
+
+// What the server says when a file is over its own limit; its figures, in case they differ from the app's.
+async function tooLargeText(response) {
+  const reply = await response.json().catch(() => null);
+  if (Number.isFinite(reply?.max_audio_seconds)) return `it takes up to ${lengthText(reply.max_audio_seconds)} of audio and this file is longer`;
+  if (Number.isFinite(reply?.max_upload_bytes)) return `it takes files up to ${Math.floor(reply.max_upload_bytes / 1024 / 1024)} MiB and this one is larger`;
+  return 'it is larger or longer than the server takes';
 }
 
 function m5Failure(reason, message, cause) {
@@ -237,7 +270,7 @@ export class M5TailnetFileSession {
       if (signal.aborted) throw this.stopped();
       if (!health.ok) throw healthFailure(health);
 
-      const limitMs = m5TranscriptionLimitMs(await this.readSeconds(upload, { signal }));
+      const limitMs = m5TranscriptionLimitMs(await this.readSeconds(upload, { signal }), upload.size);
       if (signal.aborted) throw this.stopped();
       const startedAt = Date.now();
       this.onStage?.({ stage: 'transcribing', message: 'Transcribing your audio on M5 Tailnet STT.',
@@ -254,12 +287,14 @@ export class M5TailnetFileSession {
       signal.addEventListener('abort', relay, { once: true });
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; request.abort(); }, limitMs);
-      let response, payload;
+      let response, payload, tooLarge;
       try {
         // A stop or skip that landed before the listener above was attached would otherwise go unseen.
         if (signal.aborted) throw this.stopped();
         response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
         if (response.ok) payload = await response.json();
+        // Read here, so the deadline, Stop and Skip cover it too.
+        else if (response.status === 413) tooLarge = await tooLargeText(response);
       } catch (cause) {
         if (signal.aborted) throw this.stopped();
         if (timedOut) {
@@ -277,7 +312,9 @@ export class M5TailnetFileSession {
       }
       if (signal.aborted) throw this.stopped();
       if (!response.ok) {
-        const err = new Error(`M5 Tailnet STT returned HTTP ${response.status}. Your original audio is preserved.`);
+        const err = new Error(response.status === 413
+          ? `M5 Tailnet STT refused this file: ${tooLarge}. Your original audio is preserved.`
+          : `M5 Tailnet STT returned HTTP ${response.status}. Your original audio is preserved.`);
         err.reason = 'http';
         // Refusals that say "not this server, not this file, not now": the next provider may still manage.
         if (response.status >= 500 || [401, 403, 404, 408, 413, 415, 422, 429].includes(response.status)) {
@@ -285,7 +322,7 @@ export class M5TailnetFileSession {
         }
         throw err;
       }
-      const finalTokens = parseM5Segments(payload);
+      const finalTokens = joinPassages(parseM5Segments(payload));
       if (!finalTokens.length) throw new Error('M5 Tailnet STT returned no usable speech passages. Your original audio is preserved.');
       const diarization = diarizationIntervals(payload);
       const transcript = {

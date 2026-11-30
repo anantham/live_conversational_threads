@@ -3,7 +3,7 @@
 Written 2026-11-30 (docs/adr/2026-11-30-m5-first-on-the-tailnet.md).
 
 - With no chosen order, a device the M5 server answers uses the M5 and then the saved order, for recordings and file
-  imports. Any other device uses the saved order, Soniox alone when nothing was saved, and the recording and import pages do not mention the M5 there.
+  imports. Any other device uses the saved order, Soniox alone when nothing was saved, and the recording page does not mention the M5 there. Files never go to Soniox (`tests/intent/cloud-audio-import.md`): the import page uses this order without it, and the M5 when that leaves nothing, also where the M5 does not answer.
 - A saved order with Soniox first and without the "chosen" mark is not a choice; it keeps its other engines. An order
   with another engine first is, and so is any order saved after this change (the M5 switched off, Soniox first). A chosen order is never replaced, and nothing is asked.
 - What the default resolves to is never saved, whatever else is saved.

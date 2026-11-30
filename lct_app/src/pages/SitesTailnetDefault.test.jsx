@@ -331,32 +331,36 @@ describe('file import', () => {
   const agreement = () => container.querySelector('form label:has(input[type=checkbox])').textContent;
   it('puts the M5 first on the tailnet and names it in the agreement', async () => {
     save(LEGACY); fixture.reachable = true; await open(SitesAudioImport);
-    expect(order()).toBe('Transcription M5 Tailnet STT → Soniox');
-    expect(agreement()).toContain('send this audio to my M5 Tailnet speech server, Soniox for transcription');
+    expect(order()).toBe('Transcription M5 Tailnet STT');
+    expect(agreement()).toContain('send this audio to my M5 Tailnet speech server for transcription');
   });
   it('puts the M5 before an older order and keeps its other engines', async () => {
     fixture.keys = { openai: { key: 'synthetic', revision: '1', models: [], modelsFetchedAt: 0 } };
     save({ ...LEGACY, speech: ['soniox', 'openai'] }); fixture.reachable = true; await open(SitesAudioImport);
-    expect(order()).toBe('Transcription M5 Tailnet STT → Soniox → OpenAI');
+    expect(order()).toBe('Transcription M5 Tailnet STT → OpenAI');
   });
   it('leaves an older order as saved off the tailnet', async () => {
     fixture.keys = { openai: { key: 'synthetic', revision: '1', models: [], modelsFetchedAt: 0 } };
     save({ ...LEGACY, speech: ['soniox', 'openai'] }); await open(SitesAudioImport);
-    expect(order()).toBe('Transcription Soniox → OpenAI');
+    expect(order()).toBe('Transcription OpenAI');
   });
-  it('is Soniox alone off the tailnet', async () => {
-    save(LEGACY); await open(SitesAudioImport);
-    expect(order()).toBe('Transcription Soniox');
-    expect(container.textContent).not.toMatch(/M5|tailnet/i);
+  // No engine but the M5 takes files without a key, so it is also what is named where it does not answer; Start then
+  // says that it cannot be reached and what would be needed (file-imports-without-soniox).
+  it.each([['off', false], ['on', true]])('never names Soniox for a file, %s the tailnet', async (_, reachable) => {
+    fixture.reachable = reachable; save(LEGACY); await open(SitesAudioImport);
+    expect(order()).toBe('Transcription M5 Tailnet STT');
+    expect(agreement()).not.toContain('Soniox');
   });
   it('drops an agreement given before the order changed', async () => {
-    await open(SitesAudioImport);
+    fixture.keys = { openai: { key: 'synthetic', revision: '1', models: [], modelsFetchedAt: 0 } };
+    save({ ...LEGACY, speech: ['soniox', 'openai'] }); await open(SitesAudioImport);
     const box = () => container.querySelector('form input[type=checkbox]');
+    expect(agreement()).toContain('send this audio to OpenAI for transcription');
     await act(async () => box().click());
     expect(box().checked).toBe(true);
     turnTailscale(true);
     await act(async () => window.dispatchEvent(new Event('focus'))); await settle();
-    expect(agreement()).toContain('my M5 Tailnet speech server');
+    expect(agreement()).toContain('send this audio to my M5 Tailnet speech server, OpenAI for transcription');
     expect(box().checked).toBe(false);
   });
 });
@@ -367,21 +371,6 @@ it('keeps a permission on the import page when an answer changes nothing it name
   await act(async () => box().click());
   await act(async () => { fixture.asked[0].answer(false); }); await settle();
   expect(box().checked).toBe(true);
-});
-
-it('does not say a file was not sent while it is being transcribed, when the order changes mid-run', async () => {
-  fetch.mockImplementation(async path => { if (String(path).includes('soniox')) throw new TypeError('offline'); return new Response('{}', { status: 200 }); });
-  fixture.reachable = true; await open(SitesAudioImport);
-  await act(async () => {
-    const input = container.querySelector('#audio-import-file');
-    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['synthetic'], 'garden.mp3')] });
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await act(async () => container.querySelector('form input[type=checkbox]').click());
-  await act(async () => container.querySelector('button[type=submit]').click());
-  turnTailscale(false);
-  await act(async () => window.dispatchEvent(new Event('online'))); await settle();
-  expect(container.textContent).not.toContain('Your file has not been sent.');
 });
 
 it('does not change the settings object, which permissions are tied to, for an answer that changes no order', async () => {

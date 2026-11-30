@@ -83,6 +83,10 @@ leaves the permission undecided, so returning to the page raises it again until 
 
 ## Consequences
 
+- With `2026-11-30-file-imports-without-soniox.md` on `main`, the import page uses this order without Soniox. Where
+  nothing is saved that leaves the M5, so a visitor off the tailnet is offered the M5 for files and told at Start that
+  it cannot be reached and what would be needed. "No mention of the M5 off the tailnet" holds for the recording page.
+
 - The M5 becomes the owner's default on every device, so its known weaknesses matter more. Parakeet loses words
   on isolated 6 s slices (about 75% recovered, measured 2026-11-29). PR #291 marks live slices so that the
   server takes their text from Whisper; the running server supports it, but this branch does not send the mark,
