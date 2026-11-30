@@ -1,3 +1,14 @@
+## 2026-11-30 20:06 IST — The live tags are collapsed into one button, and pins can be removed (`feat/collapse-live-tags`)
+
+Owner: "is there no way to close pins?", "can we have the click tags all collapsed so its not blocking". Branch from `main` `638c15bf`. Intent: `tests/intent/recording-live-tags.md`.
+
+- `components/recording/LiveChecksBar.jsx`, `ConversationTranscriptPanel.jsx` (`tools` slot), `SitesNewConversation.jsx`: the tags over the live map are one "Checks" button in the transcript's header, closed at first. It says what is on, running, found and pinned; an error is always shown. Two earlier positions were tried in a browser and dropped: top left covered the map's title, bottom left covered map text on a phone and the graph view's own controls.
+- Each pin has a remove button; focus moves to the next pin, or to the button after the last. Alt+P pins as before.
+- `services/speakerDisplay.js` (`speakerLabel`, moved from the transcript panel): a pin shows its speaker as the transcript does. It showed internal ids ("segment-67:1"), and kept the name of the moment it was made.
+- Checked: 211 tests of the recording page and components (the two page files that press tags now open the button first); full suite three times, 2644 of 2645 (`publicDrive`: the sandbox refuses a local port); lint 0 errors; app and Sites builds. 35 deliberate breaks each fail a test; nine of them passed the first version of the tests. In Chromium (dev server, made-up conversation): 1024 and 375 px wide, transcript open, minimized and full screen, removal by real clicks.
+- Not changed: pressing Pin twice on the same line makes two pins; pins are not saved with the recording; the "Map making…" pill still covers the map's header on the right.
+- No review by another model family yet. No paid calls.
+
 ## 2026-11-30 16:58 IST — #291: `main` `8ac49a88` merged (Claude Code)
 
 - GitHub reported a conflict in `docs/WORKLOG.md` only: both sides add at the top, and GitHub did not apply this repo's `merge=union` (with the rule switched off, git reports the same single conflict). Every entry of both sides is kept, newest first. `main`'s #297 and #298 are unchanged, and so is the Swift server.

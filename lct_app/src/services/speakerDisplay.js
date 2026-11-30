@@ -27,6 +27,22 @@ export function buildSpeakerDisplayNames(utterancesOrBundle, nodes = []) {
   return names;
 }
 
+const numbered = (id) => (/^Speaker\b/i.test(id) ? id : `Speaker ${id}`);
+
+/**
+ * What a live recording shows for a speaker: the name given to them, else a readable form of the id.
+ * Two internal prefixes keep reused speaker numbers apart, and neither is shown as it is. "segment-N:" is a
+ * part of the recording whose numbers stand alone. "tracker-N:" is the numbering the M5 began again after its
+ * speaker tracker was reset (a pause of over five minutes, or a server restart).
+ */
+export function speakerLabel({ speaker, displaySpeaker }, names) {
+  if (names?.[speaker]) return names[speaker];
+  if (displaySpeaker) return displaySpeaker;
+  const [, kind, number, id] = /^(segment|tracker)-(\d+):(.+)$/.exec(speaker) || [];
+  if (!kind) return numbered(speaker);
+  return `${numbered(id)} · ${kind === "segment" ? `part ${number}` : `after reset ${number}`}`;
+}
+
 export function speakerDisplayName(names, speakerId) {
   const id = label(speakerId);
   return names?.get(id) || id || "Unknown speaker";
