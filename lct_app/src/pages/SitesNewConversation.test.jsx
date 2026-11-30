@@ -510,6 +510,35 @@ describe('Sites recording page', () => {
       expect(lines(true)).toEqual(['Conversation complete.']);
     });
 
+    // The M5 is the default engine on the tailnet, and the page reads its stages in a separate callback.
+    it('shows what an M5 recording says while it finishes and once it ends', async () => {
+      const recorders = [], track = { stop: vi.fn(), addEventListener() {} };
+      vi.stubGlobal('MediaRecorder', class {
+        static isTypeSupported() { return true; }
+        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; recorders.push(this); }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; } // held back, so the finishing line can be seen
+        end() { this.ondataavailable?.({ data: new Blob(['synthetic slice']) }); this.onstop?.(); }
+      });
+      const base = fetch.getMockImplementation();
+      fetch.mockImplementation(async (path, options) => !String(path).includes('.ts.net') ? base(path, options)
+        : options?.method === 'POST' ? jsonResponse({ segments: [{ start: 0, end: 1, text: 'Synthetic words.', speaker: 'SPEAKER_00' }] }) : jsonResponse({ status: 'ok' }));
+      navigator.mediaDevices.getUserMedia.mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] });
+      const until = check => act(async () => { await vi.waitFor(check, { timeout: 4000 }); });
+      fixture.restored = { id: 'synthetic-restored', version: 1, recording: { id: 'synthetic-restored', startedAt: 1, transcribe: true, retention: 'local' }, transcript, map: null, audio: null, stage: 'stopped', updatedAt: 1, segments: [] };
+      window.history.replaceState(null, '', '/new?local=synthetic-restored');
+      await act(async () => root.render(<BrowserRouter><SitesRuntimeContext.Provider value={sitesRuntime(['m5_tailnet'])}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></BrowserRouter>));
+      expect(lines(false)).toContain(OPENED);
+      await click('Start session'); await consent(); await click('Start transcription');
+      await until(() => expect(recorders).toHaveLength(1));
+      expect(lines(true)).toEqual([]);
+      await act(async () => button('Stop recording').click());
+      await until(() => expect(lines(true)).toContain('Finishing the last M5 Tailnet transcription…'));
+      await act(async () => recorders[0].end());
+      await until(() => expect(lines(true)).toContain('Recording finished (M5 Tailnet).'));
+      expect(container.textContent).not.toContain(OPENED);
+    });
+
     it('draws no recording status while a slow connection check runs', async () => {
       vi.useFakeTimers(); fetch.mockImplementation(() => new Promise(() => {}));
       await open(); await record();
