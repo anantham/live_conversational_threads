@@ -212,14 +212,13 @@ export class M5TailnetLiveSession {
 
   /** The other engine's words as they are, and this session's passages in their place in time, each a line of its own. */
   merged() {
-    if (!this.interleaved()) return [...this.base, ...this.finalTokens];
     const out = [];
     let next = 0;
     let afterPassage = false;
     const atLineStart = () => !out.length || out.at(-1).text.endsWith('\n');
     const takeBase = () => {
       const token = this.base[next++];
-      if (afterPassage && !atLineStart() && !token.text.startsWith('\n')) out.push({ text: '\n', speaker: null, startMs: null, endMs: null });
+      if (afterPassage && !token.text.startsWith('\n')) out.push({ text: '\n', speaker: null, startMs: null, endMs: null });
       afterPassage = false;
       out.push(token);
     };
@@ -599,7 +598,7 @@ export class M5TailnetLiveSession {
   async endSaved({ transcribe = true, accept = () => true }) {
     this.state = 'finalizing';
     this.onStage?.({ stage: 'finalizing', message: 'Finishing the last M5 Tailnet transcription…', startedAt: Date.now() });
-    const ending = () => this.state === 'finalizing' && !this.controller.signal.aborted && !this.left;
+    const ending = () => !this.controller.signal.aborted && !this.left;
     let left = this.untranscribed.size;
     if (transcribe) { try { left = await this.transcribeStored(); } catch { /* unreachable: whoever asked decides below */ } }
     const accepted = ending() && (!left || await accept(left));

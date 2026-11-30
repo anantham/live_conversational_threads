@@ -254,6 +254,15 @@ describe('M5: whose words are whose', () => {
     const again = m5(seen(), { resumeFrom: from({ speakers: session.resumeInfo().speakers, transcript: log.transcript, base: speakers.length }) });
     expect([...again.trackingEpochs.values()]).toEqual([...session.trackingEpochs.values()]);
   });
+  it('with no earlier words, the first tracker keeps its plain labels', async () => {
+    const log = seen(), session = m5(log, { resumeFrom: from({ speakers: null, transcript: words([]) }) }); await session.start(); await session.stop();
+    expect(log.transcript.finalTokens.at(-1).speaker).toBe('1');
+  });
+  it('a line that already starts on its own line gets no empty one before it', async () => {
+    const tokens = [{ text: 'A.', speaker: '1', startMs: 0, endMs: 1 }, { text: '\nC.', speaker: '1', startMs: 30_000, endMs: 31_000 }];
+    const log = seen(); await m5(log, { resumeFrom: from({ base: 2, pending: [{ number: 2, offsetMs: 6000 }], transcript: { finalTokens: tokens, partialTokens: [], finalText: '', partialText: '' } }) }).fillSaved();
+    expect(log.transcript.finalText).toBe('A.\nSlice 2.\nC.');
+  });
   it('M5, then the other engine, then M5 keeps the M5\'s tracker', async () => {
     const cloud = new CloudConversationSession({ SessionClass: class {}, resumeFrom: from() });
     const session = m5(seen(), { resumeFrom: from({ speakers: cloud.resumeInfo().speakers }) }); await session.start(); await session.stop();
@@ -358,6 +367,14 @@ describe('the other engine', () => {
     await f.session.pause(); expect(f.log.stages.at(-1).message).toContain('Resume to continue'); await f.session.resume();
     await f.session.stop(); expect(f.log.stages.at(-1).stage).toBe('stopped');
   });
+  it('a resumed conversation that reaches its limit later ends like any other', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 5000, countedMs: 5000 }) }); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+    now += 45_000; await f.session.pause(); await f.session.resume(); expect(f.log.stages.at(-1).stage).toBe('stopped');
+  });
+  it('parts without words alone make the transcript incomplete', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0, pending: [{ number: 3, offsetMs: 1 }] }) }); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+    await f.session.pause(); expect(f.log.audio.at(-1).transcriptGaps).toBe(1);
+  });
   it('without such parts the time limit ends it, as before', async () => {
     const f = cloud(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 }); await f.inner[0].stop(); expect(f.log.stages.at(-1).stage).toBe('stopped');
   });
@@ -372,7 +389,7 @@ describe('the other engine', () => {
   });
   it('leaving while the microphone is asked for again leaves the recording paused, not cancelled', async () => {
     const f = cloud(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 }); await f.session.pause();
-    f.session.SessionClass = class { constructor(c) { this.callbacks = c; this.cancel = vi.fn(); f.inner.push(this); } async start() { this.callbacks.onStage({ stage: 'microphone', startedAt: now }); return new Promise(() => {}); } };
+    f.session.SessionClass = class { constructor(c) { this.callbacks = c; this.cancel = vi.fn(() => this.callbacks.onStage({ stage: 'cancelled', startedAt: now })); f.inner.push(this); } async start() { this.callbacks.onStage({ stage: 'microphone', startedAt: now }); return new Promise(() => {}); } };
     void f.session.resume(); await settle(); await f.session.leave();
     expect(f.inner.at(-1).cancel).toHaveBeenCalledTimes(1); expect(f.log.stages.at(-1).stage).toBe('paused');
   });

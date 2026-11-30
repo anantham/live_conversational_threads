@@ -28,7 +28,7 @@ const engine = kind => class {
   async stop() { this.calls.push(['stop']); if (this.state === 'microphone') { this.state = 'cancelled'; this.onStage({ stage: 'cancelled', startedAt: 1 }); return; } this.onStage({ stage: 'stopped', startedAt: 1 }); }
   leave() { this.calls.push(['leave']); return Promise.resolve(fixture.gone).then(() => { this.onAudioChunk({ segment: 9, index: 0, blob: new Blob(['late']), mimeType: 'audio/webm' }); this.onStage({ stage: 'paused', startedAt: 1 }); }); }
   cancel() { this.calls.push(['cancel']); }
-  async fillSaved() { this.calls.push(['fill']); if (fixture.flaky) this.onFailure(Object.assign(new Error('flaky, retrying'), { recoverable: true })); await fixture.hold; if (fixture.fail.fill) throw new Error('cannot be reached'); this.pending = []; this.onTranscript({ finalTokens: [{ text: 'Filled.', startMs: 0, endMs: 1 }], partialTokens: [], finalText: 'Filled.', partialText: '' }); return 0; }
+  async fillSaved() { this.calls.push(['fill']); if (fixture.flaky) this.onFailure(Object.assign(new Error('flaky, retrying'), { recoverable: true })); await fixture.hold; if (fixture.fail.fill) throw new Error('cannot be reached'); this.pending = []; if (!fixture.silent) this.onTranscript({ finalTokens: [{ text: 'Filled.', startMs: 0, endMs: 1 }], partialTokens: [], finalText: 'Filled.', partialText: '' }); return 0; }
   async finishSaved(options) { this.calls.push(['finish', { transcribe: options.transcribe }]); await fixture.hold; if (fixture.left && !await options.accept(fixture.left)) return false; this.state = 'stopped'; this.onStage({ stage: 'stopped', startedAt: 1 }); return true; }
 };
 vi.mock('../services/cloud/m5TailnetLiveSession.js', () => ({ M5TailnetLiveSession: class { constructor(o) { return new (engine('m5'))(o); } } }));
@@ -47,7 +47,7 @@ let root, host, soniox;
 const methods = Object.fromEntries(['showModal', 'close'].map(name => [name, Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name)]));
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); soniox = true;
-  Object.assign(fixture, { saved: record(), refuse: false, chunks: [], writes: [], made: [], fail: {}, map: null, waiting: 0, gone: null, realMap: false, hold: null, left: 0, reading: null, stopEarly: false, prompt: null, flaky: false });
+  Object.assign(fixture, { saved: record(), refuse: false, chunks: [], writes: [], made: [], fail: {}, map: null, waiting: 0, gone: null, realMap: false, hold: null, left: 0, reading: null, stopEarly: false, prompt: null, flaky: false, silent: false });
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true; } });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.open = false; } });
   const NativeURL = globalThis.URL;
@@ -122,7 +122,7 @@ describe('Resume', () => {
     expect(host.querySelector('dialog')).toBeNull(); expect(fixture.made).toHaveLength(1);
     expect(last()).toMatchObject({ kind: 'm5', resumeFrom: { segment: 2, elapsedMs: 12_000, provider: 'm5_tailnet' } });
     expect(last().calls[0][0]).toBe('start'); await settle(300);
-    expect(fixture.writes.at(-1)).toMatchObject({ id: ID, stage: 'recording', recording: { id: ID, startedAt: 1, recipients: [BOX] }, resume: { v: 1, provider: 'm5_tailnet' } });
+    expect(fixture.writes.at(-1)).toMatchObject({ id: ID, stage: 'recording', recording: { id: ID, startedAt: 1, recipients: [BOX] }, resume: { v: 1, provider: 'm5_tailnet', elapsedMs: 20_000 } });
     expect(host.textContent).not.toContain('Paused ·'); expect(button('Stop recording')).toBeTruthy();
   });
   it('keeps using Soniox for a Soniox recording even where the M5 is first, and passes the limit on', async () => {
@@ -202,7 +202,8 @@ describe('Resume', () => {
   it('after the fallback records, the saved view is gone', async () => {
     fixture.fail = { m5: true }; fixture.saved = record({}, { recipients: [BOX, 'soniox:fallback'] });
     await open(runtime(['m5_tailnet', 'soniox'])); await press('Resume recording');
-    expect(last()).toMatchObject({ kind: 'cloud', state: 'recording' }); expect(host.textContent).not.toContain('Paused ·'); expect(button('Stop recording')).toBeTruthy();
+    expect(last()).toMatchObject({ kind: 'cloud', state: 'recording' }); expect(host.textContent).not.toContain('Paused ·');
+    await press('Stop recording'); expect(button('Start session')).toBeTruthy(); expect(host.textContent).not.toContain('Paused ·');
   });
   it('does not record on top of a save that failed: it is tried again first', async () => {
     fixture.saved = record({}, {}, { pending: [{ number: 2, offsetMs: 6000 }] }); await open();
@@ -261,6 +262,14 @@ describe('Finish and Transcribe now', () => {
   it('after Transcribe now, Resume goes on; and an error that a retry repaired does not stay', async () => {
     fixture.flaky = true; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now'); await settle(20);
     expect(host.textContent).not.toContain('flaky'); await press('Resume recording'); expect(last().calls[0][0]).toBe('start'); expect(last().resumeFrom.pending).toEqual([]);
+  });
+  it('a part that held no words is done all the same', async () => {
+    fixture.silent = true; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now'); await settle(300);
+    expect(fixture.writes.at(-1).resume.pending).toEqual([]); expect(host.textContent).not.toContain('without words');
+  });
+  it('an upload that failed and was repaired at Stop leaves no error', async () => {
+    await open(); await press('Resume recording'); await act(async () => last().onFailure(Object.assign(new Error('flaky, retrying'), { recoverable: true })));
+    expect(host.textContent).toContain('flaky'); await press('Stop recording'); expect(host.textContent).not.toContain('flaky');
   });
   it('after Finish, Start begins a new conversation', async () => {
     await open(); await press('Finish recording'); await settle(300); await press('Start session'); if (host.querySelector('dialog')) await agree('Start transcription');

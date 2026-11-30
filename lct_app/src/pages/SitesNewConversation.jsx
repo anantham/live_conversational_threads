@@ -459,7 +459,7 @@ export default function SitesNewConversation() {
     let from = null;
     if (resuming) {
       from = await readSaved();
-      if (!from || session.current) return;
+      if (!from) return;
       setError(''); setNotice(''); setPanel(null);
       // Who this recording may be sent to is kept with it: what was agreed to before, and what was just agreed to.
       const recipients = [...new Set([...(from.recipients || []), ...recordingRecipients(plan)])];
@@ -496,8 +496,7 @@ export default function SitesNewConversation() {
     // A resume that recorded nothing, because it failed or was stopped first: paused as before, and can be tried again.
     const backToPaused = made => { if (from && alive.current && session.current === made) pausedAgain(from); };
     const settledStart = made => {
-      if (!from || !alive.current || session.current !== made) return;
-      if (['idle', 'cancelled', 'error'].includes(made.state)) backToPaused(made); else setSavedPause(null);
+      if (from && alive.current && session.current === made) setSavedPause(null);
     };
     try {
       if (useM5Live) await next.start(); else await startCloud(next);
