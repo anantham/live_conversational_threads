@@ -199,6 +199,14 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     expect(container.textContent).not.toContain('remembered in this browser');
   });
 
+  it('an untick for one request holds for it, and leaves the answer for recordings', async () => {
+    rememberMapConsent(['anthropic'], true);
+    await mount(personal, { liveActive: false, source: { ...source(), complete: true } });
+    expect(permission().checked).toBe(true);
+    await act(async () => permission().click());
+    expect(permission().checked).toBe(false); expect(readMapConsent(['anthropic'])).toBe(true);
+  });
+
   it('an order with a Site key is ticked each time, whatever was answered', async () => {
     rememberMapConsent(['anthropic'], true); rememberMapConsent(['anthropic', 'openrouter'], true);
     await mount(mixed);
