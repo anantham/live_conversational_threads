@@ -44,7 +44,13 @@ describe("Sites privacy disclosure", () => {
     await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
     expect(container.textContent).toContain("OpenRouter receives the audio and passes it on to Google, which runs the Gemini 2.5 Flash model");
     expect(container.textContent).toContain("not a promise of zero retention");
-    expect(container.textContent).toContain("Updated 29 November 2026");
+    expect(container.textContent).toContain("Updated 30 November 2026");
+  });
+
+  it("says that the recording, import and Settings pages check for the operator's own speech server, and what that sends", async () => {
+    await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
+    expect(container.textContent).toContain("check whether the operator’s own speech server answers your browser");
+    expect(container.textContent).toContain("The check contains no audio, text, key or cookie");
   });
 
   it("routes a direct /privacy visit in Sites mode without a session provider", async () => {

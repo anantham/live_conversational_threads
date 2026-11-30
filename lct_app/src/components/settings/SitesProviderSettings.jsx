@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { ArrowDown, ArrowUp, GripVertical, Trash2 } from 'lucide-react';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
+import { useTailnetDefault } from '../../hooks/useTailnetDefault';
 import ProviderKeyForm from './ProviderKeyForm';
 import { MAP_PROVIDERS } from '../../services/cloud/openRouterClient';
 import { ANTHROPIC_PRICING_URL, anthropicModelPriceLabel } from '../../services/cloud/anthropicModelPrices';
@@ -24,6 +25,15 @@ function liveRecordingSentence(order) {
   if (plan.sonioxFallback) return `Live recording uses ${name('m5_tailnet')}, or ${name('soniox')} if that server cannot be reached when you start.`;
   if (plan.m5WhenSonioxClosed) return `Live recording uses ${name('soniox')}, or ${name('m5_tailnet')} whenever ${name('soniox')} is unavailable.`;
   return `Live recording uses ${name(plan.provider)}.`;
+}
+
+// Where the order below comes from, so a device that does not use the M5 says why.
+function speechOrderSentence({ automatic, state, blocked }) {
+  if (!automatic) return 'You chose this order.';
+  if (state === 'reachable') return 'Default order. M5 Tailnet STT is first: this device is on your tailnet.';
+  if (state === 'unknown') return 'Default order. Checking whether the M5 Tailnet STT server answers this device.';
+  if (blocked) return 'Default order. The M5 Tailnet STT server did not answer. This browser blocks local network access for this site; if this device is on your tailnet, allow it in the site settings.';
+  return 'Default order. M5 Tailnet STT comes first only on a device its server answers, and it did not answer this one.';
 }
 const input = 'min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-slate-500 focus:outline-none';
 const button = 'min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-35';
@@ -57,7 +67,8 @@ function modelOptionLabel(backend, { id, label }) {
 }
 
 function SpeechOrder() {
-  const { preferences, save, keys } = useSitesRuntime();
+  const { preferences, speechDefault, save, keys } = useSitesRuntime();
+  useTailnetDefault();
   const [m5Draft, setM5Draft] = useState(null);
   const [m5Probe, setM5Probe] = useState({ testing: false, result: null });
   const [m5Invalid, setM5Invalid] = useState(false);
@@ -96,6 +107,14 @@ function SpeechOrder() {
     setOverIndex(null);
   }
 
+  // Pointing the M5 at another server is a choice about it, so the order on screen is kept as chosen. Left on
+  // the default, a mistyped address would not answer, and the M5 row would drop out along with its address field.
+  function saveAddress(endpoint) {
+    testedUrl.current = endpoint; // saved from here, so the effect above leaves a running test alone
+    const same = (endpoint || DEFAULT_M5_TAILNET_URL) === (preferences.m5TailnetUrl || DEFAULT_M5_TAILNET_URL);
+    save({ m5TailnetUrl: endpoint, ...(same ? {} : { speech: order }) });
+  }
+
   async function handleTestM5() {
     const trimmed = m5Url.trim();
     const endpoint = trimmed ? normalizeTailnetUrl(trimmed) : '';
@@ -103,8 +122,7 @@ function SpeechOrder() {
       setM5Invalid(true);
       return;
     }
-    testedUrl.current = endpoint; // saved from here, so the effect above leaves this test alone
-    save({ m5TailnetUrl: endpoint });
+    saveAddress(endpoint);
     const run = ++probeRun.current;
     setM5Probe({ testing: true, result: null });
     const result = await probeM5TailnetEndpoint(endpoint, { token: keys.m5_tailnet || '' });
@@ -117,6 +135,8 @@ function SpeechOrder() {
       <h3 className="text-lg font-semibold text-slate-900">{speechGroup.title}</h3>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{speechGroup.intro}</p>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{liveRecordingSentence(order)}</p>
+      {speechDefault && <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{speechOrderSentence(speechDefault)}{!speechDefault.automatic && <>{' '}
+        <button type="button" className="underline underline-offset-2" onClick={() => save({ speech: ['soniox'], speechChosen: false })}>Use the default order</button></>}</p>}
     </header>
     <ol className="space-y-2.5">
       {ids.map(id => {
@@ -203,7 +223,7 @@ function SpeechOrder() {
                     onBlur={event => {
                       const val = event.target.value.trim();
                       const endpoint = val ? normalizeTailnetUrl(val) : '';
-                      if (endpoint !== null) { testedUrl.current = endpoint; save({ m5TailnetUrl: endpoint }); setM5Invalid(false); setM5Draft(null); }
+                      if (endpoint !== null) { saveAddress(endpoint); setM5Invalid(false); setM5Draft(null); }
                       else setM5Invalid(true);
                     }}
                   />

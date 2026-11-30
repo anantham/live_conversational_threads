@@ -1,0 +1,18 @@
+# Test intent: the M5 is the default on the tailnet
+
+Written 2026-11-30 (docs/adr/2026-11-30-m5-first-on-the-tailnet.md).
+
+- With no chosen order, a device the M5 server answers uses the M5 and then Soniox, for recordings and file
+  imports. Any other device uses Soniox alone, and the recording and import pages do not mention the M5 there.
+- A saved Soniox alone without the "chosen" mark is not a choice. Any other saved order is, and so is Soniox
+  alone saved after this change (the M5 switched off). A chosen order is never replaced, and nothing is asked.
+- What the default resolves to is never saved, whatever else is saved.
+- The question is one GET without a key, cookies or a body, sent from a Worker and never by the page. Only a
+  healthy speech server's reply counts. It is asked about the address the M5 would be used at, and an answer
+  about one address is not applied to another.
+- Turning Tailscale on needs no reload: Start asks again, and so do returning to the page and a network change.
+  Start's wait is bounded, and pressing it twice changes nothing.
+- A recording goes only where its dialog said, whatever the server answers afterwards. Agreement to one
+  provider is not agreement to the other. A changed order clears the import page's tick.
+- Settings says why the order is what it is, keeps the M5 off once switched off, keeps the address field on
+  screen when the address is changed, and gives the default back on request.

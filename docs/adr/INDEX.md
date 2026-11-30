@@ -74,3 +74,4 @@ Last updated: 2026-09-01 (stable per-user runtime data in ADR-068)
 - **Withdrawn** — Retracted by its own author after the motivating diagnosis proved wrong (e.g. ADR-040); kept for the post-mortem value
 | [2026-11-25](2026-11-25-youtube-transcript-import.md) | Import a transcript from a pasted YouTube link | 2026-11-25 | Proposed |
 | [2026-11-28](2026-11-28-main-is-the-only-integration-branch.md) | main is the only integration branch, and the Site is published only from main | 2026-11-28 | Proposed |
+| [2026-11-30](2026-11-30-m5-first-on-the-tailnet.md) | The M5 is the default speech engine on any device on the tailnet | 2026-11-30 | Proposed |

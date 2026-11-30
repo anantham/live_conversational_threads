@@ -6,6 +6,7 @@ import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
+import { useTailnetDefault } from '../hooks/useTailnetDefault.js';
 import { readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { ConversationStorageSettings, ConversationStorageStatus } from '../components/recording/ConversationStorage.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -69,6 +70,7 @@ export default function SitesNewConversation() {
   const [recording, setRecording] = useState(null), [saveSubject, setSaveSubject] = useState('Audio');
   const [generating, setGenerating] = useState(false);
   const runtime = useSitesRuntime();
+  useTailnetDefault();
   const [chosenBackend, setBackend] = useState('openrouter'), [voiceHealth, setVoiceHealth] = useState(null), [inferenceHealth, setInferenceHealth] = useState(null);
   const [voiceState, setVoiceState] = useState(null);
   const [voiceMetrics, setVoiceMetrics] = useState(null), [mapMetrics, setMapMetrics] = useState(null);
@@ -210,6 +212,26 @@ export default function SitesNewConversation() {
     const timer = window.setInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - started + offset) / 1000))), 1000);
     return () => window.clearInterval(timer);
   }, [activity, setup, saveStartedAt]);
+
+  // While the speech order is the default one, Start asks once more whether the M5 answers, so turning
+  // Tailscale on needs no reload. The wait is short and bounded. The request itself then runs from an effect,
+  // in a render that has the answer: what the dialog names and what is recorded are fixed there.
+  const [startAsked, setStartAsked] = useState(null);
+  const askingStart = useRef(false);
+  async function pressStart(transcribe) {
+    if (askingStart.current) return;
+    if (!transcribe || !runtime?.speechDefault?.automatic) { requestRecording(transcribe); return; }
+    askingStart.current = true;
+    try { await runtime.speechDefault.checkForStart(); } finally { askingStart.current = false; }
+    if (alive.current) setStartAsked({ transcribe });
+  }
+  const requestNow = useRef(null);
+  requestNow.current = requestRecording;
+  useEffect(() => {
+    if (!startAsked) return;
+    setStartAsked(null);
+    requestNow.current(startAsked.transcribe);
+  }, [startAsked]);
 
   function requestRecording(transcribe) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
@@ -643,7 +665,7 @@ export default function SitesNewConversation() {
           onVoiceState={setVoiceState}
           watchSoniox={speechOrder.includes('soniox') && !runtime?.keys.soniox}
         />
-        <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => requestRecording(transcribe)} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
+        <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => void pressStart(transcribe)} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
         {settled && map && <div className="flex min-w-0 justify-end">
           <button type="button" aria-label="Explore map" onClick={exploreMap} disabled={restoring || saving || generating}
             className="inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 disabled:cursor-not-allowed disabled:opacity-50">

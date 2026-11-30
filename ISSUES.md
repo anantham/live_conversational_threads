@@ -3546,6 +3546,12 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
+## 2026-11-30 — Left open by the M5 as default on the tailnet (branch `claude/m5-live-default-short-consent-394cab`)
+
+- **Saved orders that put Soniox first are kept (OPEN, owner decision).** A saved `["soniox","m5_tailnet"]` or `["soniox","openai"]` counts as chosen, so on that browser Soniox stays first on the tailnet. Before #289 ticking the M5 put it last, so the first of these may not be a preference. "Use the default order" in Settings fixes one browser. Next step: the owner says whether such orders should also become the default.
+- **Live recordings on the M5 still get Parakeet text (OPEN, not blocking).** The running `:5096` takes a live slice's text from Whisper only when the browser marks it (`live_slice=true`); PR #291 adds the mark and this branch does not have it. Impact: words missing from live transcripts, now on every tailnet device by default. Next step: land #291's browser change with or before this one.
+- **The local network prompt and other browsers are untested (OPEN).** Nobody has clicked Allow on the real Site; Safari, Firefox, iOS and Android were not run. Expected: a browser that cannot ask from a Worker stays on Soniox. Next step: open the recording page on a phone on the tailnet after the next publish.
+
 ## 2026-11-29 — Found while making the M5 the live provider (branch `claude/m5-live-default-short-consent-394cab`)
 
 - **The live Site is behind `main` and cannot say which commit it is (OPEN, owner).** Checked 2026-11-29 15:33 IST: `/api/cloud/version` is not served and the page has no `lct-build` stamp; the bundle has no M5 live code. Impact: moving the M5 first in Settings does nothing for live recording there, and at Soniox's shared limit recording fails or is audio only. Next step: publish `main` (AGENTS.md "Deployment"), then confirm `/api/cloud/version`.

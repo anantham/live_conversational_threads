@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
-import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { tailnetHealthUrl, tailnetReach } from '../services/cloud/tailnetReach';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
 
 export default function SitesRuntimeProvider({ children }) {
-  const [preferences, setPreferences] = useState(readProviderPreferences);
+  // What is saved. `preferences` below is what is in force: the same, with the default order resolved.
+  const [stored, setStored] = useState(readProviderPreferences);
   const [entries, setEntries] = useState({});
   const [credentialsReady, setCredentialsReady] = useState(false);
   const [storageError, setStorageError] = useState('');
@@ -46,7 +48,7 @@ export default function SitesRuntimeProvider({ children }) {
   useEffect(() => {
     const sync = event => {
       if (event.storageArea !== window.localStorage) return;
-      if (event.key === null || event.key === PROVIDER_PREFERENCES_KEY) setPreferences(readProviderPreferences());
+      if (event.key === null || event.key === PROVIDER_PREFERENCES_KEY) setStored(readProviderPreferences());
     };
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
@@ -73,8 +75,20 @@ export default function SitesRuntimeProvider({ children }) {
     return result.message;
   }, [reloadCredentials]);
 
+  // The server is asked only while the order is the default one, and only by the pages that use it.
+  const healthUrl = stored.speechChosen ? null : tailnetHealthUrl(stored.m5TailnetUrl);
+  const reach = useSyncExternalStore(tailnetReach.subscribe, tailnetReach.getSnapshot);
+  const known = healthUrl && reach.url === healthUrl ? reach : null;
+  const state = known?.state || 'unknown', blocked = Boolean(known?.blocked);
+  const preferences = useMemo(() => ({ ...stored, speech: resolveSpeechOrder(stored, state === 'reachable') }), [stored, state]);
+  const watch = useCallback(() => tailnetReach.watch(healthUrl), [healthUrl]);
+  const checkForStart = useCallback(() => tailnetReach.checkForStart(healthUrl), [healthUrl]);
+  const automatic = !stored.speechChosen;
+  const speechDefault = useMemo(() => ({ automatic, state, blocked, watch, checkForStart }), [automatic, state, blocked, watch, checkForStart]);
+
   const runtime = useMemo(() => ({
     preferences,
+    speechDefault,
     keys: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.key])),
     catalogs: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.models])),
     catalogRecords: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, { revision: entry.revision, fetchedAt: entry.modelsFetchedAt }])),
@@ -82,10 +96,12 @@ export default function SitesRuntimeProvider({ children }) {
     storageError,
     credentialError,
     save(patch) {
-      const next = normalizeProviderPreferences({ ...preferences, ...patch });
+      // Built from what is saved, never from what the default resolved to. An order saved here is a
+      // chosen one, unless the patch says it is not ("Use the default order").
+      const next = normalizeProviderPreferences({ ...stored, ...('speech' in patch ? { speechChosen: true } : {}), ...patch });
       try { saveProviderPreferences(next); setStorageError(''); }
       catch { setStorageError('Browser storage is unavailable. Changes apply until you close or reload this tab.'); }
-      setPreferences(next);
+      setStored(next);
     },
     async setKey(id, key) {
       if (key) await writeSavedProviderKey(id, key);
@@ -94,7 +110,7 @@ export default function SitesRuntimeProvider({ children }) {
       await reloadCredentials();
     },
     refreshProvider,
-  }), [preferences, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
+  }), [preferences, speechDefault, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
 
   return <SitesRuntimeContext.Provider value={runtime}>{children}</SitesRuntimeContext.Provider>;
 }
