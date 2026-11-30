@@ -1,4 +1,4 @@
-## 2026-12-01 03:14 IST — Words go to a map provider only after a yes (Claude Code)
+## 2026-12-01 03:08 IST — Words go to a map provider only after a yes (Claude Code)
 
 Branch `fix/ask-before-map-words` from `main` `3ab35055`, a draft PR. From a documentation audit: with only personal map keys a live recording sent its words to those companies without anyone ticking anything, while the recording box said that nothing is uploaded unless you choose it. Verified on `main` first (a browser test that fails there). Nothing merged or published. Intent: `tests/intent/map-words-permission.md`. Decision: amendment in `docs/adr/2026-10-03-recording-map-client.md`.
 
