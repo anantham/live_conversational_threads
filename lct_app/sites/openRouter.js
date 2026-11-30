@@ -1,6 +1,6 @@
 import { buildOpenRouterGenerationRequest, recordingThreadsFromOpenRouterResponse } from '../src/services/cloud/openRouterGeneration.js';
 import { resolveIdentity } from './auth.js';
-import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, attemptLimitReached, outputCapFor } from './openRouterPolicy.js';
+import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, attemptLimitReached, outputCapFor, PERSONAL_PACING } from './openRouterPolicy.js';
 import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus } from './sharedBudget.js';
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { MAP_INPUT_WINDOW_MS, MAP_PROVIDER_WINDOW_MS } from '../src/services/cloud/generationDeadlines.js';
@@ -653,10 +653,16 @@ async function handleMapSettings(request, env, path) {
     // The flag is false only for a budget that is used up or paused. A budget briefly held by calls in
     // progress stays true: such a request is refused as "busy" and the browser tries again.
     const { open: budgetOpen, budget } = await sharedBudgetStatus(env, smallestMapReserveUsd(shared));
-    const ready = Boolean(admission && shared.audience && shared.attemptLimitConfigured && shared.longMaxTokens
-      && !attemptLimitReached(shared, admission.attempts) && admission.unresolved < shared.maxConcurrent
-      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs));
-    return openRouterJSON(200, { available: ready, shared_budget_available: budgetOpen,
+    const limitReached = Boolean(admission && attemptLimitReached(shared, admission.attempts));
+    const configured = Boolean(admission && shared.audience && shared.attemptLimitConfigured && shared.longMaxTokens);
+    const now = Date.now();
+    const capacityAt = ({ maxConcurrent, admissionIntervalMs }) => configured && !limitReached
+      && admission.unresolved < maxConcurrent && (admission.latest == null || admission.latest <= now - admissionIntervalMs);
+    // Two answers, because generate() admits at two pacings: an order made entirely of the visitor's own keys
+    // at PERSONAL_PACING, any order that can reach the site key at the site key's. One answer at the site key's
+    // pacing told people on their own key "unavailable" when their request would have been admitted.
+    return openRouterJSON(200, { available: capacityAt(shared), personal_available: capacityAt(PERSONAL_PACING),
+      attempt_limit_reached: limitReached, shared_budget_available: budgetOpen,
       audience: shared.audience, attempt_limit_enabled: shared.attemptLimitEnabled,
       personal: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true',
       ...(budget ? { budget } : {}),

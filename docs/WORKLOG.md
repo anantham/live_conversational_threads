@@ -1,3 +1,15 @@
+## 2026-11-30 20:40 IST — Live map: the status agrees with admission, rechecks itself, and its pill covers nothing (Claude Code)
+
+Branch `fix/live-map-availability` from `main`, a draft PR of its own. Owner: "Yes, fix both", after asking why map making was unavailable and whether there is a graph view. Intent: `tests/intent/live-map-availability.md`.
+
+- **Cause 1 [instrument].** `/api/cloud/map/status` answered at the Site key's pacing (2 unfinished, 10 s apart) for everyone; admission paces an order made entirely of the visitor's own keys at 6 and 0.5 s. A person on their own key read "unavailable" for 10 s after every map and up to 5 minutes after two failures, and the page never asked again. Reproduced on `main` with an in-memory ledger and no network. Which of the two the owner met on 2026-11-30 is not known.
+- **Cause 2 [instrument].** The status pill sat over the canvas header at the same corner as "Graph view" and the lenses; in Chromium it overlapped 4 to 10 controls at 1280 and 375 px.
+- `sites/openRouter.js` (map status): adds `personal_available` and `attempt_limit_reached`; `available` is unchanged. `openRouterClient.js` (`getOrderedMapStatus`): picks the answer by admission's own rule. The transcript and audio import pages read the same function, so they get it too. A page on an older Worker, and the reverse, behave as before.
+- `hooks/useMapStatusRecheck.js` (new) and `RecordingConversationMap.jsx`: an unavailable panel asks again by itself, quietly; not after a shared-budget refusal, which only a deliberate check may clear. Also fixed: when keys were read while the first check was still open, the second check was refused locally and shown as "Generation setup is unavailable".
+- `LiveMapHeartbeat.jsx`, `ConversationNavigation.jsx`, `SitesNewConversation.jsx`: the pill is in the top bar, beside the AI map button.
+- **Checked.** Real Worker and client compared with the real generate route over 30 cases; real Chromium at 1280 and 375 px (`tests/e2e-sites/live-map-controls.spec.js`), which caught my first version making the phone page 89 px too wide. 39 deliberate breaks of the code and 3 of the layout: 2 of the 39 survive and change nothing reachable (a second check of an aborted read, and a guard on a message that cannot be there). Full suite, lint and build figures are in the PR.
+- **Not done.** Independent-family review; a real recording; the failure behind "Last map did not finish" (another session has it). The owner's 4175 preview was not touched.
+
 ## 2026-11-30 16:58 IST — #291: `main` `8ac49a88` merged (Claude Code)
 
 - GitHub reported a conflict in `docs/WORKLOG.md` only: both sides add at the top, and GitHub did not apply this repo's `merge=union` (with the rule switched off, git reports the same single conflict). Every entry of both sides is kept, newest first. `main`'s #297 and #298 are unchanged, and so is the Swift server.
