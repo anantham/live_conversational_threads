@@ -11,16 +11,21 @@ export const MAP_CONSENT_VERSION = 1;
 // What the question says about how often, so it is kept beside it.
 export const OWN_KEY_MAPS = { everySeconds: 25, times: 20 };
 
-let here = {};
+// The answers of this page, used from the first time that one could not be stored.
+let here = {}, notStored = false;
 
 /** Who would receive the words. For OpenRouter that includes the model provider it passes them to. */
 export function mapRecipients(routes) {
   return [...new Set((routes || []).map(({ backend, provider }) => (backend === 'openrouter' && provider ? `openrouter:${provider}` : backend)))].sort();
 }
+/** The same for people to read. `providers` is MAP_PROVIDERS. */
+export const mapRecipientNames = (routes, providers) => [...new Set(routes.map(({ backend, provider }) =>
+  (backend === 'openrouter' && provider ? `OpenRouter, which passes them on to ${provider}` : providers[backend].recipient)))].join(', ');
 /** Only when every route uses a personal key are the visitor's own keys the whole order. */
 export const ownKeysOnly = routes => Boolean(routes?.length && routes.every(route => route.key));
 
 function readAnswers() {
+  if (notStored) return here;
   try {
     const stored = JSON.parse(localStorage.getItem(KEY));
     return stored?.version === MAP_CONSENT_VERSION && stored.answers && typeof stored.answers === 'object' ? stored.answers : {};
@@ -38,5 +43,5 @@ export function rememberMapConsent(recipients, yes) {
   if (!recipients?.length) return;
   const answers = { ...readAnswers(), [JSON.stringify(recipients)]: { yes: yes === true, at: Date.now() } };
   here = answers;
-  try { localStorage.setItem(KEY, JSON.stringify({ version: MAP_CONSENT_VERSION, answers })); } catch { /* it holds for this page */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ version: MAP_CONSENT_VERSION, answers })); } catch { notStored = true; }
 }

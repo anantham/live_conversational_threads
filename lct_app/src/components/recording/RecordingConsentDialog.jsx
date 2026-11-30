@@ -55,7 +55,7 @@ export default function RecordingConsentDialog({ transcribe, retention = 'epheme
       </label>}
       {mapRecipients && <label className="mt-4 flex items-start gap-3 text-sm leading-6">
         <input ref={agreed ? permission : undefined} className="mt-1.5" type="checkbox" checked={maps} onChange={event => setMaps(event.target.checked)} />
-        <span>Make maps while I record (optional). With your own key, the words so far go to {mapRecipients}, at most every {OWN_KEY_MAPS.everySeconds} seconds and {OWN_KEY_MAPS.times} times. Without this tick no words are sent for maps.</span>
+        <span>Make maps while I record (optional). With your own key, the words so far go to {mapRecipients}, at most every {OWN_KEY_MAPS.everySeconds} seconds and {OWN_KEY_MAPS.times} times. This also counts for later recordings, meetings and audio imports. Without it no words are sent for maps.</span>
       </label>}
       <p className="mt-3 text-xs leading-5 text-slate-500">You are asked once in this browser, and again if the destination changes.{mapRecipients ? ' You can change the answer about maps under AI map.' : ''}</p>
       <details className="mt-3 text-xs leading-5 text-slate-600">

@@ -16,7 +16,7 @@ import { M5TailnetLiveSession } from '../services/cloud/m5TailnetLiveSession.js'
 import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
-import { mapRecipients, ownKeysOnly, readMapConsent, rememberMapConsent } from '../services/cloud/mapConsent.js';
+import { mapRecipientNames, mapRecipients, ownKeysOnly, readMapConsent, rememberMapConsent } from '../services/cloud/mapConsent.js';
 import { recordRecordingTiming } from '../services/cloud/recordingTiming.js';
 import { readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import RecordingTranscriptFiles from '../components/recording/RecordingTranscriptFiles.jsx';
@@ -261,7 +261,7 @@ export default function SitesNewConversation() {
     // The same for who may receive the words for maps, when the order is all the visitor's own keys (mapConsent.js).
     const words = transcribe && ownKeysOnly(mapRoutes) ? mapRecipients(mapRoutes) : [];
     const mapQuestion = words.length && readMapConsent(words) === null
-      ? { words, names: [...new Set(mapRoutes.map(route => MAP_PROVIDERS[route.backend].recipient))].join(', ') } : null;
+      ? { words, names: mapRecipientNames(mapRoutes, MAP_PROVIDERS) } : null;
     if (agreed && !mapQuestion) { void start(plan); return; }
     setPendingRecording({ ...plan, recipients, agreed, mapQuestion, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
   }

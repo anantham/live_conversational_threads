@@ -13,11 +13,19 @@ providers that all used the visitor's own keys counted as permission: the words 
 - It is asked again when the set of recipients changes: another provider, one more, one fewer, or another model provider
   behind OpenRouter. Another model or order of the same recipients is not a change.
 - A change of the recipients in the middle of a recording stops the maps until a person says yes to the new ones.
-- The box under AI map shows the answer, and ticking or unticking it while words are still coming in is an answer too.
-  Unticking stops at once. A tick that is about one request only (an import, a finished recording) is not remembered.
+- The box under AI map shows the answer while a recording, meeting or audio import runs, and ticking or unticking it then is
+  an answer too. Unticking withdraws a remembered yes at any time (paused, finished), also while a map is being made, and
+  nothing more is sent. A tick that is about one request only (a pause, an import, a finished recording) is not remembered,
+  starts nothing by itself afterwards, and is never made beforehand by a remembered yes.
+- What was answered when a recording began binds it: a yes given in another tab, or an older yes to recipients that come in
+  later, does not start it. A no given in another tab stops it.
 - When only this question is open, the dialog asks only it. Cancel answers nothing and records nothing. What is
   remembered is what was shown, even if keys change while it is open.
 - Audio only: not asked, because there are no words. An order with a Site key: not asked, and the box is ticked by hand
   each time, as before.
-- The dialog, the panel, the Privacy page and the Site README say this and nothing else.
-- Another wording version or an unreadable entry is no answer. With storage blocked the answer holds for the page.
+- The dialog names the model provider behind OpenRouter, and says that the answer counts for later recordings, meetings and
+  audio imports. The panel, the Privacy page and the Site README say the same.
+- Not covered: the live checks (contradictions, assumptions, facts). Switching one on sends the transcript or the claims to
+  the own-key providers without naming them. The Privacy page and the README say so; asking there is a change of its own.
+- Another wording version or an unreadable entry is no answer. Where it cannot be read or
+  written the answer holds for the page.

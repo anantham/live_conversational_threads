@@ -45,7 +45,7 @@ it('asks, unticked, apart from the recording promise, and names who, how often a
   expect(boxes()).toEqual([recording, maps]);
   const label = [...host.querySelectorAll('dialog label')][1];
   expect(label.querySelector('input').checked).toBe(false);
-  expect(label.textContent).toBe('Make maps while I record (optional). With your own key, the words so far go to Anthropic (Claude), Google Gemini through Google AI Studio, at most every 25 seconds and 20 times. Without this tick no words are sent for maps.');
+  expect(label.textContent).toBe('Make maps while I record (optional). With your own key, the words so far go to Anthropic (Claude), Google Gemini through Google AI Studio, at most every 25 seconds and 20 times. This also counts for later recordings, meetings and audio imports. Without it no words are sent for maps.');
 });
 it('the tick is optional, and a tick for maps alone does not start a recording', async () => {
   await show(own('anthropic')); await click('Start session'); await tick('Make maps');

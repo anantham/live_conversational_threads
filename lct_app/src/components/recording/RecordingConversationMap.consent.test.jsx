@@ -199,12 +199,52 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     expect(container.textContent).not.toContain('remembered in this browser');
   });
 
-  it('an untick for one request holds for it, and leaves the answer for recordings', async () => {
+  it.each([['paused', {}], ['finished', { source: { ...source(), complete: true } }]])('an untick while %s withdraws the yes, and nothing more is sent', async (_, props) => {
+    rememberMapConsent(['anthropic'], true); generate.mockImplementation(() => new Promise(() => {}));
+    await mount(personal);
+    await rerender(personal, { liveActive: false, ...props }); expect(permission().checked).toBe(true);
+    await act(async () => permission().click());
+    expect(permission().checked).toBe(false); expect(readMapConsent(['anthropic'])).toBe(false);
+    const sent = generateCalls().length;
+    await rerender(personal, { source: source(' More words arrive after the resume, easily enough of them to count as new material for another update of the map, if there were one.') }); await tick(120_000);
+    expect(generateCalls()).toHaveLength(sent);
+  });
+
+  it('can be unticked while a map is being made', async () => {
+    rememberMapConsent(['anthropic'], true); generate.mockImplementation(() => new Promise(() => {}));
+    await mount(personal); await tick(1500); expect(generateCalls()).toHaveLength(1);
+    expect(permission().disabled).toBe(false);
+    await act(async () => permission().click()); expect(readMapConsent(['anthropic'])).toBe(false);
+  });
+
+  it('a tick while paused is for one map: nothing starts by itself on Resume', async () => {
+    rememberMapConsent(['anthropic'], false);
+    await mount(personal); await rerender(personal, { liveActive: false });
+    await act(async () => permission().click()); expect(permission().checked).toBe(true);
+    await rerender(personal, { source: source(' More words arrive after the resume, easily enough of them to count as new material for another update of the map, if there were one.') }); await tick(120_000);
+    expect([automatic().checked, generateCalls().length, readMapConsent(['anthropic'])]).toEqual([false, 0, false]);
+  });
+
+  it('a yes given in another tab does not start this recording, and a no given there stops it', async () => {
+    rememberMapConsent(['anthropic'], false);
+    await mount(personal); rememberMapConsent(['anthropic'], true); await rerender(personal); await tick(60_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, 0]);
+    await rerender(personal, { source: { ...source(), recordingId: '00000000-0000-4000-8000-0000000000bb' } }); await tick(1500);
+    expect(generateCalls()).toHaveLength(1); // the next one does
+    rememberMapConsent(['anthropic'], false); await rerender(personal, { source: { ...source(' More words arrive, easily enough of them to count as new material for another update of the map, if there were one to be made.'), recordingId: '00000000-0000-4000-8000-0000000000bb' } }); await tick(120_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, 1]);
+  });
+
+  it('a no holds when recipients come in that got a yes before', async () => {
+    rememberMapConsent(['anthropic', 'gemini'], true); rememberMapConsent(['anthropic'], false);
+    await mount(personal); await rerender(two); await tick(60_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, 0]);
+  });
+
+  it('a remembered yes does not tick the box for one request', async () => {
     rememberMapConsent(['anthropic'], true);
     await mount(personal, { liveActive: false, source: { ...source(), complete: true } });
-    expect(permission().checked).toBe(true);
-    await act(async () => permission().click());
-    expect(permission().checked).toBe(false); expect(readMapConsent(['anthropic'])).toBe(true);
+    expect(permission().checked).toBe(false);
   });
 
   it('an order with a Site key is ticked each time, whatever was answered', async () => {
@@ -217,6 +257,6 @@ describe('words are sent for maps only after a yes to the recipients', () => {
 
   it('says that the answer is remembered, where it is', async () => {
     await mount(personal);
-    expect(container.textContent).toContain('Your answer is remembered in this browser for these recipients. While it is ticked, maps start by themselves in later recordings too.');
+    expect(container.textContent).toContain('Your answer is remembered in this browser for these recipients. While it is yes, maps start by themselves in later recordings, meetings and audio imports.');
   });
 });

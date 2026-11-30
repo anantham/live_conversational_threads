@@ -3731,3 +3731,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** `recordUserFlag` (`services/cloud/mapAudit.js`) looks for the node in the top level of `graph_data`. `.threads` files may hold lists inside it (`flattenThreadsGraph` reads both), and then it throws "That node is not in this map.", which `handleFlagNode` in `ThreadsViewer.jsx` swallows. Seen in Chromium while writing a test for something else.
 - **Impact:** "Flag misfiled" and "Flag irrelevant" look as if they worked; nothing is recorded or said. Maps this Site generates are flat.
 - **Next step:** look in the flattened graph, and show a message when the flag cannot be recorded.
+
+## 2026-12-01 — Live checks send the transcript to the own-key providers without naming or asking them (OPEN, owner decision)
+
+- **What:** in `SitesNewConversation.jsx`, switching on contradictions or assumptions posts the whole transcript, and switching on facts posts the claims, to every map provider in the order that uses the visitor's own key. The switch names no provider, and an answer of no to maps does not reach it. Found by the review of `fix/ask-before-map-words`, reproduced in a unit test; the code is older.
+- **Impact:** words of other people go to a company nobody agreed to. It takes a deliberate press, but of a button that says nothing about sending. The Privacy page and the Site README now say it.
+- **Next step:** ask there as for maps, or let the switch follow the answer for maps. Drafts #309 and #313 work on the same code.

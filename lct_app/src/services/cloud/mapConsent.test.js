@@ -42,6 +42,17 @@ it('with storage blocked the answer holds for this page', () => {
   expect(consent.readMapConsent(['gemini'])).toBeNull();
   consent.rememberMapConsent(['gemini'], true); expect(consent.readMapConsent(['gemini'])).toBe(true);
 });
+it('when storage can be read but no longer written, the newest answer holds for this page', () => {
+  consent.rememberMapConsent(['gemini'], true);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+  consent.rememberMapConsent(['gemini'], false); expect(consent.readMapConsent(['gemini'])).toBe(false);
+});
+it('names the model provider behind OpenRouter', () => {
+  const providers = { openrouter: { recipient: 'OpenRouter and the selected model provider' }, anthropic: { recipient: 'Anthropic (Claude)' } };
+  const names = routes => consent.mapRecipientNames(routes, providers);
+  expect(names([A, { backend: 'openrouter', provider: 'x' }, A])).toBe('Anthropic (Claude), OpenRouter, which passes them on to x');
+  expect(names([{ backend: 'openrouter' }])).toBe('OpenRouter and the selected model provider');
+});
 it('no recipients, no answer', () => { consent.rememberMapConsent([], true); expect(consent.readMapConsent([])).toBeNull(); expect(localStorage.length).toBe(0); });
 it('a Site key anywhere in the order is not "own keys only"', () => {
   expect([consent.ownKeysOnly([A, G]), consent.ownKeysOnly([A, { backend: 'openrouter' }]), consent.ownKeysOnly([]), consent.ownKeysOnly(null)]).toEqual([true, false, false, false]);
