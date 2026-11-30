@@ -3629,6 +3629,12 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
+## 2026-11-30 — A failed map attempt holds a concurrency slot for five minutes (OPEN)
+
+- **What:** an attempt gets `completed_at` only when a reply is accepted, so a refused or invalid one counts as unfinished until it is 5 minutes old. Two failures close the Site key's two slots; six close a visitor's own.
+- **Impact:** after a bad patch, map making is really refused (not only shown as unavailable) for up to 5 minutes. Deliberate for timeouts, where the provider may still be working; not needed when the provider has answered.
+- **Blocker:** no. **Next:** owner's call whether an attempt the provider answered should free its slot at once.
+
 ## 2026-11-30 — Left open by the M5 as default on the tailnet (branch `claude/m5-live-default-short-consent-394cab`)
 
 - **Saved orders that put Soniox first (DECIDED 2026-11-30, owner: "Yes, switch them").** An order saved before this change with Soniox first gets the M5 in front of it on the tailnet. One saved since is kept. An order with another engine first, such as `["openai","soniox"]`, is kept: its live recordings stay on Soniox.
