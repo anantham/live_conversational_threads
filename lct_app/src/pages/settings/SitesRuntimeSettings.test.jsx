@@ -246,7 +246,8 @@ it('reorders Speech-to-text and Intelligence fallback chains via drag-and-drop',
     .find(el => el.textContent.includes('M5 Tailnet STT'))
     ?.querySelector('input[type="checkbox"]');
   await click(m5Checkbox);
-  expect(readProviderPreferences().speech).toEqual(['soniox', 'm5_tailnet']);
+  // Turning the M5 on puts it first (enableSpeechProvider); dragging Soniox above it puts it back.
+  expect(readProviderPreferences().speech).toEqual(['m5_tailnet', 'soniox']);
 
   const speechRows = [...container.querySelectorAll('#speech-to-text ol > li')];
   await act(async () => {
@@ -255,7 +256,7 @@ it('reorders Speech-to-text and Intelligence fallback chains via drag-and-drop',
     speechRows[0].dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
     speechRows[1].dispatchEvent(new Event('dragend', { bubbles: true }));
   });
-  expect(readProviderPreferences().speech).toEqual(['m5_tailnet', 'soniox']);
+  expect(readProviderPreferences().speech).toEqual(['soniox', 'm5_tailnet']);
 
   await click(button('+ Add model'));
   await choose(providerSelect('Fallback 1'), 'anthropic');
@@ -405,7 +406,7 @@ it('reorders nothing when a drop did not begin as a drag in the same list', asyn
   const mapRows = [...container.querySelectorAll('#intelligence ol > li')];
   expect(speechRows[1].draggable).toBe(true); expect(mapRows[1].draggable).toBe(true);
   const order = () => [readProviderPreferences().speech, readProviderPreferences().mapChain.map(route => route.backend)];
-  const before = [['soniox', 'm5_tailnet'], ['openrouter', 'anthropic']];
+  const before = [['m5_tailnet', 'soniox'], ['openrouter', 'anthropic']];
   expect(order()).toEqual(before);
   const drop = text => Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer: { getData: () => text } });
   // Text or a file dropped on a field inside a row: there is no drag in progress, whatever the data says.
@@ -434,4 +435,77 @@ it('drops an M5 endpoint test result when the address was edited while the test 
   await act(async () => respond(Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' })));
   expect(container.textContent).not.toContain('Connected in');
   expect(button('Test endpoint')).toBeTruthy();
+});
+
+// Test intent (live recording provider in Settings; tests/intent/sites-provider-settings.md):
+// - Turning the M5 on puts it first; every other provider joins at the end; a saved order is shown as saved.
+// - Settings says which provider a live recording uses, from the same rule the recording page applies,
+//   so it never names a provider that cannot transcribe live.
+// - An order changed in another tab is shown here without a reload.
+const speechBox = name => [...container.querySelectorAll('#speech-to-text label')].find(el => el.textContent.includes(name)).querySelector('input[type="checkbox"]');
+const liveLine = () => [...container.querySelectorAll('#speech-to-text header p')].map(node => node.textContent).find(text => text.startsWith('Live recording'));
+
+it('says which provider live recording uses for the order shown, and puts the M5 first when it is turned on', async () => {
+  await mount();
+  expect(readProviderPreferences().speech).toEqual(['soniox']);
+  expect(liveLine()).toBe('Live recording uses Soniox.');
+  await click(speechBox('OpenAI'));
+  expect(readProviderPreferences().speech).toEqual(['soniox', 'openai']);
+  expect(liveLine()).toBe('Live recording uses Soniox.');
+  await click(speechBox('M5 Tailnet STT'));
+  expect(readProviderPreferences().speech).toEqual(['m5_tailnet', 'soniox', 'openai']);
+  expect(liveLine()).toBe('Live recording uses M5 Tailnet STT, or Soniox if that server cannot be reached when you start.');
+  await click(button('Move M5 Tailnet STT down'));
+  expect(readProviderPreferences().speech).toEqual(['soniox', 'm5_tailnet', 'openai']);
+  expect(liveLine()).toBe('Live recording uses Soniox, or M5 Tailnet STT whenever Soniox is unavailable.');
+  await click(speechBox('Soniox'));
+  expect(readProviderPreferences().speech).toEqual(['m5_tailnet', 'openai']);
+  expect(liveLine()).toBe('Live recording uses M5 Tailnet STT.');
+  await click(speechBox('M5 Tailnet STT'));
+  expect(readProviderPreferences().speech).toEqual(['openai']);
+  expect(liveLine()).toBe('Live recording saves audio only: none of the enabled providers can transcribe live.');
+});
+
+it('shows a saved order as saved, with the M5 below Soniox', async () => {
+  localStorage.setItem('lct.sites.provider-preferences.v1', JSON.stringify({ ...readProviderPreferences(), speech: ['soniox', 'm5_tailnet'],
+    m5TailnetUrl: 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions' }));
+  await mount();
+  expect(readProviderPreferences().speech).toEqual(['soniox', 'm5_tailnet']);
+  expect([...container.querySelectorAll('#speech-to-text ol > li')].slice(0, 2).map(row => row.textContent.includes('Soniox'))).toEqual([true, false]);
+  expect(liveLine()).toContain('Live recording uses Soniox');
+});
+
+it('shows a provider order changed in another tab without a reload', async () => {
+  await mount();
+  expect(liveLine()).toBe('Live recording uses Soniox.');
+  const changed = JSON.stringify({ ...readProviderPreferences(), speech: ['m5_tailnet', 'soniox'] });
+  localStorage.setItem('lct.sites.provider-preferences.v1', changed);
+  // What the browser sends to every other tab of the Site when one tab writes.
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', newValue: changed, storageArea: localStorage })));
+  expect(liveLine()).toBe('Live recording uses M5 Tailnet STT, or Soniox if that server cannot be reached when you start.');
+  // A write to some other key, or to this key in session storage, changes nothing here.
+  localStorage.setItem('lct.sites.provider-preferences.v1', JSON.stringify({ ...readProviderPreferences(), speech: ['soniox'] }));
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated', storageArea: localStorage })));
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', storageArea: sessionStorage })));
+  expect(liveLine()).toContain('M5 Tailnet STT');
+  // Site data cleared in another tab arrives with no key: back to the defaults.
+  localStorage.clear();
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage })));
+  expect(liveLine()).toBe('Live recording uses Soniox.');
+});
+
+it('drops an M5 endpoint test result when another tab saves a different address, and keeps one for a test started here', async () => {
+  localStorage.setItem('lct.sites.provider-preferences.v1', JSON.stringify({ ...readProviderPreferences(), speech: ['m5_tailnet', 'soniox'] }));
+  fetch.mockResolvedValue(new Response(JSON.stringify({ status: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  await mount();
+  // Nothing was saved yet, so this test also saves the default address; its own result must survive that.
+  await click(button('Test endpoint'));
+  const result = () => container.querySelector('#speech-to-text [role=status]');
+  expect(result()).toBeTruthy();
+  const other = 'https://other-node.tail4741ad.ts.net:5443/v1/audio/transcriptions';
+  const changed = JSON.stringify({ ...readProviderPreferences(), m5TailnetUrl: other });
+  localStorage.setItem('lct.sites.provider-preferences.v1', changed);
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', newValue: changed, storageArea: localStorage })));
+  expect(field('Tailnet endpoint').value).toBe(other);
+  expect(result()).toBeNull();
 });
