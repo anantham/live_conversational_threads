@@ -381,7 +381,7 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
   // - A sliver is still uploaded, and words that come back for it are kept.
   // - Refused as too short, it is an answered slice without words: no retry, no message, no gap; audio kept.
   // - Stopped within about 50 ms, Chromium writes a file header and no sound, which the server refuses with 415
-  //   whatever its engines. That counts the same way.
+  //   whatever its engines. That counts the same way, for a slice of under a tenth of a second only.
   // - Only those refusals, and only for a slice that really was short: any other error on a sliver, and the
   //   same refusals for a slice of normal length (its audio did not survive), stay a retry and a gap.
   // - "Short" is the time recorded, up to the stop request, not up to the recorder's stop event, which a busy
@@ -450,7 +450,7 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     session.onFailure = failure => failures.push(failure);
     await session.start(); await session.stop();
     expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-1']);
-    expect(failures.map(failure => failure.recoverable)).toEqual([true]); // the page clears it at Stop
+    expect(failures.map(failure => failure.recoverable)).toEqual([true]); // marked as one the page may clear
     expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
   });
 
@@ -472,7 +472,7 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
 
   it.each([
     ['too short', tooShort, 499, 0], ['too short', tooShort, 500, 1], ['too short', tooShort, 6000, 1],
-    ['not audio', noAudio, 499, 0], ['not audio', noAudio, 500, 1], ['not audio', noAudio, 6000, 1],
+    ['not audio', noAudio, 99, 0], ['not audio', noAudio, 100, 1], ['not audio', noAudio, 499, 1], ['not audio', noAudio, 6000, 1],
   ])('refused as %s (%s), a slice of %i ms counts as %i gaps', async (_label, refusal, length, gaps) => {
     vi.useFakeTimers({ now: 12_000_000 });
     const { session, events, fetchMock } = setup({ sliceMs: 60_000, fetchImpl: answering({ 'slice-1': [refusal] }) });

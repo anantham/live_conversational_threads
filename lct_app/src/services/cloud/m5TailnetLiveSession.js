@@ -29,8 +29,8 @@
 //   a quiet one and is not reported.
 // - A sliver (Stop or Pause just after a cut) that the server refuses as too short, or as holding no audio,
 //   is an answered slice without words: no retry, no message, no gap, and its audio is kept. It is still
-//   uploaded, because the server's live-text engine can return a word from it. Any other error, or those
-//   refusals for a slice of half a second or more, is a failure as before.
+//   uploaded, because the server's live-text engine can return a word from it. Any other error, or such a
+//   refusal of a slice too long for it (half a second, or a tenth for "no audio"), is a failure as before.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
@@ -56,14 +56,13 @@ const UNTRANSCRIBED_SPEECH_SECONDS = 2;
 // longer than the audio recorded, so a slice counts as a sliver below this, not below 300 ms. A longer slice
 // refused the same way is audio that did not survive, which is a loss.
 const SLIVER_MS = 500;
+// Stopped within about 50 ms, Chromium writes a file header and no sound, which the server answers with 415.
+const HEADER_ONLY_MS = 100;
 
-/**
- * True when an error reply only says that a slice which really was short holds too little to transcribe:
- * under 300 ms, or (stopped within about 50 ms, Chromium writes a file header and no sound) nothing to decode.
- */
+/** True when an error reply only says that a slice which really was short holds too little to transcribe. */
 async function refusedAsTooShort(response, slice) {
   if (!(slice.recordedMs < SLIVER_MS)) return false;
-  if (response.status === 415) return true;
+  if (response.status === 415) return slice.recordedMs < HEADER_ONLY_MS;
   const reply = await response.json().catch(() => null);
   return /must be at least \d+ ?ms/i.test(String(reply?.error ?? ''));
 }
