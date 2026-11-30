@@ -247,6 +247,28 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     expect(permission().checked).toBe(false);
   });
 
+  it('an untick here holds, whatever is answered in another tab afterwards', async () => {
+    rememberMapConsent(['anthropic'], true); generate.mockImplementation(() => new Promise(() => {}));
+    await mount(personal); await act(async () => permission().click());
+    rememberMapConsent(['anthropic'], true); await rerender(personal); await tick(60_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, 0]);
+  });
+
+  it('the yes of a recording does not tick the box of a saved one opened after it', async () => {
+    rememberMapConsent(['anthropic'], true); generate.mockImplementation(() => new Promise(() => {}));
+    await mount(personal); expect(permission().checked).toBe(true);
+    await rerender(personal, { liveActive: false, source: { ...source(), complete: true, recordingId: '00000000-0000-4000-8000-0000000000bb' } });
+    expect(permission().checked).toBe(false);
+  });
+
+  it('a tick while paused is for one map, also when another tab said yes meanwhile', async () => {
+    rememberMapConsent(['anthropic'], false);
+    await mount(personal); rememberMapConsent(['anthropic'], true); await rerender(personal, { liveActive: false });
+    await act(async () => permission().click());
+    await rerender(personal); await tick(60_000);
+    expect([automatic().checked, generateCalls().length]).toEqual([false, 0]);
+  });
+
   it('an order with a Site key is ticked each time, whatever was answered', async () => {
     rememberMapConsent(['anthropic'], true); rememberMapConsent(['anthropic', 'openrouter'], true);
     await mount(mixed);
