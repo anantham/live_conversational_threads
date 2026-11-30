@@ -3723,3 +3723,10 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** when the track ends (unplugged, permission withdrawn) the browser stops the recorder itself, so `recordedMs` is never set. If that slice is under 300 ms and the server refuses it, it is retried and counted as a gap, as before #304. Found by Grok, read in the code, not run.
 - **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
 - **Next step:** if it bothers anyone, take the time in the `ended` handler.
+
+## 2026-12-01 — A map whose node names a missing parent is refused and paid for (OPEN; found by the 2026-11-30 live test)
+
+- **What:** most of the 7 badly formed maps of about 45 were `hierarchy/parent_missing`. `generationReferenceRepair.js` repairs a consistent prefix or suffix drift only, so the whole map is refused over one link.
+- **Impact:** each is a paid call with nothing to show. Live updates now ask again by themselves (branch `fix/retry-badly-formed-map`), on the visitor's own keys; imports and the Site's key do not. Not a blocker.
+- **Next step:** owner's call, since it changes what the map may contain: drop or re-file a node whose parent does not exist, and say so in the audit signals. Measure on Claude first; its rate is not known.
+- **Also:** every try, failed ones included, uses one of the 30 AI requests a run of the 4175 preview allows.
