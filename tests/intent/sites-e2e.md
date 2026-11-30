@@ -19,6 +19,9 @@ every unit test. These tests load the real `build:sites` bundle in Chromium.
   recording at the same address; saying yes leaves. With saving off it also asks after Stop. This
   needs a real browser: Chromium runs window popstate listeners in the order they were added, even
   capture ones, so a guard that passes in jsdom can still let the router leave first.
+- The same for an M5 live recording, against a stand-in speech server that answers each 6 s slice with
+  its own words: declining Back while recording, paused and stopped keeps the one microphone open (or
+  off, when paused) and every slice, in order; accepting closes the microphone. A link out of it asks once.
 
 Boundaries: the Worker is not run. `tests/e2e-sites/siteApi.js` answers same-origin `/api` paths
 (GET unless stated) with recorded shapes. It fails a test on any `/api` path or method it does not
