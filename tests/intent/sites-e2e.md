@@ -15,6 +15,10 @@ every unit test. These tests load the real `build:sites` bundle in Chromium.
   models reads "Available" (not red); a used-up shared limit reads amber "Not available right
   now"; a key that fails authentication reads red "Not reachable". A check that answers within
   2 s shows no status block and no "not available yet" line.
+- On `/new`, browser Back asks before leaving a recording. Staying keeps the same page mounted and
+  recording at the same address; saying yes leaves. With saving off it also asks after Stop. This
+  needs a real browser: Chromium runs window popstate listeners in the order they were added, even
+  capture ones, so a guard that passes in jsdom can still let the router leave first.
 
 Boundaries: the Worker is not run. `tests/e2e-sites/siteApi.js` answers same-origin `/api` paths
 (GET unless stated) with recorded shapes. It fails a test on any `/api` path or method it does not
