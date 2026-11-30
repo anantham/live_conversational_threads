@@ -120,11 +120,13 @@ export function threadsArtifactId(bundle) {
   return `local-${stableTextHash(identityPayload)}`;
 }
 
+// Where the map came from: what this save gives, else what is stored, else `fallbackSource` (an edit's own memory of
+// where its map was opened from, which another tab may have replaced since).
 export function buildThreadsLibraryRecord(bundle, options = {}) {
   const validated = validateThreadsArtifact(bundle);
   const now = options.now || new Date().toISOString();
-  const sourceName = String(options.sourceName || options.existing?.sourceName || "").trim();
-  const driveFileId = String(options.driveFileId || options.existing?.driveFileId || "").trim();
+  const sourceName = String(options.sourceName || options.existing?.sourceName || options.fallbackSource?.sourceName || "").trim();
+  const driveFileId = String(options.driveFileId || options.existing?.driveFileId || options.fallbackSource?.driveFileId || "").trim();
 
   return {
     id: threadsArtifactId(validated),

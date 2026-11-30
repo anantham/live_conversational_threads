@@ -3714,3 +3714,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** when the track ends (unplugged, permission withdrawn) the browser stops the recorder itself, so `recordedMs` is never set. If that slice is under 300 ms and the server refuses it, it is retried and counted as a gap, as before #304. Found by Grok, read in the code, not run.
 - **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
 - **Next step:** if it bothers anyone, take the time in the `ended` handler.
+
+## 2026-11-30 — Flagging a card does nothing in a map whose nodes are stored in nested lists (OPEN, minor, pre-existing)
+
+- **What:** `recordUserFlag` (`services/cloud/mapAudit.js`) looks for the node in the top level of `graph_data`. `.threads` files may hold lists inside it (`flattenThreadsGraph` reads both), and then it throws "That node is not in this map.", which `handleFlagNode` in `ThreadsViewer.jsx` swallows. Seen in Chromium while writing a test for something else.
+- **Impact:** "Flag misfiled" and "Flag irrelevant" look as if they worked; nothing is recorded or said. Maps this Site generates are flat.
+- **Next step:** look in the flattened graph, and show a message when the flag cannot be recorded.

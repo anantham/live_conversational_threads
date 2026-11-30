@@ -60,6 +60,16 @@ describe("threads artifact contract", () => {
     expect(selectMediaRef(bundle.media_refs)).toBeNull();
     expect(buildMediaSeekUrl(ref, 10)).toBeNull();
   });
+  it.each([["sourceName"], ["driveFileId"]])("takes %s from this save, else from what is stored, else from the fallback", (key) => {
+    const from = (given, existing, fallbackSource) =>
+      buildThreadsLibraryRecord(artifact(), { [key]: given, existing: existing && { [key]: existing }, fallbackSource: fallbackSource && { [key]: fallbackSource } })[key];
+    expect(from("given", "stored", "opened")).toBe("given");
+    expect(from("", "stored", "opened")).toBe("stored");
+    expect(from("", null, "opened")).toBe("opened");
+    expect(from("", "", "opened")).toBe("opened");
+    expect(from("", null, undefined) || "").toBe("");
+  });
+
   it("flattens flat and chunked graph data without dropping nodes", () => {
     expect(flattenThreadsGraph(artifact().graph_data)).toHaveLength(2);
     expect(

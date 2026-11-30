@@ -1,3 +1,13 @@
+## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
+
+Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.
+
+- **Pin list.** Closing "Checks" left the pin list open for the next time; the intent says it closes too. `LiveChecksBar.jsx`: it does now.
+- **File name and Drive link.** With one map open in two tabs, an edit gave its tab's opening file name and Drive link again and so put back an old one. `ThreadsViewer.jsx`, `threadsArtifact.js`: until a save that gives them is stored, an edit's save stands in for the opening one, as before; after that they are only a fallback, used when nothing is stored. Not "give nothing after the first save", which the review suggested: a map removed in another tab and then edited here would lose its name.
+- **Test intent changed.** `ThreadsViewer.claimCheck.test.jsx` said every edit gives the source again. That was the fault; it now says until one save of it is stored.
+- **Checked.** New tests fail on `main`'s code, among them a real two-tab browser test (Chromium, real storage). 13 deliberate breaks: 11 caught at first, two tests added, 13 caught. Full suites: see the PR.
+- **Found, not changed** (`ISSUES.md`): flagging a card does nothing, silently, in a map whose nodes are stored in nested lists.
+
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 
 Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.
