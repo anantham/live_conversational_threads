@@ -11561,3 +11561,9 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 - Tests: the cancel case, and the pacing wait stopping when another call fails (fake clock; behaviour added in `3a22e9da` without a test). Each fails with its code undone.
 - Not changed: present-but-empty `usage` (reply and attempt counts come from the same `usageOf`, so nothing is lost) and `sleep(0)` ignoring an abort (no caller passes 0).
 - Review of `699f36a3` (agy `gemini-4-hydrogen-high`, packet sha256 `f0a3681f…`): SAFE, one low finding (the cancel test did not check the kept partial map); assertion added.
+
+## 2026-11-30 — A finished map adds no line to the recording screen (branch fix/no-map-updated-line)
+
+- Owner: "dont show Conversation map updated. all the time". `SitesNewConversation.jsx` `mapReady` set that notice on every map and nothing cleared it, so it stayed for the whole recording. It now clears the notice instead, so a notice a map used to replace (an unreadable saved map, for example) still goes.
+- Tests: two in `SitesNewConversation.test.jsx`. The old line and a version that never clears the notice each fail one of them. Intent: `tests/intent/recording-screen-clean.md`.
+- Not checked in a browser. Seen in the owner screenshot and not part of this (port 4175 runs an older build): the live-check chips cover the canvas title, and "Last map did not finish" covers the lens tabs.
