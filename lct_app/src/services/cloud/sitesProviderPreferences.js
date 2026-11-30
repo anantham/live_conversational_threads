@@ -17,11 +17,14 @@ export const SPEECH_PROVIDERS = {
     detail: `Audio files with speaker labels (reuses your OpenRouter key; OpenRouter passes the audio to ${OPENROUTER_SPEECH_MODEL.host} to run ${OPENROUTER_SPEECH_MODEL.name})`,
     recipient: `OpenRouter (which passes it to ${OPENROUTER_SPEECH_MODEL.host} to run ${OPENROUTER_SPEECH_MODEL.name})`,
   },
-  m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Local Mac STT over Tailscale (free, diarized, requires tailnet)', recipient: 'my M5 Tailnet speech server' },
+  m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Live recording, and audio files with speaker labels, on your own Mac over Tailscale (free)', recipient: 'my M5 Tailnet speech server' },
 };
+// The providers that can transcribe a live recording. The others take audio files only.
+export const LIVE_SPEECH_PROVIDERS = ['m5_tailnet', 'soniox'];
+export const PROVIDER_PREFERENCES_KEY = 'lct.sites.provider-preferences.v1';
 export const MAP_GUIDANCE_LIMIT = 3000;
 
-const STORAGE_KEY = 'lct.sites.provider-preferences.v1';
+const STORAGE_KEY = PROVIDER_PREFERENCES_KEY;
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/;
 const providerPattern = /^[a-z0-9][a-z0-9-]{0,79}$/i;
 
@@ -29,6 +32,14 @@ function normalizeOrder(value, ids, defaultId) {
   const valid = Array.isArray(value) ? value.filter(id => ids.includes(id)) : [defaultId];
   const order = [...new Set(valid)];
   return order.length ? order : [defaultId];
+}
+
+// Whether the person chose this order. Until 2026-11-30 every save wrote an order, chosen or not, and ticking the
+// M5 put it last, so an order with Soniox first from before then is not a choice of Soniox (owner's ruling,
+// 2026-11-30). It carries no mark; an order saved since does. Any other saved order came from the Settings list.
+function speechWasChosen(value, order) {
+  if (!Array.isArray(value?.speech) || !value.speech.some(id => Object.hasOwn(SPEECH_PROVIDERS, id))) return false;
+  return value.speechChosen === true || order[0] !== 'soniox';
 }
 
 function normalizeEntry(entry) {
@@ -79,8 +90,12 @@ export function normalizeProviderPreferences(value) {
   const openrouterProvider = chainProvider || (!hasChain && typeof value?.openrouterProvider === 'string' && providerPattern.test(value.openrouterProvider) ? value.openrouterProvider : '');
   // normalizeTailnetUrl owns the length cap (on the canonical href), as the settings field does.
   const m5TailnetUrl = typeof value?.m5TailnetUrl === 'string' ? normalizeTailnetUrl(value.m5TailnetUrl) || '' : '';
+  const order = normalizeOrder(value?.speech, Object.keys(SPEECH_PROVIDERS), 'soniox');
+  const speechChosen = speechWasChosen(value, order);
   return {
-    speech: normalizeOrder(value?.speech, Object.keys(SPEECH_PROVIDERS), 'soniox'),
+    // When nobody chose it this starts with Soniox: what the default resolves to on a device is never saved.
+    speech: order,
+    speechChosen,
     map,
     mapChain,
     models,
@@ -88,6 +103,38 @@ export function normalizeProviderPreferences(value) {
     m5TailnetUrl,
     guidance: typeof value?.guidance === 'string' ? value.guidance.slice(0, MAP_GUIDANCE_LIMIT) : '',
   };
+}
+
+// The order in force. A chosen order is used exactly as chosen. Otherwise, on a device the M5's server answers, the
+// M5 comes first and the rest follow as saved (owner's ruling, 2026-11-30); on any other device it is as saved,
+// which for someone who saved nothing is Soniox alone.
+export function resolveSpeechOrder({ speech, speechChosen }, m5Reachable) {
+  if (speechChosen) return speech;
+  return m5Reachable ? ['m5_tailnet', ...speech.filter(id => id !== 'm5_tailnet')] : speech;
+}
+
+// Which enabled provider a live recording uses. The recording page and the sentence in Settings both
+// read this, so what Settings says cannot drift from what Start does. sonioxAvailable is false when the
+// Site has Soniox switched off or its shared limit is reached; Settings cannot know that and assumes true.
+export function liveSpeechPlan(order, { sonioxAvailable = true } = {}) {
+  const enabled = (Array.isArray(order) ? order : []).filter(id => LIVE_SPEECH_PROVIDERS.includes(id));
+  const usable = enabled.filter(id => id !== 'soniox' || sonioxAvailable);
+  const provider = usable[0] || null;
+  return {
+    provider,
+    // Only the M5 hands over: its server is checked before anything is recorded. A Soniox start that
+    // fails does not move on to the M5.
+    sonioxFallback: provider === 'm5_tailnet' && usable.includes('soniox'),
+    // The M5 is enabled below Soniox, so it is used only while Soniox is closed.
+    m5WhenSonioxClosed: enabled[0] === 'soniox' && enabled.includes('m5_tailnet'),
+  };
+}
+
+// Where a provider lands when its box is ticked. The M5 is the person's own server and costs nothing,
+// so turning it on puts it first; the arrows move it afterwards. Everything else joins at the end.
+export function enableSpeechProvider(order, id) {
+  const rest = order.filter(provider => provider !== id);
+  return id === 'm5_tailnet' ? [id, ...rest] : [...rest, id];
 }
 
 export function readProviderPreferences() {
