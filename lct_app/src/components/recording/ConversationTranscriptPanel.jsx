@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { ChevronDown, ChevronUp, Copy, Maximize2, Minimize2 } from 'lucide-react';
 import { buildTranscriptAnnotations } from './transcriptAnnotations.js';
+import { speakerLabel } from '../../services/speakerDisplay.js';
 
 function transcriptLines(tokens) {
   const lines = [];
@@ -14,18 +15,6 @@ function transcriptLines(tokens) {
     line.text += token.text;
   }
   return lines;
-}
-
-const numbered = id => (/^Speaker\b/i.test(id) ? id : `Speaker ${id}`);
-
-// Two internal prefixes keep reused speaker numbers apart, and neither is shown as it is. "segment-N:" is a
-// part of the recording whose numbers stand alone. "tracker-N:" is the numbering the M5 began again after its
-// speaker tracker was reset (a pause of over five minutes, or a server restart).
-function defaultSpeakerLabel(line) {
-  if (line.displaySpeaker) return line.displaySpeaker;
-  const [, kind, number, id] = /^(segment|tracker)-(\d+):(.+)$/.exec(line.speaker) || [];
-  if (!kind) return numbered(line.speaker);
-  return `${numbered(id)} · ${kind === 'segment' ? `part ${number}` : `after reset ${number}`}`;
 }
 
 const labelClass = 'mr-2 text-xs font-medium text-slate-500';
@@ -113,7 +102,7 @@ function styleForAnnotation(item) {
 
 export default function ConversationTranscriptPanel({
   transcript, status, minimized, onMinimize, fullscreen, onFullscreen, speakerNames, onRenameSpeaker,
-  annotationBundle = null, annotationFlags = null, thoughtPins = [],
+  annotationBundle = null, annotationFlags = null, thoughtPins = [], tools = null,
 }) {
   const lines = useMemo(() => transcriptLines(transcript.finalTokens), [transcript.finalTokens]);
   const annotationsByLine = useMemo(
@@ -141,10 +130,11 @@ export default function ConversationTranscriptPanel({
     catch { setCopyStatus('Select the transcript text to copy it.'); }
   }
   return <section aria-label="Live transcript" className={`flex shrink-0 flex-col border-t border-slate-200 bg-white ${fullscreen ? 'absolute inset-0 z-30' : minimized ? 'h-14' : 'h-[26vh] sm:h-[34vh] min-h-32 max-h-[45%]'}`}>
-    <div className="flex shrink-0 items-center gap-2 px-4 text-xs">
+    <div className="relative flex shrink-0 items-center gap-2 px-4 text-xs">
       <button type="button" aria-expanded={!minimized} onClick={onMinimize} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left font-medium" aria-label={minimized ? 'Expand transcript' : 'Collapse transcript'}>
         {minimized ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />} Transcript <span className="truncate font-normal text-slate-500">{status}</span>
       </button>
+      {tools}
       {!minimized && <><button className="flex min-h-11 min-w-11 items-center justify-center" onClick={() => void copy()} disabled={!transcript.finalText} aria-label="Copy transcript"><Copy size={16} aria-hidden="true" /></button><button className="flex min-h-11 min-w-11 items-center justify-center" onClick={onFullscreen} aria-label={fullscreen ? 'Exit full screen transcript' : 'Full screen transcript'}>{fullscreen ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}</button></>}
     </div>
     {!minimized && <div ref={scroll} onScroll={event => { const el = event.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4" role="region" aria-label="Transcript history" tabIndex={0}>
@@ -163,7 +153,7 @@ export default function ConversationTranscriptPanel({
           ? <p className="whitespace-pre-wrap text-sm leading-6">{line.text}</p>
           : (() => {
               const name = speakerNames?.[line.speaker];
-              const label = name || defaultSpeakerLabel(line);
+              const label = speakerLabel(line, speakerNames);
               return <p className="whitespace-pre-wrap text-sm leading-6">
                 {onRenameSpeaker ? <SpeakerLabel speaker={line.speaker} label={label} named={Boolean(name)} onRename={onRenameSpeaker} onEditingChange={trackEditing} />
                   : <span className={labelClass}>{label}</span>}{line.text}</p>;
@@ -205,4 +195,4 @@ export default function ConversationTranscriptPanel({
   </section>;
 }
 ConversationTranscriptPanel.propTypes = { transcript: PropTypes.object.isRequired, status: PropTypes.string, minimized: PropTypes.bool, onMinimize: PropTypes.func.isRequired, fullscreen: PropTypes.bool, onFullscreen: PropTypes.func.isRequired,
-  speakerNames: PropTypes.object, onRenameSpeaker: PropTypes.func, annotationBundle: PropTypes.object, annotationFlags: PropTypes.object, thoughtPins: PropTypes.array };
+  speakerNames: PropTypes.object, onRenameSpeaker: PropTypes.func, annotationBundle: PropTypes.object, annotationFlags: PropTypes.object, thoughtPins: PropTypes.array, tools: PropTypes.node };

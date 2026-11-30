@@ -444,25 +444,26 @@ export default function SitesNewConversation() {
   const pinCurrentThought = useCallback(() => {
     const tokens = transcript.finalTokens || [];
     let lineId = 0;
-    let currentSpeaker = null;
+    let currentSpeaker = null, displaySpeaker;
     let currentText = '';
     let startMs = null;
     for (const token of tokens) {
       if (!currentText || (token.speaker && token.speaker !== currentSpeaker) || (currentText.length > 240 && /[.!?]\s*$/.test(currentText))) {
         if (currentText) lineId += 1;
         currentSpeaker = token.speaker || currentSpeaker;
+        displaySpeaker = token.displaySpeaker;
         currentText = '';
         startMs = token.startMs ?? null;
       }
       currentText += token.text || '';
     }
     const excerpt = (currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
-    const speaker = currentSpeaker ? (speakerNamesNow.current[currentSpeaker] || currentSpeaker) : '';
     setThoughtPins(prev => [
       ...prev,
-      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, speaker, excerpt, status: 'open', at: Date.now() },
+      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, speaker: currentSpeaker || '', displaySpeaker, excerpt, status: 'open', at: Date.now() },
     ]);
   }, [transcript.finalTokens, transcript.partialText]);
+  const removePin = useCallback(pinId => setThoughtPins(prev => prev.filter(p => p.id !== pinId)), []);
   const setPinStatus = useCallback((pinId, status) => {
     setThoughtPins(prev => prev.map(p => (p.id === pinId ? { ...p, status } : p)));
   }, []);
@@ -603,7 +604,10 @@ export default function SitesNewConversation() {
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
       <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet>
-        {showTranscript && panel !== 'map' && <LiveChecksBar
+        {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
+      </LiveConversationGraph>
+      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
+        tools={<LiveChecksBar
           available={personalMapRoutes.length > 0}
           contradictionsOn={liveContradictions}
           assumptionsOn={liveAssumptions}
@@ -619,11 +623,11 @@ export default function SitesNewConversation() {
           onPinThought={pinCurrentThought}
           thoughtPins={thoughtPins}
           onSetPinStatus={setPinStatus}
+          onRemovePin={removePin}
+          speakerNames={speakerNames}
           error={liveChecksStatus.error}
+          below={transcriptFullscreen}
         />}
-        {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
-      </LiveConversationGraph>
-      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         onMinimize={() => { setTranscriptMinimized(v => !v); setTranscriptFullscreen(false); }} fullscreen={transcriptFullscreen} onFullscreen={() => setTranscriptFullscreen(v => !v)} />}
       <aside hidden={!panel} aria-label="Conversation tools" className="absolute right-3 top-3 z-40 max-h-[calc(100%-1.5rem)] w-[28rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-lg">
         <CloseConversationTools onClose={() => setPanel(null)} />
