@@ -598,3 +598,7 @@ Suggested split: a library target (segments, speaker assignment, live-text clien
 thin executable for the HTTP wiring, with an XCTest target for the library.
 
 `lct_app/src/pages/SitesTranscriptImport.jsx` combines local file intake, transcript preview and windowed generation state. If the import flow grows, extract `MultiWindowPipelinePanel` and its readiness and cancellation handling into a focused component. Window splitting already runs independently in `longTranscriptPipeline.js` (the old windowed pipeline was removed on 2026-11-27; generation runs through `glanceDetailPipeline.js`).
+
+### 2026-11-29 — Landscape canvas
+
+`lct_app/src/components/threads/SpatialLandscapeCanvas.jsx` is 929 lines: navigation and paging state, the header, the lens preview, the boundary menu and the card itself. The card is the natural split (a `LandscapeCard` component with its own hover, focus and key-line state); the lens preview and the boundary menu are already self-contained functions.

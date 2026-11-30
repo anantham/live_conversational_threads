@@ -17,6 +17,8 @@ vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
   ...(await importOriginal()),
   verifyFactualClaim: async text => { fixture.checked.push(text); return fixture.check(text); },
 }));
+// How far apart live checks start is tested in liveChecksAdmission.test.js; these tests do not wait for it.
+vi.mock('../services/cloud/liveChecksAdmission.js', async importOriginal => ({ ...(await importOriginal()), liveChecksIntervalMs: () => 0 }));
 import SitesNewConversation from './SitesNewConversation.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
@@ -47,6 +49,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ enabled: false, configured: false }), { status: 200 })));
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   await act(async () => root.render(<MemoryRouter initialEntries={[`/new?local=${id}`]}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /></SitesRuntimeContext.Provider></MemoryRouter>));
+  // The tags are collapsed until asked for.
+  await act(async () => bar().querySelector('button[aria-expanded]').click());
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 

@@ -39,6 +39,7 @@ export default function LiveConversationGraph({ bundle, transcriptVisible, onCon
             speakerColorMap={speakerColorMap}
             onOpenVisit={({ nodeId }) => { if (nodeId) setSelected(nodeId); }}
             overflowMenu={viewToggle}
+            showKeyLines={false}
           />
         </div>
         {chosen && <aside aria-label="Selected idea" className="absolute bottom-3 right-3 z-20 max-h-[55%] w-80 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">

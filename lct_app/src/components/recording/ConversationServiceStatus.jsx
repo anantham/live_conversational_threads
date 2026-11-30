@@ -188,7 +188,9 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
     <button type="button" aria-label={`${label}: ${headline}${micSilent ? '. No sound is reaching the microphone' : ''}`} aria-expanded={open} aria-controls={`status-${service}`} onClick={() => setOpen(true)} className="flex h-11 w-8 flex-col items-center justify-center gap-1 rounded-lg text-slate-500 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-slate-700"><Icon size={15} aria-hidden="true" /><MicLevelMeter stream={micStream || null} onSilentChange={reportMicSilent} /><span aria-hidden="true" className={`h-2 w-2 rounded-full ${colors[state]}`} /></button>
     {open && <div id={`status-${service}`} className="absolute bottom-full left-0 z-[70] w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-slate-200 bg-white p-4 text-xs leading-5 text-slate-600 shadow-lg">
       <p className="font-medium text-slate-800">{label}: {headline}</p>
-      <p>{summary}</p>
+      <p className="break-words">{summary}</p>
+      {/* A personal key has no Site check and so no Details to hold this. */}
+      {!current && result?.detail && !failed && !verified && <p className="break-words">This session: {result.detail}</p>}
       {micStream && <p className="mt-2 border-t border-slate-100 pt-2">{micLabel ? <>Input: <span className="font-medium text-slate-700">{micLabel}</span></> : 'Microphone is open.'}
         {micSilent && <span className="mt-1 block text-amber-800">No sound is reaching this input. Check that it is the microphone you mean to use and that it is not muted.</span>}</p>}
       <TelemetryRows service={service} metrics={metrics} />
@@ -199,7 +201,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
         {current.allowance === 'key_available' && <p>Key allowance available.</p>}
         {service === 'openrouter' && current.account_balance && <p>{accountBalanceText[current.account_balance] || accountBalanceText.unavailable}</p>}
         {current.allowance === 'unknown' && !current.account_balance && !paused && <p>Credit balance unavailable to this check.</p>}
-        {result?.detail && !failed && !verified && <p>This session: {result.detail}</p>}
+        {result?.detail && !failed && !verified && <p className="break-words">This session: {result.detail}</p>}
       </details>}
       {!personal && !isLocalM5 && <button className="mt-2 min-h-11 underline underline-offset-4" onClick={() => { setRevision(v => v + 1); }}>Check again</button>}
     </div>}

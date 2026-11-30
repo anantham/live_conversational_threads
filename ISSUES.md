@@ -3506,6 +3506,20 @@ Found by five read-only reviewers over 9f047a1e..173f8f2c plus main/CI commits; 
 ## 2026-11-27 — Resolved: the account panel has no Escape-to-close (entry of 2026-11-05)
 - **Fix:** branch `fix/panel-escape-share-credentials`. Escape pressed inside the panel closes it and returns focus as the × does; neither the map nor the node-detail drawer sees that Escape. See WORKLOG 2026-11-27.
 
+### 2026-11-27 — A crafted `.threads` file can crash the viewer through values whose string conversion throws
+
+- **What:** found by the Codex review of PR #280 (round 2), reproduced by the reviewer and confirmed by reading the code. A citation id such as `{"toString": null}` in `source_ref.utterance_ids` passes the v2 validator and then throws in `lct_app/src/components/graphProvenance.js` (`directUtteranceIds` → `nonEmptyId`, around line 51) during provenance enrichment, before the landscape renders. A node `id` of that shape throws in `buildSpatialLandscape` (`String(node.id)`), and an object `node_name` throws when the card renders it as a React child. PR #280 made `utteranceIdsOf` in `spatialLandscapeModel.js` and the key-line ranker safe; these three paths predate it.
+- **Impact:** a malicious or corrupt shared file shows a crashed viewer instead of an error. No data is exposed. Ordinary generated maps never produce these values.
+- **Blocker:** no.
+- **Next step:** reject non-string ids and names in the `.threads` validator (one place), rather than guarding each consumer.
+
+### 2026-11-27 — The landscape's speaker hairline and lens quotes never show display names
+
+- **What:** found while fixing the same bug in PR #280's key lines (Codex review round 3). `ThreadsViewer` builds `speakerDisplayNames` with `buildSpeakerDisplayNames`, which returns a `Map`, but `speakerHairline` in `SpatialLandscapeCanvas.jsx` (`speakerDisplayNames?.[s.id]`, around line 32) and `canonicalQuoteFor` in `spatialLandscapeModel.js` (around line 117) index it like a plain object, so they always fall back to the raw speaker id.
+- **Impact:** a speaker named in the file shows as `SPEAKER_01` (or similar) in the card's speaker hairline and in lens quotes. Part of the "Naming" item in the 5 November UX plan.
+- **Blocker:** no.
+- **Next step:** read names through `speakerDisplayName(names, id)` from `services/speakerDisplay.js` in both places, with a test that passes the real Map.
+
 ## 2026-11-27 — Lower-tier review findings: status after fix/review-lower-tier
 
 Follow-up to the 2026-11-25 lower-tier list. Fixed on `fix/review-lower-tier`, each with a test that failed first: cost undercount and the "Reported by provider" headline; the double-click publish test; `halve()` retry state, nested topics, admission retries vs the stale-slot hold, a bad `mergeDetail` dropping later successes; the map audit skipping end-of-call gaps; ADR-073 higher-tier overview ranges (now ignored and counted, as the ADR says); all four streaming items; publishing a partial map after a stopped run; the key store tested with real Web Crypto; the unused windowed pipeline removed; the Privacy wording on stored keys; moved-doc links; the nightly STT runner pin; duplicated usage parsing; edge refusals labelled `edge_field` instead of the catch-all; the model-privacy comment; Node 25+ localStorage in tests.
@@ -3583,6 +3597,12 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - With an empty full transcript, a controlled `sectionMode="gemini"` cannot be shown.
 - Settings: dragging text inside a field of a draggable row; preferences with a non-empty but invalid chain; a URL over 300 characters passes the address check but not the saved-preference check; the route-model test does not cover the status check; an empty route list while keys load.
 
+## 2026-11-30 — Found while fixing live fact checks (pre-existing, non-blocking)
+
+- **Stopping live checks can pay for a check twice.** A run stopped (a longer transcript, or a check turned off) after the Worker called the provider discards the reply, gives the claim back and asks again later; the analysis has the same shape. Next: decide whether a reply that has already arrived should be kept when its run is stopped.
+- **The Worker sends one code (`attempt_limit`) for a used-up limit, pacing and full slots**, so on a Site with a limit the page cannot say which, and waits about five minutes even when the limit is used up (nothing is sent or spent). Next: separate codes.
+- **"Shared generation capacity is unavailable … unresolved attempts may need owner review"** remains in `RecordingConversationMap.jsx` and `SitesTranscriptImport.jsx`; unfinished attempts release their slot by themselves after five minutes.
+
 ## 2026-11-29 — Found while fixing empty live M5 slices (non-blocking unless noted)
 
 - **The speech server handles every request at background priority (pre-existing; affects the installed service).** Swifter's `HttpServerIO.start` defaults to `priority: .background`, and `main.swift` calls `server.start(port, forceIPv4: true)`, so the accept loop, every handler and the CoreML work started from them run at background QoS. [instrument] A stack sample of a stalled scratch copy shows handlers on `com.apple.root.background-qos` and the recognizer on `background-qos.cooperative`; the installed service's thread sits on the same queue. With the Mac's load average between 80 and 240 (other sessions' VM and test runs), a scratch copy stopped answering, `/health` included; in a back-to-back run at load ~80, normal priority gave 62/62 replies within 1.6 s (twice), the default gave one reply at 21.2 s. Impact: under load, live slices and imports stall and the watchdog can see a healthy server as down. Next step: pass `priority: .userInitiated`; own small PR.
@@ -3626,3 +3646,50 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Candidate cause for the intermittent leave-warning test failures (OPEN, read from code, not measured).** Another session logged them the same day on `fix/release-test-timeout`; this branch saw the same two Explore tests and "confirms replacement after transcript-only failure" fail once in a loaded full run and pass when run alone. All three assert that `window.confirm` is called, and the page asks only while `archive.status.state !== 'saved'` (`warnBeforeLeaving` and `requestRecording` in `SitesNewConversation.jsx`). The tests record with the default "save in this browser" setting and a mocked store that resolves at once, so on a slow machine the archive may already be `saved` when the click lands, and no warning is due. If that is the cause the guard is not being skipped; the tests should record in ephemeral mode or wait on the status they assume. Next step: log `archive.status.state` at the click under artificial delay.
 - **An open page did not see a provider order changed in another tab (FIXED here).** Saved keys were already shared between tabs by `BroadcastChannel`; the preference order was read once when the page loaded, so a recording page left open kept using the old order until reload. `SitesRuntimeProvider.jsx` now follows the browser's `storage` event.
 
+## 2026-11-29 — Key lines: ranking limits left as they are (PR #280; the rule is the owner's)
+
+From a fresh reviewer's read of `4167a501`, relayed by the coordinating session. None is changed in #280.
+
+- **Scripts without spaces.** Words are split on spaces, so a Chinese, Japanese or Thai sentence counts as one word and is dropped as filler; a map in such a language shows no key lines. Reproduced with a Japanese sentence. Next step: `Intl.Segmenter` for counting and overlap, or a character threshold; the owner chooses.
+- **Spread beats salience.** The first pass skips any line within two turns of a chosen one, so two asides further away can take the places of two core lines next to the strongest. Reproduced. It follows from the approved rule (spread on the first pass, fill only when short). Next step: the owner decides whether spread should apply only among lines of equal salience.
+- **Weak line on the sample.** The second arc of `overlapping.threads` leads with "So, should I move to the next question or?". It has nine words, so it is not filler. Reproduced on the sample. Next step: owner, with the two above.
+
+## 2026-11-29 — Landscape model problems already on main (found in the review of PR #280)
+
+Measured on this branch with main's `buildSpatialLandscape` bundled on its own (Node 26, machine at load about 78). Blocker: no. Not changed in #280.
+
+- **Hostile utterance rows crash the viewer.** `utterances.map((u) => String(u.id))` throws on a `null` row and on an id whose string conversion throws (both reproduced). Same class as the 2026-11-27 entry on crafted `.threads` files, and the same next step: reject them in the validator.
+- **A long chain of uncited nodes is quadratic.** `descendantCitations` walks the whole chain again for every node: 2,500 nodes took 1.7 s, 5,000 took 7.3 s and 10,000 took 32.7 s, with only the last node citing anything. The reviewer measured 26.6 s at 20,000; mine was not run to the end. A chain whose every node cites takes 0.15 s at 20,000. Impact: a crafted or degenerate file freezes the tab. Next step: collect citations bottom-up once.
+- **`formatVisitClock(1e12)` gives `277777777:46:40`.** Reproduced. An absurd time in a file shows as an absurd clock. Next step: treat times beyond some limit (say 24 h) as no time, here or in the validator.
+
+## 2026-11-29 — Drilling into a landscape card drops keyboard focus (already on main)
+
+- **What:** pressing Enter on a card's title or "N inside" replaces the cards, so focus falls to the page body; Escape back up leaves it there too. Seen in the browser on #280's branch; `drillInto` and `stepUp` are unchanged there.
+- **Impact:** a keyboard or screen-reader user starts again from the top of the page after every step. Blocker: no.
+- **Next step:** after a drill, focus the first new card's title; after a step up, the card drilled from.
+
+## 2026-11-29 — Key lines: limits left after the collapse (PR #280)
+
+Reported by a fresh reviewer of `82ad73e2` through the coordinating session, unless marked seen here. None blocks; none is fixed in #280.
+
+- **Hover to no hover.** If a device flips to `hover: none` while focus is on a key line, the lines go behind the closed button and focus is lost. Next step: open that card's button when its card holds focus.
+- **Arrow-key paging drops focus.** Paging past the last card replaces the focused card (already on main, the same class as drilling in, above). Next step: the one named there.
+- **Phones: an opened card stays open** after paging away and back; only the button closes it. Next step: owner, whether paging should close it.
+- **Held top on a short window.** At 1280x700 holding the top can push an opened card's last rows below the fold where centring would have fitted them. Next step: let the top rise by only as much as the card needs, and only for keyboard opens.
+- **Opening the source panel moves the stage**, because its width changes and the held top lets go. Seen here. Next step: none unless it bothers someone; the cards reflow at the same time.
+- **`useHeldTop` reads the computed style on every render** while nothing is held. Cost not measured. Next step: read it in the handlers that open a card.
+- **Safari's computed `margin-top` for an `auto` margin** may be a length or `auto`; if `auto`, the pin does nothing and the title moves on hover. Not checked. Next step: measure `offsetTop` against the container instead.
+- **The pager label wraps to one word a line on a phone** ("1–3 / of / 4" in four rows at 375 px). Seen here; the footer is main's.
+
+## 2026-11-29 — Key lines: two limits found in the review of `6358fa21` (PR #280)
+
+Both reported by a fresh reviewer through the coordinating session and reproduced here in Chromium (Playwright, a temporary map). Neither blocks; neither is fixed in #280.
+
+- **A jump off the card right after a control removes itself leaves it open and pinned** until the pointer next crosses the cards. Click "+2 visits", then move straight off the card: the reviewer saw 6 of 6 stuck at 0 ms, 2 of 6 at 10 ms, 0 of 18 at 30 ms or more and 0 of 12 for a glide; here 6 of 6 at 0 ms, 1 of 6 at 10 ms, 0 of 6 each at 30 and 100 ms. Cause (reviewer's, consistent with the code): the `mouseout` goes to the detached button, so React fires no `mouseleave`; `pointed` in `useActiveCards.js` stays stale and `focusIsOn` restores it. Main misses the same event, where it only changes opacity. Next step: check the pointer's real position, or `:hover`, when a removal is noticed.
+- **Opening a card above the pointer moves what it is on.** Stacked at 500 px with the pointer on the second card, ArrowLeft, or focus on the first card's title, opens the first card and moves the second's title down 237 px (408 to 645 here). Kept space covers closing only, and the held top only the stage. Next step: scroll the stage by the same amount, or leave it: the reader pressed a key to go there.
+
+## 2026-11-30 — The import page's consent sentence overstates when content moves to another provider (from PR #281; found while combining ten PRs)
+
+- **What:** "If a provider refuses a request, the same content goes to the next one listed." The Worker does that only for HTTP 401, 403, 404 and 429 (`providerFallback`, `sites/openRouter.js`), passes over routes that share a refused key, and on the Site's key may try another model of the same provider, which the sentence does not name. Reported by Codex (commit hook), read in the code here, not run.
+- **Impact:** a person agrees to something close to, but not exactly, what happens. `main` said nothing about it before. Not a blocker.
+- **Next step:** owner's wording. The sentence could say "may go to another listed provider or model".

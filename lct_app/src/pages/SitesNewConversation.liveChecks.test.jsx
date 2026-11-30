@@ -29,6 +29,8 @@ vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
   ...(await importOriginal()),
   verifyFactualClaim: async text => { fixture.verify.push(text); return { factCheck: { status: 'supported', summary: 'synthetic' }, backend: 'openrouter', model: 'fixture/model' }; },
 }));
+// How far apart live checks start is tested in liveChecksAdmission.test.js; these tests do not wait for it.
+vi.mock('../services/cloud/liveChecksAdmission.js', async importOriginal => ({ ...(await importOriginal()), liveChecksIntervalMs: () => 0 }));
 import SitesNewConversation from './SitesNewConversation.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
@@ -76,7 +78,7 @@ afterEach(async () => {
 });
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const pill = name => [...container.querySelectorAll('[aria-label="Live parallel checks"] button')].find(element => element.textContent.startsWith(name));
+const pill = name => [...container.querySelectorAll('[aria-label="Live parallel checks"] button')].find(element => (element.getAttribute('aria-label') || element.textContent).startsWith(name));
 function page(useAct) {
   const settle = ms => (useAct ? act(async () => wait(ms)) : wait(ms));
   return {
@@ -87,6 +89,9 @@ function page(useAct) {
       const tree = <MemoryRouter initialEntries={[`/new?local=${restoredId}`]}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /></SitesRuntimeContext.Provider></MemoryRouter>;
       if (useAct) await act(async () => root.render(tree)); else root.render(tree);
       await settle(50);
+      // The tags are collapsed until asked for.
+      expect(pill('Contradictions')).toBeUndefined();
+      if (useAct) await act(async () => pill('Checks').click()); else { pill('Checks').click(); await wait(20); }
     },
     settleAfter: async fn => { if (useAct) await act(async () => fn()); else fn(); await settle(100); },
   };
@@ -117,6 +122,61 @@ describe.each([['act', true], ['no-act', false]])('Sites live checks on a saved 
     await view.settle(300);
     expect(fixture.verify).toEqual(['Synthetic claim 1.', 'Synthetic claim 2.', 'Synthetic claim 3.']);
     expect(fixture.epistemic).toHaveLength(1);
+  });
+
+  it('pins with Alt+P while the tags are collapsed, and removing the pin takes its mark off the transcript', async () => {
+    const view = page(useAct);
+    await view.mount();
+    await view.click('Hide checks'); // collapsed again
+    await view.settleAfter(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', altKey: true })));
+    expect(container.textContent).toContain('Pinned · Still open');
+    await view.click('Checks; 1 pin');
+    await view.click('Pins (1 open)');
+    await view.click('Remove pin');
+    expect(container.textContent).not.toContain('Pinned ·');
+    expect(pill('Pins')).toBeUndefined();
+  });
+
+  const pinned = async (view, change) => {
+    change();
+    await view.mount();
+    await view.settleAfter(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', altKey: true })));
+    await view.click('Pins (1 open)');
+    return container.querySelector('[aria-label="Pinned thoughts"] li p').textContent;
+  };
+  it.each([
+    ['the readable form of the id', () => {}, 'Speaker S2:'],
+    ['the name given to them', () => { fixture.restored.speakerNames = { S2: 'Mirela' }; }, 'Mirela:'],
+    ['the label the provider gave', () => { fixture.restored.transcript = { ...transcript, finalTokens: transcript.finalTokens.map(t => (t.speaker === 'S2' ? { ...t, displaySpeaker: 'Voice two' } : t)) }; }, 'Voice two:'],
+  ])('shows the speaker of a pin by %s', async (_how, change, shown) => {
+    expect(await pinned(page(useAct), change)).toBe(`${shown}“Again.”`);
+  });
+
+  it('shows a name given after the pin was made, in the list of pins too', async () => {
+    const view = page(useAct);
+    await pinned(view, () => {});
+    const label = [...container.querySelectorAll('[aria-label="Live transcript"] button')].find(b => b.textContent === 'Speaker S2');
+    await view.settleAfter(() => label.click());
+    const field = container.querySelector('[aria-label="Live transcript"] input');
+    await view.settleAfter(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Mirela');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await view.settleAfter(() => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(container.querySelector('[aria-label="Pinned thoughts"] li p').textContent).toBe('Mirela:“Again.”');
+  });
+
+  it('keeps the checks button when the transcript is minimized, and opens downward when it fills the screen', async () => {
+    const view = page(useAct);
+    await view.mount();
+    const box = () => container.querySelector('[aria-label="Live parallel checks"] > div').className;
+    const press = label => view.settleAfter(() => container.querySelector(`[aria-label="${label}"]`).click());
+    expect(box()).toMatch(/bottom-full/);
+    await press('Full screen transcript');
+    expect(box()).toMatch(/top-full/);
+    await press('Collapse transcript');
+    expect(pill('Hide checks and pins')).toBeDefined();
+    expect(box()).toMatch(/bottom-full/);
   });
 
   it('does not retry or fact-check after a failing fallacy-only analysis while only fallacy checks are on', async () => {
