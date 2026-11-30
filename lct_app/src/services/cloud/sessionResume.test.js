@@ -231,6 +231,16 @@ describe('M5: finishing and filling, interrupted', () => {
     expect(log.stages.filter(s => s.stage === 'stopped')).toHaveLength(at === 'question' ? 0 : 1); expect(log.failures.join()).not.toContain('gaps');
     expect(session.resumeInfo().pending).toEqual(at === 'question' ? pending : []);
   });
+  it('what is stored with a finished slice says that it has no words yet, so a crash right after the cut loses none', async () => {
+    const reports = [], session = m5(seen(), { onAudio: () => reports.push(session.resumeInfo().pending.map(p => p.number)) });
+    answer = () => new Promise(() => {}); await session.start(); recorders[0].stop(); await settle();
+    expect(reports[0]).toEqual([1]); expect(session.resumeInfo().pending.map(p => p.number)).toEqual([1, 2]); session.cancel();
+  });
+  it('finishing makes another engine\'s unconfirmed words words, also when the parts hold none', async () => {
+    answer = async () => Response.json({ segments: [] });
+    const log = seen(); await m5(log, { resumeFrom: from({ provider: 'soniox', base: 2, pending }) }).finishSaved();
+    expect(log.transcript.finalTokens).toHaveLength(2); expect(log.stages.at(-1).stage).toBe('stopped');
+  });
   it('a slice that handed over nothing is not a part without words', async () => {
     const log = seen(), session = m5(log); await session.start(); recorders[0].hand = () => {}; await session.stop();
     expect(session.resumeInfo().pending).toEqual([]);
@@ -334,6 +344,14 @@ describe('the other engine', () => {
     expect(f.log.transcript.finalTokens.map(t => [t.text, t.speaker, t.startMs])).toEqual([['Before.', '1', 0], ['\n', null, null], ['After.', 'segment-3:1', 20_100]]);
     await f.session.stop(); expect(f.log.audio.at(-1).segments.map(s => s.number)).toEqual([1, 2, 3]);
     expect(f.session.resumeInfo()).toMatchObject({ segment: 3, base: 3, elapsedMs: 20_000 });
+  });
+  it('unconfirmed words of a resumed part are a new line from the start, and no line is ever empty', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0 }) }); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+    const say = (final, partial) => f.inner.at(-1).callbacks.onTranscript({ finalTokens: final, partialTokens: partial, partialText: '' });
+    say([], []); expect(f.log.transcript.finalText).toBe('Slice 1.\nSlice 2.');
+    say([], [{ text: 'Un', speaker: '1', startMs: 0, endMs: 1 }]); expect(f.log.transcript.finalText).toBe('Slice 1.\nSlice 2.\n');
+    await f.session.pause(); await f.session.resume();
+    say([{ text: 'Sure.', speaker: '1', startMs: 0, endMs: 1 }], []); expect(f.log.transcript.finalText).toBe('Slice 1.\nSlice 2.\nSure.');
   });
   it('with no time left it refuses and ends nothing', async () => {
     const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 50_000, countedMs: 50_000 }) });

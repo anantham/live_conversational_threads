@@ -94,7 +94,8 @@ export class CloudConversationSession {
       onTranscript: snapshot => {
         if (epoch !== this.epoch) return;
         const added = normalize(snapshot.finalTokens);
-        const separator = base.length && added.length ? [{ text: '\n', speaker: null, startMs: null, endMs: null }] : [];
+        // Also before words that are not confirmed yet: a crash may leave only those, and they are a new line.
+        const separator = base.length && !base.at(-1).text.endsWith('\n') && (added.length || snapshot.partialTokens?.length) ? [{ text: '\n', speaker: null, startMs: null, endMs: null }] : [];
         const finalTokens = [...base, ...separator, ...added];
         const partialTokens = normalize(snapshot.partialTokens);
         this.transcript = { finalTokens, partialTokens, finalText: finalTokens.map(t => t.text).join(''), partialText: snapshot.partialText || '' };

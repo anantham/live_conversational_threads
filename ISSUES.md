@@ -3714,3 +3714,11 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** when the track ends (unplugged, permission withdrawn) the browser stops the recorder itself, so `recordedMs` is never set. If that slice is under 300 ms and the server refuses it, it is retried and counted as a gap, as before #304. Found by Grok, read in the code, not run.
 - **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
 - **Next step:** if it bothers anyone, take the time in the `ended` handler.
+
+## 2026-11-30 — Left open by pause and resume (branch `claude/pause-on-leave-resume`)
+
+- **Pins and the live checks that are on are not stored (OPEN, minor).** They are gone when the page is left. Next step: store them with the recording.
+- **A slice whose reply was cut off is sent again on Resume (OPEN, by design).** The words appear once. The server works twice for one slice.
+- **Soniox's last unconfirmed words may be cut mid-word when the page dies (OPEN, minor).** They are kept as they were.
+- **The page moves between two saved conversations only by a reload (OPEN, pre-existing).** `/new?local=A` to `/new?local=B` keeps showing A, because the page reads the store only while it has no recording.
+- **Reopening a finished recording may save its map again (OPEN, pre-existing).** A map that is not marked complete is completed and stored on opening. Paused recordings are not touched.

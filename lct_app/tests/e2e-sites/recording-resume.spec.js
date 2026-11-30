@@ -109,6 +109,7 @@ test('Back while recording on the M5 pauses; the same address resumes the same c
   expect(await microphones(page)).toEqual(['ended', 'live']);
   await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1, 2]); // the part without words came first
   await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1, 2, 3]);
+  await page.waitForTimeout(1500); // a recorder stopped at once holds no sound, and then there is no fourth part
   await button(page, 'Stop recording').click();
   await expect(button(page, 'Start session')).toBeVisible({ timeout: 25_000 });
   await expect.poll(async () => (await stored(page, id)).stage).toBe('stopped');
@@ -336,7 +337,7 @@ test('a recording from before this feature opens untouched, asks where audio goe
       const own = chunks.filter(chunk => chunk.segment === segment).sort((a, b) => a.index - b.index);
       audio.put({ ...own[0], index: 0, blob: new Blob(own.map(chunk => chunk.blob)) });
     }
-    store.get(id).onsuccess = event => { const { resume, mapAttempts, ...record } = event.target.result; delete record.recording.recipients; store.put({ ...record, stage: 'cancelled' }); };
+    store.get(id).onsuccess = event => { const record = event.target.result; delete record.resume; delete record.mapAttempts; delete record.recording.recipients; store.put({ ...record, stage: 'cancelled' }); };
     await new Promise(resolve => { tx.oncomplete = resolve; }); db.close();
   }, id);
   const before = await stored(page, id);
@@ -423,12 +424,17 @@ test('leaving and coming back three times in one recording keeps every part once
 test('leaving just after a cut: the sliver the server refuses keeps its audio and is no part without words', async ({ page }) => {
   test.setTimeout(60_000);
   const server = { uploads: [], refuse: number => number === 2 }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  // Left from inside the page, 150 ms after the recorder of the second slice started.
+  await page.addInitScript(() => {
+    const begin = MediaRecorder.prototype.start; let started = 0;
+    MediaRecorder.prototype.start = function (...args) { started += 1; if (started === 2) setTimeout(() => history.back(), 150); return begin.apply(this, args); };
+  });
   const id = await start(page);
-  await expect.poll(() => server.uploads.length, { timeout: 15_000, intervals: [10] }).toBe(1);
-  await back(page);
+  await expect(page).toHaveURL(url => url.pathname === '/', { timeout: 20_000 });
   await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
   const left = await stored(page, id);
-  test.skip(left.parts.length < 2 || !(left.resume.pending.at(-1)?.recordedMs < 500), 'the browser was too slow to leave within half a second of the cut');
+  expect(left.parts.map(p => p.number)).toEqual([1, 2]); expect(left.resume.pending.at(-1)).toMatchObject({ number: 2 });
+  expect(left.resume.pending.at(-1).recordedMs).toBeLessThan(500);
   await page.evaluate(() => history.forward());
   await button(page, 'Finish recording').click();
   await expect.poll(async () => (await stored(page, id)).stage, { timeout: 15_000 }).toBe('stopped'); // and it asked nothing

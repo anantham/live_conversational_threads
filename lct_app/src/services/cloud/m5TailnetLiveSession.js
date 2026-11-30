@@ -349,10 +349,12 @@ export class M5TailnetLiveSession {
       if (chunks.length) {
         const blob = new Blob(chunks, { type: mimeType() });
         const slice = { number, blob, mimeType: mimeType(), offsetMs, recordedMs };
+        // Before anyone is told: what is stored with this part must say that it has no words yet.
+        const wanted = !this.controller.signal.aborted;
+        if (wanted) this.untranscribed.add(slice);
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
         this.emitAudio(false);
-        if (!this.controller.signal.aborted) {
-          this.untranscribed.add(slice);
+        if (wanted) {
           this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
         }
       }
@@ -485,6 +487,10 @@ export class M5TailnetLiveSession {
       const text = token.text.replace(/^\n/, '');
       return { ...token, text: index || this.base.length ? `\n${text}` : text };
     });
+    this.emitTranscript();
+  }
+
+  emitTranscript() {
     this.onTranscript?.({
       finalTokens: this.merged(),
       finalText: this.merged().map(token => token.text).join(''),
@@ -630,6 +636,7 @@ export class M5TailnetLiveSession {
     if (transcribe) { try { left = await this.transcribeStored(); } catch { /* unreachable: whoever asked decides below */ } }
     const accepted = ending() && (!left || await accept(left));
     if (!accepted || !ending()) return false;
+    this.emitTranscript(); // words that were never confirmed are words of the finished recording
     this.concludeGaps();
     return true;
   }

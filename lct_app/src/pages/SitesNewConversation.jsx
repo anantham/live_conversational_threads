@@ -160,7 +160,7 @@ export default function SitesNewConversation() {
   const [savedPause, setSavedPause] = useState(null), [elsewhere, setElsewhere] = useState(false), [filling, setFilling] = useState(false);
   const claim = useRef(null), keeps = useRef(false), mapAttempts = useRef(0);
   // One thing at a time may be done with a recording opened from this browser, from the press until a session has it.
-  const taking = useRef(false), savedWork = useRef(null);
+  const taking = useRef(null), savedWork = useRef(null);
   // Counts how often this page was hidden for leaving. What was waiting then does not go on when the page comes back.
   const visit = useRef(0);
   const { restored: openArchive, readOnly: openReadOnly } = archive;
@@ -339,12 +339,15 @@ export default function SitesNewConversation() {
   }
   async function take(action) {
     if (taking.current || session.current) return;
-    taking.current = true; setFilling(true);
-    try { await action(); } finally { taking.current = false; if (alive.current) setFilling(false); }
+    // Its own mark: an action that ends late must not unlock what another one is doing by then.
+    const mark = {};
+    taking.current = mark; setFilling(true);
+    try { await action(); } finally { if (taking.current === mark) { taking.current = null; if (alive.current) setFilling(false); } }
   }
   // Stop makes parts without words final, so it asks when there are some; "no" pauses instead.
   function stopSession() {
-    const waiting = session.current?.waitingParts?.() || 0;
+    // Before it records, Stop only goes back to the paused recording, and there is nothing to ask.
+    const waiting = ['recording', 'paused', 'finalizing'].includes(activity?.stage) ? session.current?.waitingParts?.() || 0 : 0;
     if (!waiting || withoutWords(waiting)) void session.current?.stop(); else if (activity?.stage === 'recording') void session.current?.pause();
   }
   /** Back to the saved recording: nothing was recorded or ended, and everything can be tried again. */
@@ -374,7 +377,8 @@ export default function SitesNewConversation() {
     setError('');
     try {
       const saved = await readSaved();
-      if (!saved) return;
+      if (!saved || session.current) return;
+      voiceStarted.current = Date.now();
       const m5 = makeSession('m5', plan, saved);
       session.current = m5;
       savedWork.current = m5.fillSaved().finally(() => {
@@ -391,7 +395,8 @@ export default function SitesNewConversation() {
     setError('');
     try {
       const saved = await readSaved();
-      if (!saved) return;
+      if (!saved || session.current) return;
+      voiceStarted.current = Date.now();
       const done = makeSession(plan || saved.provider === 'm5_tailnet' ? 'm5' : 'cloud', plan || { transcribe: recording.transcribe }, saved);
       session.current = done; setSavedPause(null);
       // Without a plan the person was asked already. A page that is going is not asked: the recording stays paused.
@@ -409,8 +414,9 @@ export default function SitesNewConversation() {
   // prompt left unanswered, then Stop) cannot block every later recording.
   async function start(plan, from = null) {
     if (starting.current) return;
-    starting.current = true;
-    try { await begin(plan, from); } finally { starting.current = false; }
+    const mark = {};
+    starting.current = mark;
+    try { await begin(plan, from); } finally { if (starting.current === mark) starting.current = null; }
   }
 
   // `from`: the saved recording this session goes on from. Until it records, nothing about it is stored, so a resume
@@ -446,7 +452,7 @@ export default function SitesNewConversation() {
     made = new CloudConversationSession({
       ...(from ? { resumeFrom: from } : {}),
       onStage, onAudio, onAudioChunk, onMicStream,
-      onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (value.finalTokens.length || value.partialTokens.length) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const now = Date.now(); const elapsedMs = Math.max(0, now - voiceStarted.current); const heardMs = heardAudioMs(value); setVoiceMetrics(prev => ({ provider: 'soniox', ttftMs: prev?.ttftMs ?? elapsedMs, lastLatencyMs: null, lastWordAt: now, audioSeconds: heardMs ? Math.round(heardMs / 1000) : prev?.audioSeconds ?? null, costUsd: heardMs ? (heardMs / 60_000) * 0.002 : prev?.costUsd ?? null })); setVoiceHealth({ service: 'soniox', ok: true, at: now, detail: firstWords ? `First words received after ${Math.round(elapsedMs / 1000)} s, including setup and waiting for speech.` : 'Transcript is receiving words from Soniox.' }); } },
+      onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (recorded && made.state !== 'idle' && (value.finalTokens.length || value.partialTokens.length)) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const now = Date.now(); const elapsedMs = Math.max(0, now - voiceStarted.current); const heardMs = heardAudioMs(value); setVoiceMetrics(prev => ({ provider: 'soniox', ttftMs: prev?.ttftMs ?? elapsedMs, lastLatencyMs: null, lastWordAt: now, audioSeconds: heardMs ? Math.round(heardMs / 1000) : prev?.audioSeconds ?? null, costUsd: heardMs ? (heardMs / 60_000) * 0.002 : prev?.costUsd ?? null })); setVoiceHealth({ service: 'soniox', ok: true, at: now, detail: firstWords ? `First words received after ${Math.round(elapsedMs / 1000)} s, including setup and waiting for speech.` : 'Transcript is receiving words from Soniox.' }); } },
       onFailure: failure => { if (shown()) { setError(failure.message); if (transcribe) setVoiceHealth({ service: 'soniox', ok: false, at: Date.now(), detail: failure.message }); } },
     });
     return made;
@@ -459,7 +465,8 @@ export default function SitesNewConversation() {
     let from = null;
     if (resuming) {
       from = await readSaved();
-      if (!from) return;
+      // Never two sessions: whatever was started meanwhile has the recording, and a second microphone would belong to nobody.
+      if (!from || session.current) return;
       setError(''); setNotice(''); setPanel(null);
       // Who this recording may be sent to is kept with it: what was agreed to before, and what was just agreed to.
       const recipients = [...new Set([...(from.recipients || []), ...recordingRecipients(plan)])];
@@ -492,7 +499,7 @@ export default function SitesNewConversation() {
     setActiveVoiceProvider(transcribe ? (useM5Live ? 'm5_tailnet' : 'soniox') : null);
     session.current = next;
     // From here the session has it: Stop works, and a microphone prompt left open does not hold anything else up.
-    taking.current = false; setFilling(false);
+    taking.current = null; setFilling(false);
     // A resume that recorded nothing, because it failed or was stopped first: paused as before, and can be tried again.
     const backToPaused = made => { if (from && alive.current && session.current === made) pausedAgain(from); };
     const settledStart = made => {
@@ -572,7 +579,7 @@ export default function SitesNewConversation() {
   useEffect(() => {
     if (pendingRecording?.transcribe && (!live || (pendingRecording.voiceProvider === 'soniox' && !sonioxLive))) setPendingRecording(null);
   }, [pendingRecording, live, sonioxLive]);
-  useEffect(() => { starting.current = false; }, [activity]);
+  useEffect(() => { starting.current = null; }, [activity]);
   useEffect(() => { if (active) stopControl.current?.focus(); }, [active]);
   useEffect(() => { if (activity?.stage === 'paused') resumeControl.current?.focus(); }, [activity?.stage]);
   const privateSaving = capabilities?.storage?.enabled && capabilities?.storage?.configured && !capabilities?.storage?.synthetic_only;

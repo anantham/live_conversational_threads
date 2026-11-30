@@ -11,7 +11,7 @@ vi.mock('../services/cloud/localConversationStore.js', () => ({
   saveLocalConversation: async (snapshot, chunks = []) => { if (fixture.refuse) throw new Error('full'); fixture.chunks.push(...chunks); fixture.writes.push(snapshot); fixture.saved = { ...fixture.saved, ...snapshot, revision: `r${fixture.writes.length}`, audio: fixture.saved?.audio ?? null }; return fixture.saved.revision; },
 }));
 vi.mock('../components/recording/RecordingConversationMap.jsx', async importOriginal => { const { default: Real } = await importOriginal(); return { default: props => { fixture.map = props; return fixture.realMap ? <Real {...props} /> : null; } }; });
-vi.mock('../components/recording/ConversationServiceStatus.jsx', () => ({ default: () => null }));
+vi.mock('../components/recording/ConversationServiceStatus.jsx', () => ({ default: ({ voice }) => { fixture.health.push(voice); return null; } }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: () => null }));
 const engine = kind => class {
   constructor(options) { Object.assign(this, options, { kind, options, state: 'idle', calls: [] }); fixture.made.push(this); }
@@ -29,7 +29,7 @@ const engine = kind => class {
   leave() { this.calls.push(['leave']); return Promise.resolve(fixture.gone).then(() => { this.onAudioChunk({ segment: 9, index: 0, blob: new Blob(['late']), mimeType: 'audio/webm' }); this.onStage({ stage: 'paused', startedAt: 1 }); }); }
   cancel() { this.calls.push(['cancel']); }
   async fillSaved() { this.calls.push(['fill']); if (fixture.flaky) this.onFailure(Object.assign(new Error('flaky, retrying'), { recoverable: true })); await fixture.hold; if (fixture.fail.fill) throw new Error('cannot be reached'); this.pending = []; if (!fixture.silent) this.onTranscript({ finalTokens: [{ text: 'Filled.', startMs: 0, endMs: 1 }], partialTokens: [], finalText: 'Filled.', partialText: '' }); return 0; }
-  async finishSaved(options) { this.calls.push(['finish', { transcribe: options.transcribe }]); await fixture.hold; if (fixture.left && !await options.accept(fixture.left)) return false; this.state = 'stopped'; this.onStage({ stage: 'stopped', startedAt: 1 }); return true; }
+  async finishSaved(options) { if (kind === 'cloud') this.onTranscript({ finalTokens: [{ text: 'Words.', startMs: 0, endMs: 1 }], partialTokens: [], finalText: 'Words.', partialText: '' }); this.calls.push(['finish', { transcribe: options.transcribe }]); await fixture.hold; if (fixture.left && !await options.accept(fixture.left)) return false; this.state = 'stopped'; this.onStage({ stage: 'stopped', startedAt: 1 }); return true; }
 };
 vi.mock('../services/cloud/m5TailnetLiveSession.js', () => ({ M5TailnetLiveSession: class { constructor(o) { return new (engine('m5'))(o); } } }));
 vi.mock('../services/cloud/cloudConversationSession.js', () => ({ CloudConversationSession: class { constructor(o) { return new (engine('cloud'))(o); } } }));
@@ -47,7 +47,7 @@ let root, host, soniox;
 const methods = Object.fromEntries(['showModal', 'close'].map(name => [name, Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name)]));
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); soniox = true;
-  Object.assign(fixture, { saved: record(), refuse: false, chunks: [], writes: [], made: [], fail: {}, map: null, waiting: 0, gone: null, realMap: false, hold: null, left: 0, reading: null, stopEarly: false, prompt: null, flaky: false, silent: false });
+  Object.assign(fixture, { saved: record(), refuse: false, chunks: [], writes: [], made: [], fail: {}, map: null, waiting: 0, gone: null, realMap: false, hold: null, left: 0, reading: null, stopEarly: false, prompt: null, flaky: false, silent: false, health: [] });
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true; } });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.open = false; } });
   const NativeURL = globalThis.URL;
@@ -199,6 +199,20 @@ describe('Resume', () => {
     fixture.prompt = null; await press('Resume recording'); expect(fixture.made).toHaveLength(2); expect(last().state).toBe('recording');
     answer(); await settle(20); expect(last().state).toBe('recording'); expect(button('Stop recording')).toBeTruthy();
   });
+  it.each(['Finish recording', 'Transcribe now'])('a first Resume that ends late unlocks nothing: %s cannot start beside the second', async other => {
+    let first, read; fixture.prompt = new Promise(resolve => { first = resolve; }); fixture.saved = record({}, {}, { pending: [{ number: 2, offsetMs: 6000 }] });
+    await open(); await press('Resume recording'); await press('Stop recording');
+    fixture.prompt = null; fixture.reading = new Promise(resolve => { read = resolve; });
+    await press('Resume recording'); await act(async () => { first(); }); await settle(20);
+    await act(async () => button(other)?.click()); await act(async () => { read(); }); await settle(40);
+    expect(fixture.made).toHaveLength(2); expect(last().calls.map(c => c[0])).toEqual(['start']); expect(last().state).toBe('recording');
+    await act(async () => root.unmount()); root = createRoot(host); expect(last().calls.at(-1)).toEqual(['leave']);
+  });
+  it('Stop before it records asks nothing and records nothing', async () => {
+    const confirm = vi.spyOn(window, 'confirm'); fixture.waiting = 1; fixture.prompt = new Promise(() => {});
+    await open(); await press('Resume recording'); await press('Stop recording');
+    expect(confirm).not.toHaveBeenCalled(); expect(last().calls.at(-1)).toEqual(['stop']); expect(host.textContent).toContain('Paused · 0:12 saved');
+  });
   it('after the fallback records, the saved view is gone', async () => {
     fixture.fail = { m5: true }; fixture.saved = record({}, { recipients: [BOX, 'soniox:fallback'] });
     await open(runtime(['m5_tailnet', 'soniox'])); await press('Resume recording');
@@ -262,6 +276,12 @@ describe('Finish and Transcribe now', () => {
   it('after Transcribe now, Resume goes on; and an error that a retry repaired does not stay', async () => {
     fixture.flaky = true; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now'); await settle(20);
     expect(host.textContent).not.toContain('flaky'); await press('Resume recording'); expect(last().calls[0][0]).toBe('start'); expect(last().resumeFrom.pending).toEqual([]);
+  });
+  it('says nothing about a provider that nothing was sent to, and no time since 1970', async () => {
+    fixture.saved = record({}, { recipients: ['soniox'] }, { provider: 'soniox' }); await open(runtime(['soniox'])); await press('Finish recording');
+    expect(fixture.health.filter(Boolean)).toEqual([]);
+    await act(async () => root.unmount()); root = createRoot(host); fixture.health = []; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now');
+    expect(fixture.health.filter(Boolean).at(-1).detail).toMatch(/First words received in \d\.\d s/);
   });
   it('a part that held no words is done all the same', async () => {
     fixture.silent = true; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now'); await settle(300);
