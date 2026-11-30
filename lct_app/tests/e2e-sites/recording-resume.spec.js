@@ -1,0 +1,373 @@
+// Test intent: tests/intent/pause-and-resume.md. The built Site, a real recorder with a fake microphone and the real
+// browser store. Slices go to a stand-in for the M5 speech server inside the test; siteApi.js refuses anything else.
+import { test, expect } from '@playwright/test';
+import { mockSiteApi } from './siteApi.js';
+
+test.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] }, permissions: ['microphone'] });
+
+const cors = { 'access-control-allow-origin': '*' };
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+
+/** The M5 stand-in answers each slice with its own words, so a lost, repeated or reordered slice shows. */
+async function site(page, server = { up: true, uploads: [] }) {
+  const api = await mockSiteApi(page, { '/api/cloud/map/status': { body: { enabled: false, available: false } } });
+  await page.route(url => url.hostname.endsWith('.ts.net'), async route => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (request.method() === 'GET' && pathname === '/health') return server.up === false ? route.abort('namenotresolved') : route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ status: 'healthy', engine: 'stand-in' }) });
+    if (request.method() !== 'POST') return route.fallback();
+    const body = request.postDataBuffer().toString('latin1');
+    const number = Number(/filename="slice-(\d+)\./.exec(body)[1]);
+    if (server.hang) return undefined; // answered by nobody
+    server.uploads.push(number);
+    return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 2, text: `Words of slice ${number}.`, speaker: '1' }], _session_tracked: true, _session_tracking_epoch: 'epoch-1' }) });
+  });
+  await page.addInitScript(() => {
+    const devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices);
+    window.__tracks = [];
+    devices.getUserMedia = async wanted => { const stream = await open(wanted); window.__tracks.push(...stream.getTracks()); return stream; };
+  });
+  return api;
+}
+async function start(page, { audioOnly = false } = {}) {
+  await page.goto('/');
+  await page.getByRole('button', { name: /new conversation|record/i }).first().click();
+  await page.waitForURL(/\/new/);
+  await expect(button(page, 'Start session')).toBeVisible();
+  if (audioOnly) {
+    await button(page, 'More options').click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+    const transcription = page.locator('input[role=switch]').first();
+    await expect(transcription).toBeEnabled();
+    if (await transcription.isChecked()) await transcription.evaluate(element => element.click());
+    await page.getByRole('button', { name: 'Close tools' }).first().click();
+  } else await expect(page.getByRole('button', { name: /^Live transcription: / })).toBeVisible();
+  await button(page, 'Start session').click();
+  const consent = page.locator('dialog');
+  if (!audioOnly) await expect(page.locator('#recording-consent-destination')).toContainText('your M5 Tailnet speech server');
+  await consent.locator('input[type=checkbox]').first().check();
+  await consent.getByRole('button', { name: /^Start/ }).click();
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible({ timeout: 10_000 });
+  return new URL(page.url()).searchParams.get('local');
+}
+const microphones = page => page.evaluate(() => window.__tracks.map(track => track.readyState));
+const words = page => page.getByRole('region', { name: 'Transcript history' }).innerText().then(text => [...text.matchAll(/Words of slice (\d+)\./g)].map(match => Number(match[1])));
+/** What the browser's store holds, read beside the page: the record, and each part's chunk indexes and bytes. */
+const stored = (page, id) => page.evaluate(async id => {
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('lct_recorded_conversations', 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+  const tx = db.transaction(['conversations', 'chunks']);
+  const all = request => new Promise(resolve => { request.onsuccess = () => resolve(request.result); });
+  const [record, chunks] = await Promise.all([all(tx.objectStore('conversations').get(id)), all(tx.objectStore('chunks').index('recordingId').getAll(id))]);
+  db.close();
+  const parts = {};
+  for (const chunk of chunks) (parts[chunk.segment] ||= []).push(chunk);
+  const out = [];
+  for (const [number, list] of Object.entries(parts)) {
+    list.sort((a, b) => a.index - b.index);
+    const whole = await new Blob(list.map(c => c.blob)).arrayBuffer();
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', whole.slice(0)))].map(b => b.toString(16)).join('');
+    let seconds = null; try { seconds = (await new OfflineAudioContext(1, 1, 48000).decodeAudioData(whole)).duration; } catch { /* reported as null */ }
+    out.push({ number: Number(number), indexes: list.map(c => c.index), digest, seconds });
+  }
+  return { stage: record?.stage, resume: record?.resume, title: record?.title, revision: record?.revision, recording: record?.recording, segments: record?.segments, parts: out };
+}, id);
+/** Leaves with browser Back, answering yes, and waits until the page is gone. */
+async function back(page) {
+  await page.evaluate(() => history.back());
+  await expect(page).toHaveURL(url => url.pathname === '/');
+}
+
+test('Back while recording on the M5 pauses; the same address resumes the same conversation', async ({ page }) => {
+  test.setTimeout(120_000);
+  const server = { uploads: [] }, api = await site(page, server), asked = [];
+  page.on('dialog', dialog => { asked.push(dialog.message()); return dialog.accept(); });
+  const id = await start(page);
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1]);
+  await page.waitForTimeout(2500); // in the middle of slice 2
+  await back(page);
+  expect(asked).toHaveLength(1); expect(asked[0]).toContain('It pauses');
+  await expect.poll(() => microphones(page)).toEqual(['ended']);
+  await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  const before = await stored(page, id);
+  expect(before.parts.map(p => p.number)).toEqual([1, 2]);
+  expect(before.resume).toMatchObject({ provider: 'm5_tailnet', segment: 2, pending: [{ number: 2 }] });
+  expect(before.parts[1].seconds).toBeGreaterThan(2); // the middle of the slice was handed over, not dropped
+  expect(Math.abs(before.parts.reduce((sum, p) => sum + p.seconds, 0) - before.resume.elapsedMs / 1000)).toBeLessThan(0.5);
+
+  await page.evaluate(() => history.forward());
+  await expect(page).toHaveURL(new RegExp(`local=${id}`));
+  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await expect(page.getByText('One part was saved without words.')).toBeVisible();
+  expect(await words(page)).toEqual([1]);
+  expect(await microphones(page)).toEqual(['ended']); // nothing opened by itself
+  await page.waitForTimeout(800);
+  expect((await stored(page, id)).revision).toBe(before.revision); // opening wrote nothing
+
+  await button(page, 'Resume recording').click();
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await expect(page.locator('dialog')).toHaveCount(0); // the same destination: not asked again
+  expect(await microphones(page)).toEqual(['ended', 'live']);
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1, 2]); // the part without words came first
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1, 2, 3]);
+  await button(page, 'Stop recording').click();
+  await expect(button(page, 'Start session')).toBeVisible({ timeout: 25_000 });
+  await expect.poll(async () => (await stored(page, id)).stage).toBe('stopped');
+  const after = await stored(page, id);
+  expect(after.parts.map(p => p.number)).toEqual([1, 2, 3, 4]);
+  for (const part of before.parts) expect(after.parts.find(p => p.number === part.number).digest).toBe(part.digest); // nothing was written over
+  expect(server.uploads).toEqual([1, 2, 3, 4]); expect(await words(page)).toEqual([1, 2, 3, 4]);
+  expect(after.parts.every(p => p.seconds > 0)).toBe(true);
+  expect(await page.evaluate(() => history.length)).toBeGreaterThan(1);
+  await api.expectClean();
+});
+
+test('a resumed audio-only recording adds a part, keeps the first, and counts its time', async ({ page }) => {
+  test.setTimeout(60_000);
+  const api = await site(page); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page, { audioOnly: true });
+  await page.waitForTimeout(3000);
+  await back(page);
+  await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  const before = await stored(page, id);
+  expect(before.parts).toHaveLength(1);
+  expect(Math.abs(before.parts[0].seconds - before.resume.elapsedMs / 1000)).toBeLessThan(0.6);
+  await page.evaluate(() => history.forward());
+  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await button(page, 'Resume recording').click();
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await page.waitForTimeout(2000);
+  await button(page, 'Stop recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 15_000 }).toBe('stopped');
+  const after = await stored(page, id);
+  expect(after.parts.map(p => p.number)).toEqual([1, 2]); expect(after.parts[0].digest).toBe(before.parts[0].digest);
+  expect(after.resume.elapsedMs).toBeGreaterThan(before.resume.elapsedMs + 1500);
+  expect(after.segments.map(s => s.complete)).toEqual([true, true]);
+  await api.expectClean();
+});
+
+for (const how of ['reload', 'crash']) test(`a ${how} in the middle of a slice keeps all but about a second, and can be resumed`, async ({ page, context }) => {
+  test.setTimeout(90_000);
+  const server = { uploads: [] }; await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(4600);
+  const until = Date.now();
+  let next = page;
+  if (how === 'reload') await page.reload();
+  else {
+    next = await context.newPage();
+    const session = await context.newCDPSession(page);
+    page.on('crash', () => {});
+    await Promise.race([session.send('Page.crash').catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))]);
+    await site(next, server); next.on('dialog', dialog => dialog.accept());
+    await next.goto(`/new?local=${id}`);
+  }
+  expect(until).toBeGreaterThan(0);
+  await expect(next.getByText(/^(Interrupted|Paused) · 0:0\d saved$/)).toBeVisible({ timeout: 15_000 });
+  const before = await stored(next, id);
+  expect(before.parts.map(p => p.number)).toEqual([1]);
+  expect(before.parts[0].seconds).toBeGreaterThan(2.5);
+  expect(before.resume.pending).toMatchObject([{ number: 1, offsetMs: 0 }]);
+  await expect(next.getByText('One part was saved without words.')).toBeVisible();
+  await button(next, 'Resume recording').click();
+  await expect(next.locator('section[data-stage=recording]')).toBeVisible({ timeout: 10_000 });
+  await expect.poll(() => words(next), { timeout: 15_000 }).toEqual([1]);
+  await next.waitForTimeout(1500);
+  await button(next, 'Stop recording').click();
+  await expect.poll(async () => (await stored(next, id)).stage, { timeout: 25_000 }).toBe('stopped');
+  const after = await stored(next, id);
+  expect(after.parts.map(p => p.number)).toEqual([1, 2]); expect(after.parts[0].digest).toBe(before.parts[0].digest);
+  expect(server.uploads).toEqual([1, 2]); expect(await words(next)).toEqual([1, 2]);
+});
+
+test('Finish transcribes what has no words, without opening the microphone', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  await page.evaluate(() => history.forward());
+  await button(page, 'Finish recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 15_000 }).toBe('stopped');
+  expect(await words(page)).toEqual([1]); expect(server.uploads).toEqual([1]);
+  expect(await microphones(page)).toEqual(['ended']);
+  await api.expectClean();
+});
+
+test('"Transcribe now" fills the gap and leaves the recording paused', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  await page.evaluate(() => history.forward());
+  await button(page, 'Transcribe now').click();
+  await expect.poll(() => words(page)).toEqual([1]);
+  await expect(page.getByText('without words')).toHaveCount(0);
+  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  const value = await stored(page, id);
+  expect([value.stage, value.resume.pending]).toEqual(['paused', []]); expect(await microphones(page)).toEqual(['ended']);
+  await button(page, 'Resume recording').click(); // and it still goes on after that
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await api.expectClean();
+});
+
+test('two tabs on one address: one may resume, the other says why not, and takes over when the first closes', async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const api = await site(page); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2500);
+  const second = await context.newPage(); await site(second); second.on('dialog', dialog => dialog.accept());
+  await second.goto(`/new?local=${id}`);
+  await expect(second.getByText('This conversation is open in another tab')).toBeVisible();
+  await expect(button(second, 'Resume recording')).toHaveCount(0);
+  await expect(button(second, 'Finish recording')).toHaveCount(0);
+  await second.waitForTimeout(800);
+  await back(page);
+  await expect(second.getByText(/^Paused · 0:0\d saved$/)).toBeVisible({ timeout: 15_000 });
+  const before = await stored(second, id);
+  expect(before.stage).toBe('paused');
+  await button(second, 'Resume recording').click();
+  await expect(second.locator('section[data-stage=recording]')).toBeVisible();
+  await page.goto(`/new?local=${id}`);
+  await expect(page.getByText('This conversation is open in another tab')).toBeVisible();
+  await api.expectClean();
+});
+
+const PREFERENCES = 'lct.sites.provider-preferences.v1';
+async function choose(page, value) {
+  await page.evaluate(([name, next]) => localStorage.setItem(name, JSON.stringify({ ...JSON.parse(localStorage.getItem(name) || '{}'), speechChosen: true, ...next })), [PREFERENCES, value]);
+}
+for (const [what, preference, shown] of [
+  ['the M5 at another address', { speech: ['m5_tailnet'], m5TailnetUrl: 'https://other-box.tail4741ad.ts.net:5443/v1/audio/transcriptions' }, 'other-box.tail4741ad.ts.net'],
+  ['another provider', { speech: ['soniox'] }, 'Audio goes to Soniox'],
+]) test(`${what} is asked about again, even when this browser agreed to it before`, async ({ page }) => {
+  test.setTimeout(60_000);
+  const api = await site(page); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  await page.evaluate(() => localStorage.setItem('lct.recording_consent.v1', JSON.stringify({ version: 1, recipients: ['m5_tailnet:https://other-box.tail4741ad.ts.net:5443', 'soniox'], agreedAt: 1 })));
+  await choose(page, preference);
+  await page.goto(`/new?local=${id}`);
+  await expect(button(page, 'Resume recording')).toBeEnabled();
+  await expect(page.getByRole('button', { name: /^Live transcription: / })).toBeVisible();
+  await button(page, 'Resume recording').click();
+  await expect(page.locator('#recording-consent-destination')).toContainText(shown);
+  expect(await microphones(page)).toEqual([]);
+  const before = await stored(page, id);
+  await page.locator('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  expect((await stored(page, id)).revision).toBe(before.revision);
+  await api.expectClean();
+});
+
+test('the server cannot be reached: nothing is recorded, the recording stays paused and unchanged, and Finish asks', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [], up: true }, api = await site(page, server), asked = []; let answer = true;
+  page.on('dialog', dialog => { asked.push(dialog.message()); return answer ? dialog.accept() : dialog.dismiss(); });
+  const id = await start(page);
+  await choose(page, { speech: ['m5_tailnet'] }); // chosen: off the tailnet the page would otherwise offer Soniox
+  await page.waitForTimeout(2500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  const before = await stored(page, id);
+  server.up = false;
+  await page.goto(`/new?local=${id}`);
+  await button(page, 'Resume recording').click();
+  await expect(page.getByRole('alert').first()).toBeVisible();
+  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  const still = await stored(page, id);
+  expect([still.stage, still.parts, still.resume.pending]).toEqual([before.stage, before.parts, before.resume.pending]);
+  expect(await microphones(page)).toEqual([]);
+  server.up = true;
+  await button(page, 'Resume recording').click(); // it can simply be tried again
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible({ timeout: 10_000 });
+  await api.expectClean();
+});
+
+test('a store that fails while recording: nothing is called saved that is not, and what was stored can be resumed', async ({ page }) => {
+  test.setTimeout(60_000);
+  const api = await site(page); page.on('dialog', dialog => dialog.accept());
+  await page.addInitScript(() => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (value, key) {
+      if (window.__full && this.name === 'chunks') throw new DOMException('full', 'QuotaExceededError');
+      return add.call(this, value, key);
+    };
+  });
+  const id = await start(page);
+  await page.waitForTimeout(2600);
+  await page.evaluate(() => { window.__full = true; });
+  await expect(page.getByRole('alert').filter({ hasText: 'Not saved on this device' })).toBeVisible({ timeout: 8000 });
+  const kept = await stored(page, id);
+  await page.waitForTimeout(1500);
+  await back(page);
+  await page.waitForTimeout(1000);
+  const after = await stored(page, id);
+  expect([after.stage, after.revision, after.parts]).toEqual(['recording', kept.revision, kept.parts]);
+  await page.evaluate(() => { window.__full = false; });
+  await page.goto(`/new?local=${id}`);
+  await expect(page.getByText(/^Interrupted · 0:0\d saved$/)).toBeVisible();
+  await button(page, 'Resume recording').click();
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await page.waitForTimeout(1500);
+  await button(page, 'Stop recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 25_000 }).toBe('stopped');
+  const done = await stored(page, id);
+  expect(done.parts[0].digest).toBe(kept.parts[0].digest); expect(done.parts.map(p => p.number)).toEqual([1, 2]);
+  await api.expectClean();
+});
+
+test('a recording from before this feature opens untouched, asks where audio goes, and resumes after what it has', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1]);
+  await page.waitForTimeout(1500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  // Made into what the published Site stores today when it is left: no report, cancelled, no destination kept.
+  await page.evaluate(async id => {
+    const db = await new Promise(resolve => { const r = indexedDB.open('lct_recorded_conversations', 2); r.onsuccess = () => resolve(r.result); });
+    // Then an M5 slice was one chunk.
+    const read = db.transaction('chunks').objectStore('chunks').index('recordingId').getAll(id);
+    const chunks = await new Promise(resolve => { read.onsuccess = () => resolve(read.result); });
+    const tx = db.transaction(['conversations', 'chunks'], 'readwrite'), store = tx.objectStore('conversations'), audio = tx.objectStore('chunks');
+    for (const chunk of chunks) audio.delete([id, chunk.segment, chunk.index]);
+    for (const segment of new Set(chunks.map(chunk => chunk.segment))) {
+      const own = chunks.filter(chunk => chunk.segment === segment).sort((a, b) => a.index - b.index);
+      audio.put({ ...own[0], index: 0, blob: new Blob(own.map(chunk => chunk.blob)) });
+    }
+    store.get(id).onsuccess = event => { const { resume, mapAttempts, ...record } = event.target.result; delete record.recording.recipients; store.put({ ...record, stage: 'cancelled' }); };
+    await new Promise(resolve => { tx.oncomplete = resolve; }); db.close();
+  }, id);
+  const before = await stored(page, id);
+  await page.goto(`/new?local=${id}`);
+  await expect(page.getByText(/^Interrupted · 0:\d\d saved$/)).toBeVisible();
+  await expect(page.getByText('The last')).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect((await stored(page, id)).revision).toBe(before.revision);
+  await button(page, 'Resume recording').click();
+  await page.locator('dialog').locator('input[type=checkbox]').check();
+  await page.locator('dialog').getByRole('button', { name: 'Resume recording' }).click();
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await page.waitForTimeout(1500);
+  await button(page, 'Stop recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 25_000 }).toBe('stopped');
+  const after = await stored(page, id), next = Math.max(...before.parts.map(p => p.number)) + 1;
+  expect(after.parts.map(p => p.number)).toEqual([...before.parts.map(p => p.number), next]);
+  for (const part of before.parts) expect(after.parts.find(p => p.number === part.number).digest).toBe(part.digest);
+  expect(await words(page)).toEqual([1, next]);
+  await api.expectClean();
+});
+
+test('a finished recording opens with Start, not Resume', async ({ page }) => {
+  test.setTimeout(60_000);
+  const api = await site(page); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2000);
+  await button(page, 'Stop recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 25_000 }).toBe('stopped');
+  await page.goto(`/new?local=${id}`);
+  await expect(button(page, 'Start session')).toBeVisible();
+  await expect(button(page, 'Resume recording')).toHaveCount(0);
+  await expect(page.getByText('Your microphone is off.')).toBeVisible();
+  await api.expectClean();
+});

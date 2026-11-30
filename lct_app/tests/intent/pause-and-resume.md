@@ -1,0 +1,13 @@
+# Leaving a recording pauses it; the same address resumes it
+
+Owner, 2026-11-30: "while it was recording I accidentally went back in the browser … can I have caching auto pause so resume is possible if I go back to the same url". Decision record: `docs/adr/2026-11-30-pause-on-leave-and-resume.md`.
+
+- **Leaving** a recording that is saved in this browser (Back, Forward, a link, reload, closing the tab) turns the microphone off at once, hands over the recorder's last data, and saves the stage as paused with everything a resume needs. A crash loses at most about a second: both engines store their audio at least once a second. The page still asks before it leaves a running recording, because an accidental Back would stop the microphone; it says that the recording pauses and can be resumed.
+- **Coming back** to the same address shows "Paused · m:ss saved" (or "Interrupted", when the last state was never saved), with words, map and audio, and Resume and Finish. The time is what the store acknowledged. Opening writes nothing and deletes nothing.
+- **Resume continues the same conversation.** Part numbers go on after every number that is stored or was begun, and the store refuses to write over a stored chunk. Times go on from the saved time, speaker names and the map stay, M5 speaker tracking goes on under the same session, and ids from another session never mean an earlier person. Map attempts and Soniox's time limit count what was already used.
+- **Words are never silently missing.** M5 slices saved without words are counted, with a button; Resume and Finish transcribe them first. Soniox cannot be given stored audio, so the gap is said. Finishing without them asks.
+- **The microphone never opens by itself.** Resume is a press. It goes to the destination that was agreed to for this recording; a different provider, or the M5 at another address, asks again, even if this browser once agreed to it.
+- **One writer.** Only one tab may resume, finish or write a conversation (Web Locks). Another tab shows it, says why it cannot, and takes over when the first is closed. Without Web Locks, the store's revision check still refuses the second writer.
+- **A failed save is never called saved.** What was stored before it is kept; on return the recording is "Interrupted" with the time that was stored.
+- **Ephemeral keeps nothing**, so leaving there warns, on browser Back too, and nothing is stored or resumable.
+- **Older records** (recording, cancelled, error) open the same way and resume if their audio came from a microphone recorder. Their used time is estimated from the stored chunks, never less than their words reach. A finished recording, an import, and a meeting are not resumable.

@@ -23,6 +23,11 @@
 //   is one id in every slice and tracker, and the dynamics view recognises it by that exact id.
 // - Every upload is marked `live_slice`, so the server can take a slice's text from an engine that copes
 //   with clips starting mid-sentence (Parakeet returns nothing for some of them).
+// - The recorder hands its data over every second, so a crash loses about a second, not a whole slice.
+// - leave() turns the microphone off at once and pauses. What was not transcribed by then stays to be done:
+//   resumeInfo() lists it, and a session made from it (recordingResume.js) goes on with the same part
+//   numbers, times and speakers, and transcribes those slices first. fillSaved() and finishSaved() do that
+//   without a microphone.
 // - A slice the server heard speech in (its diarization) but returned no text for is not dropped
 //   silently: it is retried at Stop, and stays a gap if it is still empty. The diarization is the
 //   only evidence of speech in a reply, so with speaker labels off an empty slice cannot be told from
@@ -34,6 +39,8 @@ import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 const DEFAULT_SLICE_MS = 6000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
+// How often a slice's recorder hands over what it has. The pieces of one slice are one file when put together.
+const RECORDER_CHUNK_MS = 1000;
 // How long to wait for a recorder's final data after asking it to stop.
 const RECORDER_STOP_MS = 5000;
 // The recording screen has no Cancel, so Stop must end in bounded time, as it does on the Soniox path
@@ -43,6 +50,8 @@ const RECORDER_STOP_MS = 5000;
 // last slice and the retries: a server that answers normally needs far less, so this only cuts in when
 // it hangs or cannot be reached.
 export const M5_FINALIZE_MS = 20_000;
+// Transcribing stored slices without a recording running: Stop's time, and more for each slice.
+const SAVED_SLICE_MS = 3000;
 const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
 // An empty reply counts as lost speech only when the server's diarizer heard at least this much talking
 // in the slice. Below it, a cough or a one-word reply would be reported as a gap.
@@ -98,6 +107,7 @@ export class M5TailnetLiveSession {
     onMetrics,
     onFailure,
     onMicStream,
+    resumeFrom = null,
   } = {}) {
     // An empty address means the default; anything else is kept as given so the health check can refuse it.
     this.url = typeof url === 'string' && url.trim() ? (normalizeTailnetUrl(url) || url.trim()) : DEFAULT_M5_TAILNET_URL;
@@ -108,9 +118,7 @@ export class M5TailnetLiveSession {
     Object.assign(this, { onStage, onAudio, onAudioChunk, onTranscript, onMetrics, onFailure, onMicStream });
 
     this.controller = new AbortController();
-    // Aborts the uploads: on cancel (through the controller), or when Stop's deadline gives up on them.
-    this.uploadController = new AbortController();
-    this.controller.signal.addEventListener('abort', () => this.uploadController.abort(), { once: true });
+    this.openUploads();
     this.sessionId = globalThis.crypto?.randomUUID?.() ?? null;
     this.trackingEpochs = new Map();
     this.stream = null;
@@ -132,8 +140,56 @@ export class M5TailnetLiveSession {
     this.chunksCompleted = 0;
     this.opening = null;
     this.stopping = null;
+    this.sliceStart = null;
+    this.left = false;
+    this.gaps = 0;
+    this.base = [];
+    if (resumeFrom) this.continueFrom(resumeFrom);
     // idle | connecting | microphone | recording | pausing | paused | resuming | finalizing | stopped | cancelled | error
     this.state = 'idle';
+  }
+
+  /** Aborts the uploads: on cancel (through the controller), on leaving, or when Stop's deadline gives up on them. */
+  openUploads() {
+    const uploads = new AbortController();
+    this.uploadController = uploads;
+    this.controller.signal.addEventListener('abort', () => uploads.abort(), { once: true });
+  }
+
+  continueFrom({ segment, segments, elapsedMs, transcript, base, gaps, pending, speakers }) {
+    this.sliceNumber = segment;
+    this.segments = [...segments];
+    this.elapsedOffsetMs = elapsedMs;
+    this.base = transcript.finalTokens.slice(0, base);
+    this.finalTokens = transcript.finalTokens.slice(base);
+    this.gaps = gaps;
+    if (speakers) {
+      this.sessionId = speakers.sessionId;
+      this.trackingEpochs = new Map(speakers.epochs.map((epoch, index) => [epoch, index]));
+    }
+    const stored = new Map(segments.map(item => [item.number, item]));
+    for (const { number, offsetMs } of pending) {
+      const part = stored.get(number);
+      if (part) this.untranscribed.add({ number, blob: part.blob, mimeType: part.mimeType, offsetMs });
+    }
+  }
+
+  /** Everything a later session needs to go on from here (recordingResume.js). */
+  resumeInfo() {
+    const running = this.sliceStart && !this.segments.some(item => item.number === this.sliceStart.number) ? this.sliceStart : null;
+    return {
+      v: 1, provider: 'm5_tailnet',
+      elapsedMs: Math.round(this.elapsedOffsetMs + (running && this.recorder ? Math.max(0, Date.now() - running.startedAt) : 0)),
+      segment: this.sliceNumber, base: this.base.length, gaps: this.gaps,
+      pending: [...[...this.untranscribed].map(({ number, offsetMs }) => ({ number, offsetMs })), ...(running ? [{ number: running.number, offsetMs: running.offsetMs }] : [])],
+      speakers: this.sessionId ? { sessionId: this.sessionId, epochs: [...this.trackingEpochs.keys()] } : null,
+    };
+  }
+
+  /** Puts every slice without words back in the queue. */
+  queueUntranscribed() {
+    this.failedSlices = [];
+    for (const slice of [...this.untranscribed].sort((a, b) => a.number - b.number)) this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
   }
 
   async start() {
@@ -156,7 +212,8 @@ export class M5TailnetLiveSession {
     this.attach(stream);
     this.state = 'recording';
     this.recordingStartedAt = Date.now();
-    this.onStage?.({ stage: 'recording', message: 'Recording with live M5 Tailnet transcription.', startedAt: this.recordingStartedAt, elapsedOffsetMs: 0 });
+    this.onStage?.({ stage: 'recording', message: 'Recording with live M5 Tailnet transcription.', startedAt: this.recordingStartedAt, elapsedOffsetMs: this.elapsedOffsetMs });
+    this.queueUntranscribed();
     this.beginSlice();
   }
 
@@ -195,6 +252,7 @@ export class M5TailnetLiveSession {
     const chunks = [];
     let chunkIndex = 0, recorder, finish;
     const offsetMs = this.elapsedOffsetMs, startedAt = Date.now();
+    this.sliceStart = { number, offsetMs, startedAt };
     this.slicePending = new Promise(resolve => { finish = resolve; });
     try {
       recorder = new MediaRecorder(this.stream, this.mimeType ? { mimeType: this.mimeType } : undefined);
@@ -232,7 +290,7 @@ export class M5TailnetLiveSession {
     };
     this.recorder = recorder;
     try {
-      recorder.start();
+      recorder.start(RECORDER_CHUNK_MS);
     } catch {
       this.recorder = null;
       finish();
@@ -350,11 +408,11 @@ export class M5TailnetLiveSession {
     const ordered = [...this.finalTokens, ...shifted].sort((a, b) => a.startMs - b.startMs);
     this.finalTokens = ordered.map((token, index) => {
       const text = token.text.replace(/^\n/, '');
-      return { ...token, text: index ? `\n${text}` : text };
+      return { ...token, text: index || this.base.length ? `\n${text}` : text };
     });
     this.onTranscript?.({
-      finalTokens: this.finalTokens,
-      finalText: this.finalTokens.map(token => token.text).join(''),
+      finalTokens: [...this.base, ...this.finalTokens],
+      finalText: [...this.base, ...this.finalTokens].map(token => token.text).join(''),
       partialText: '',
       partialTokens: [],
     });
@@ -364,7 +422,7 @@ export class M5TailnetLiveSession {
     if (!this.segments.length) return;
     const mimeType = this.segments[0].mimeType;
     const blob = this.segments.length === 1 ? this.segments[0].blob : new Blob(this.segments.map(s => s.blob), { type: mimeType });
-    this.onAudio?.({ blob, mimeType, complete, segments: [...this.segments], transcriptGaps: this.transcriptGaps });
+    this.onAudio?.({ blob, mimeType, complete: complete && this.segments.every(s => s.complete), segments: [...this.segments], transcriptGaps: this.transcriptGaps });
   }
 
   async pause() {
@@ -375,6 +433,28 @@ export class M5TailnetLiveSession {
     if (this.state !== 'pausing') return; // stopped or cancelled meanwhile
     this.state = 'paused';
     this.onStage?.({ stage: 'paused', message: 'Paused. Microphone off.', startedAt: Date.now(), elapsedOffsetMs: this.elapsedOffsetMs });
+  }
+
+  /**
+   * The page is going. The microphone is off when this returns; the promise settles when the recorder's last data has
+   * been handed over. Uploads end: what has no words yet is listed in resumeInfo().
+   */
+  leave() {
+    if (TERMINAL.has(this.state)) return Promise.resolve();
+    if (['idle', 'connecting', 'microphone'].includes(this.state)) { this.cancel(); return Promise.resolve(); }
+    if (this.state === 'filling') { this.uploadController.abort(); return Promise.resolve(); } // it was paused, and stays so
+    const wasRecording = this.state === 'recording';
+    if (wasRecording || this.state === 'resuming') this.state = wasRecording ? 'pausing' : 'paused';
+    this.left = true;
+    this.stopping = null;
+    const closed = wasRecording ? this.closeSlice() : Promise.resolve(this.slicePending);
+    this.releaseStream();
+    this.uploadController.abort();
+    return closed.then(() => {
+      if (TERMINAL.has(this.state)) return;
+      this.state = 'paused';
+      this.onStage?.({ stage: 'paused', message: 'Paused. Microphone off.', startedAt: Date.now(), elapsedOffsetMs: this.elapsedOffsetMs });
+    });
   }
 
   resume() {
@@ -394,6 +474,7 @@ export class M5TailnetLiveSession {
       }
       if (this.state !== 'resuming') { stopStream(stream); return; } // stopped or cancelled meanwhile
       this.attach(stream);
+      if (this.left) { this.left = false; this.openUploads(); this.uploadQueue = Promise.resolve(); this.queueUntranscribed(); }
       this.state = 'recording';
       this.onStage?.({ stage: 'recording', message: 'Recording with live M5 Tailnet transcription.', startedAt: Date.now(), elapsedOffsetMs: this.elapsedOffsetMs });
       this.beginSlice();
@@ -411,6 +492,7 @@ export class M5TailnetLiveSession {
   }
 
   async finish() {
+    if (this.left) { this.left = false; this.openUploads(); this.uploadQueue = Promise.resolve(); this.queueUntranscribed(); }
     this.state = 'finalizing';
     this.onStage?.({ stage: 'finalizing', message: 'Finishing the last M5 Tailnet transcription…', startedAt: Date.now() });
     let deadline;
@@ -419,14 +501,50 @@ export class M5TailnetLiveSession {
     this.releaseStream();
     await Promise.race([this.drainUploads(), expired]);
     clearTimeout(deadline);
-    if (this.controller.signal.aborted) return;
+    if (this.controller.signal.aborted || this.left) return; // cancelled, or the page is going: it stays paused
     // Whatever is still untranscribed is given up: any open request is cancelled, and each such slice is a gap.
     this.uploadController.abort();
-    this.transcriptGaps = this.untranscribed.size;
+    this.concludeGaps();
+  }
+
+  /** Checks the server and transcribes the stored slices, in bounded time. Resolves to how many are still without words. */
+  async transcribeStored() {
+    if (!this.untranscribed.size) return 0;
+    const health = await probeM5TailnetEndpoint(this.url, { token: this.token, signal: this.controller.signal });
+    if (!health.ok) throw new Error(health.message || 'M5 Tailnet STT could not be reached.');
+    this.recordingStartedAt ||= Date.now();
+    this.queueUntranscribed();
+    let timer;
+    const expired = new Promise(resolve => { timer = setTimeout(resolve, M5_FINALIZE_MS + SAVED_SLICE_MS * this.untranscribed.size); });
+    await Promise.race([this.drainUploads(), expired]);
+    clearTimeout(timer);
+    this.uploadController.abort();
+    return this.untranscribed.size;
+  }
+
+  /** Transcribes the stored slices of a paused recording. Nothing is recorded, and the recording stays paused. */
+  async fillSaved() {
+    if (this.state !== 'idle') return this.untranscribed.size;
+    this.state = 'filling';
+    return this.transcribeStored();
+  }
+
+  /** Ends a paused recording without opening the microphone. Slices that still have no words are its gaps. */
+  async finishSaved({ transcribe = true } = {}) {
+    if (this.state !== 'idle') return;
+    this.state = 'finalizing';
+    this.onStage?.({ stage: 'finalizing', message: 'Finishing the last M5 Tailnet transcription…', startedAt: Date.now() });
+    if (transcribe) { try { await this.transcribeStored(); } catch { /* unreachable: they stay gaps, which is said below */ } }
+    if (this.controller.signal.aborted) return;
+    this.concludeGaps();
+  }
+
+  concludeGaps() {
+    this.transcriptGaps = this.untranscribed.size + this.gaps;
     this.state = 'stopped';
     this.emitAudio(true);
     if (this.transcriptGaps) {
-      this.onFailure?.(new Error(`${this.transcriptGaps === 1 ? 'One part' : `${this.transcriptGaps} parts`} of this recording could not be transcribed, so the transcript has gaps. The audio is complete.`));
+      this.onFailure?.(new Error(`${this.transcriptGaps === 1 ? 'One part' : `${this.transcriptGaps} parts`} of this recording could not be transcribed, so the transcript has gaps. The audio is ${this.segments.every(s => s.complete) ? 'complete' : 'kept'}.`));
     }
     this.onStage?.({ stage: 'stopped', message: 'Recording finished (M5 Tailnet).', startedAt: Date.now() });
   }

@@ -4,7 +4,7 @@ const empty = () => ({ finalText: '', partialText: '', finalTokens: [], partialT
 
 /** Conversation lifetime; each resumed segment has its own bounded provider connection. */
 export class CloudConversationSession {
-  constructor({ SessionClass = RecordingSession, ...callbacks } = {}) {
+  constructor({ SessionClass = RecordingSession, resumeFrom = null, ...callbacks } = {}) {
     this.SessionClass = SessionClass;
     this.callbacks = callbacks;
     this.state = 'idle';
@@ -13,6 +13,24 @@ export class CloudConversationSession {
     this.transcript = empty();
     this.usedMs = 0;
     this.segmentNumber = 0;
+    this.gaps = 0;
+    if (resumeFrom) {
+      // A resumed conversation goes on with the next part number, after the time already used.
+      this.segments = [...resumeFrom.segments];
+      this.transcript = resumeFrom.transcript;
+      this.usedMs = resumeFrom.elapsedMs;
+      this.segmentNumber = resumeFrom.segment;
+      // Slices of another engine that were not transcribed stay without words here.
+      this.gaps = resumeFrom.gaps + resumeFrom.pending.length;
+    }
+  }
+  /** Everything a later session needs to go on from here (recordingResume.js). */
+  resumeInfo() {
+    return {
+      v: 1, provider: this.options?.transcribe ? 'soniox' : null,
+      elapsedMs: Math.round(this.usedMs + (this.captureStarted == null ? 0 : Math.max(0, Date.now() - this.captureStarted))),
+      segment: this.segmentNumber, base: this.transcript.finalTokens.length, gaps: this.gaps, pending: [], speakers: null,
+    };
   }
   stage(value) {
     this.state = value.stage;
@@ -78,12 +96,27 @@ export class CloudConversationSession {
   }
   emitAudio() {
     if (!this.segments.length) return;
-    this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments] });
+    this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments], ...(this.gaps ? { transcriptGaps: this.gaps } : {}) });
   }
   pause() {
     if (this.state !== 'recording') return Promise.resolve();
     this.pauseRequested = true;
     return this.current.stop();
+  }
+  /** The page is going: the microphone is off when this returns. The promise settles when the part is complete. */
+  leave() {
+    if (this.state === 'recording') return Promise.resolve(this.pause());
+    if (['idle', 'stopped', 'cancelled', 'error', 'paused'].includes(this.state)) return Promise.resolve();
+    if (this.state === 'finalizing') return Promise.resolve(this.current?.stop());
+    this.cancel();
+    return Promise.resolve();
+  }
+  /** Ends a paused recording that was opened from this browser. No microphone, and nothing is sent. */
+  finishSaved(options) {
+    this.options = options;
+    this.emitAudio();
+    this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation complete.' });
+    return Promise.resolve();
   }
   resume() {
     if (this.state !== 'paused') return Promise.resolve();

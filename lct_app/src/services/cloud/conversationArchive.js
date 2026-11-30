@@ -1,9 +1,12 @@
 import { saveLocalConversation } from './localConversationStore.js';
 
+// The store's own refusals say why; anything else gets the general sentence.
+const REFUSED = new Set(['archive_conflict', 'archive_chunk_exists']);
+
 /** One conversation owns its write queue; retries retain every uncommitted chunk. */
 export class ConversationArchive {
-  constructor(recording, { mode = 'local', write = saveLocalConversation, onStatus = () => {}, initial = null } = {}) {
-    this.mode = mode; this.write = write; this.onStatus = onStatus;
+  constructor(recording, { mode = 'local', write = saveLocalConversation, onStatus = () => {}, initial = null, addOnly = false } = {}) {
+    this.mode = mode; this.write = write; this.addOnly = addOnly; this.onStatus = onStatus;
     this.snapshot = { id: recording.id, recording, title: 'Recorded conversation', transcript: { finalText: '', partialText: '', finalTokens: [], partialTokens: [] }, map: null, stage: 'idle', segments: [], updatedAt: Date.now() };
     this.chunks = []; this.revision = 0; this.saved = 0; this.failed = false; this.running = null;
     this.expectedRevision = initial?.revision ?? null;
@@ -37,19 +40,19 @@ export class ConversationArchive {
       while (this.saved < this.revision && !this.failed) {
         const revision = this.revision, count = this.chunks.length, snapshot = this.snapshot;
         try {
-          this.expectedRevision = await this.write(snapshot, this.chunks.slice(0, count), this.expectedRevision);
+          this.expectedRevision = await this.write(snapshot, this.chunks.slice(0, count), this.expectedRevision, ...(this.addOnly ? [{ addOnly: true }] : []));
           this.chunks.splice(0, count); this.saved = revision;
           if (this.saved === this.revision) this.onStatus({ state: 'saved', at: Date.now(), ...(this.heldBack ? { audioLeftOut: true } : {}) });
         } catch (error) {
           // An imported original is the user's own file, still where they picked it. When this browser cannot store it,
           // the words and the map are saved without it, instead of being lost along with it, and the page says so and
           // offers to try again. A recording's audio exists nowhere else, so that still fails and waits for a retry.
-          if (error?.code !== 'archive_conflict' && this.chunks.length && this.snapshot.recording?.originalOnDevice) {
+          if (!REFUSED.has(error?.code) && this.chunks.length && this.snapshot.recording?.originalOnDevice) {
             this.heldBack = { chunks: this.chunks, segments: this.snapshot.segments };
             this.chunks = [];
             this.snapshot = { ...this.snapshot, segments: [], recording: { ...this.snapshot.recording, audioLeftOut: true } };
             continue;
-          } this.failed = true; this.onStatus({ state: 'error', message: error?.code === 'archive_conflict' ? error.message : 'Not saved on this device. Keep this tab open, download your files or retry browser saving.' }); }
+          } this.failed = true; this.onStatus({ state: 'error', message: REFUSED.has(error?.code) ? error.message : 'Not saved on this device. Keep this tab open, download your files or retry browser saving.' }); }
       }
     })();
     try { await this.running; } finally { this.running = null; }
