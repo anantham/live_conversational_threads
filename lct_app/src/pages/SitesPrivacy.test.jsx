@@ -48,6 +48,12 @@ describe("Sites privacy disclosure", () => {
     expect(container.textContent).toContain("An imported audio file is never sent to Soniox.");
   });
 
+  it("says that the recording, import and Settings pages check for the operator's own speech server, and what that sends", async () => {
+    await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
+    expect(container.textContent).toContain("check whether the operator’s own speech server answers your browser");
+    expect(container.textContent).toContain("The check contains no audio, text, key or cookie");
+  });
+
   it("routes a direct /privacy visit in Sites mode without a session provider", async () => {
     vi.stubEnv("VITE_SITES_MODE", "true");
     await act(async () => root.render(<MemoryRouter initialEntries={["/privacy"]}><AppRoutes /></MemoryRouter>));

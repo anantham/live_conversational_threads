@@ -15,6 +15,7 @@ import { getRecordingMapStatus, generateRecordingMap, configuredMapRoutes, getOr
 import { readCachedAudioTranscript, readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { useConversationArchive } from './useConversationArchive.js';
 import { useCloudTask } from './useCloudTask.js';
+import { useTailnetDefault } from './useTailnetDefault.js';
 
 // Seconds of audio a transcript covers, from its last token; null when unknown.
 function transcriptAudioSeconds(transcript) {
@@ -30,6 +31,7 @@ const BUSY_STAGES = ['preparing', 'authorizing', 'connecting', 'transcribing', '
 export function useAudioImport() {
   const archive = useConversationArchive(), location = useLocation(), navigate = useNavigate();
   const runtime = useSitesRuntime();
+  useTailnetDefault();
   const [file, setFile] = useState(null), [consentSelection, setConsentSelection] = useState(null), [backend, setBackend] = useState('openrouter');
   const [recording, setRecording] = useState(null), [audio, setAudio] = useState(null), [transcript, setTranscript] = useState(empty);
   const [map, setMap] = useState(null), [activity, setActivity] = useState(null), [error, setError] = useState('');
