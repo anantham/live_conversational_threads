@@ -13,7 +13,7 @@ import { readTranscriptFile } from '../services/cloud/pdfTranscriptReader.js';
 import { splitSourceIntoWindows } from '../services/cloud/longTranscriptPipeline.js';
 import { runGlanceDetailPipeline } from '../services/cloud/glanceDetailPipeline.js';
 import { runEpistemicAnalysis } from '../services/cloud/epistemicPipeline.js';
-import { withAuditSignals, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
+import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { clearBoundaryCorrections, formatBoundaryPreferencesForPrompt, loadBoundaryCorrections } from '../services/cloud/boundaryLearningStore.js';
 import { MAP_GUIDANCE_LIMIT } from '../services/cloud/sitesProviderPreferences.js';
 import { stageGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
@@ -93,6 +93,9 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
   const [runStopped, setRunStopped] = useState(false);
   const [served, setServed] = useState('');
   const [completedBundle, setCompletedBundle] = useState(null);
+  // Counts overviews replaced by their coverage re-ask: the canvas starts afresh on a replacement, because its
+  // drill-down path and selection name nodes of the map it replaces.
+  const [overviewVersion, setOverviewVersion] = useState(0);
   const [showLiveCanvas, setShowLiveCanvas] = useState(true);
   const [detail, setDetail] = useState('all');
   const [learnedCorrections, setLearnedCorrections] = useState(() => loadBoundaryCorrections());
@@ -154,7 +157,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     return () => window.clearInterval(timer);
   }, [running]);
 
-  useEffect(() => () => { abortRef.current?.abort(); epistemicRef.current?.abort(); }, []);
+  // Bumping the run id also keeps a reply that arrives after the panel is gone from becoming the next transcript's map.
+  useEffect(() => () => { runIdRef.current += 1; abortRef.current?.abort(); epistemicRef.current?.abort(); }, []);
 
   function appendLog(text) {
     const stamp = formatElapsed(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)));
@@ -177,6 +181,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     setPipelineError('');
     setRunStopped(false);
     setProgress({ phase: 'starting' });
+    // Whether a coverage re-ask has been sent: names listed from then on are its reply's, not the first overview's.
+    let reaskSent = false;
     try {
       const combinedGuidance = [baseGuidance, learnedNote].filter(Boolean).join('\n\n').slice(0, MAP_GUIDANCE_LIMIT);
       const result = await runGlanceDetailPipeline({
@@ -221,7 +227,13 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
             return;
           }
 
+          // A refused overview is not part of any map: its streamed names go at once, before the wait for its re-ask.
+          if (event.phase === 'glance_refused') { setLiveNodes([]); return; }
           setProgress(event);
+          reaskSent = event.phase === 'glance' && Boolean(event.reasking);
+          // Names streamed by one overview reply do not belong to another: drop them when a re-ask starts or is discarded.
+          if (reaskSent || event.phase === 'overview_kept') setLiveNodes([]);
+          if (event.replaces) setOverviewVersion(v => v + 1);
           if (event.phase === 'skeleton') {
             const count = event.partialBundle?.graph_data?.length || 0;
             appendLog(`✓ Overview ready (${count} skeleton nodes${event.model ? ` via ${event.model}` : ''}).`);
@@ -233,7 +245,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
             appendLog(`✓ Map complete (${count} validated nodes).`);
             setStreamStats(null);
           }
-          if (event.partialBundle) publishBundle(event.partialBundle);
+          if (event.partialBundle && runIdRef.current === runId) publishBundle(event.partialBundle);
         },
       });
       publishBundle(result.bundle);
@@ -258,9 +270,11 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           .finally(() => { if (epistemicRef.current === epistemicController) epistemicRef.current = null; });
       }
     } catch (cause) {
-      setProgress(current => ({ ...current, phase: 'stopped' }));
+      setProgress(current => ({ ...current, phase: 'stopped', stoppedIn: current.phase }));
       setRunStopped(true);
       setStreamStats(null);
+      // Stopped during the re-ask: the first overview is the map, so names the unused reply streamed go.
+      if (reaskSent) setLiveNodes([]);
       if (cause?.name === 'AbortError') {
         appendLog('Cancelled by user.');
         setPipelineError('Pipeline cancelled. The overview and any detailed topics are preserved in your partial map.');
@@ -281,20 +295,26 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     }
   }
 
+  // An overview of this run is on the page, also when the run stopped before its first detail call.
+  const overviewIn = Boolean(progress?.reasking)
+    || ['skeleton', 'overview_kept', 'detail', 'done'].includes(progress?.phase === 'stopped' ? progress.stoppedIn : progress?.phase);
   const percent = !progress ? 0 : progress.phase === 'done' ? 100
     : progress.totalSegments ? 10 + Math.round(90 * (progress.completedSegments || 0) / progress.totalSegments)
-      : ['skeleton', 'detail'].includes(progress.phase) ? 10 : 0;
-  const progressText = !progress ? '' : {
+      : overviewIn ? 10 : 0;
+  const overviewReady = `Overview ready${progress?.model ? ` (${progress.model})` : ''}.`;
+  const progressText = !progress ? '' : progress.reasking && progress.phase !== 'stopped' ? 'Overview ready. Asking once more about the turns it left out…' : {
     starting: 'Starting…',
     glance: 'Reading the whole conversation for its overview: topics, themes and arcs…',
-    skeleton: `Overview ready${progress.model ? ` (${progress.model})` : ''}. Preparing detail…`,
+    skeleton: `${overviewReady} Preparing detail…`,
+    overview_kept: `${overviewReady} Preparing detail…`,
     detail: progress.totalSegments
       ? `Detailing topic group ${(progress.segmentIndex ?? 0) + 1} of ${progress.totalSegments}: ${(progress.topics || []).slice(0, 3).join(', ')}${(progress.topics || []).length > 3 ? '…' : ''}`
       : 'Detailing topics…',
     done: `Map complete${served ? ` via ${served}` : ''}.`,
     stopped: progress.totalSegments
       ? `Stopped after ${progress.completedSegments || 0} of ${progress.totalSegments} topic groups. The overview is kept.`
-      : 'Stopped before the overview finished.',
+      : progress.reasking ? 'Stopped while asking again about the turns the overview left out. The overview is kept.'
+        : overviewIn ? 'Stopped before detail started. The overview is kept.' : 'Stopped before the overview finished.',
   }[progress.phase] || '';
 
   return (
@@ -363,7 +383,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       <label className="flex items-start gap-3 text-sm leading-6">
         <input type="checkbox" className="mt-1" checked={consent} disabled={running || !status?.enabled}
           onChange={event => setConsentRoutes(event.target.checked ? routes : null)} />
-        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript once for the overview{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}.
+        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript for the overview, and again if the first reply is rejected or leaves turns out{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}. If a provider refuses a request, the same content goes to the next one listed.
       </label>
 
       <div className="flex flex-wrap gap-2">
@@ -437,7 +457,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
               </div>
               {showLiveCanvas && (
                 <div className="relative flex h-[480px] flex-col overflow-hidden rounded-lg border border-slate-200 bg-[#fbfaf7]">
-                  <LiveConversationGraph bundle={liveCanvasBundle} recording={running} />
+                  <LiveConversationGraph key={overviewVersion} bundle={liveCanvasBundle} recording={running} />
                 </div>
               )}
             </div>
@@ -479,7 +499,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
 
       {completedBundle && !running && (
         <MapAuditPanel source={parsed.source} bundle={completedBundle} routes={routes}
-          onBundleChange={bundle => publishBundle(withAuditSignals(latestBundleRef.current || bundle, bundle.audit_signals))} />
+          onAuditChange={update => publishBundle(update(latestBundleRef.current || completedBundle))} />
       )}
 
       {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. This

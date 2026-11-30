@@ -32,11 +32,16 @@ export function formatVisitClock(seconds) {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-function utteranceIdsOf(node) {
-  const fromRef = node?.source_ref?.utterance_ids;
-  if (Array.isArray(fromRef) && fromRef.length) return fromRef.map(String);
-  if (Array.isArray(node?.utterance_ids) && node.utterance_ids.length) return node.utterance_ids.map(String);
-  return [];
+// .threads files are untrusted: only non-blank strings and numbers are ids (String() on an object can throw).
+const citationIds = (ids) =>
+  ids.filter((uid) => (typeof uid === "string" && uid.trim() !== "") || typeof uid === "number").map(String);
+
+/** The utterance ids a node cites: `source_ref.utterance_ids`, else the legacy top-level `utterance_ids`. */
+export function utteranceIdsOf(node) {
+  // Filter before choosing, so a modern list holding only invalid ids does not hide valid legacy ones.
+  const fromRef = Array.isArray(node?.source_ref?.utterance_ids) ? citationIds(node.source_ref.utterance_ids) : [];
+  if (fromRef.length) return fromRef;
+  return Array.isArray(node?.utterance_ids) ? citationIds(node.utterance_ids) : [];
 }
 
 /**
@@ -347,6 +352,9 @@ export function buildSpatialLandscape(nodes, bundle, speakerDisplayNames = {}) {
     unfiledIds,
     topLevel,
     lenses,
+    // The canonical transcript, for ranking a node's key lines (rankedEvidence.js).
+    utterances,
+    utteranceIndex,
   };
 }
 

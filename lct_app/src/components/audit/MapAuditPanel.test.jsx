@@ -26,7 +26,7 @@ let root, host;
 beforeEach(() => { globalThis.IS_REACT_ACT_ENVIRONMENT = true; host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 const built = { ...bundle, built_by: [{ backend: 'anthropic', model: 'claude-x' }] };
-const view = props => act(() => root.render(<MapAuditPanel source={source} bundle={built} onBundleChange={() => {}} {...props} />));
+const view = props => act(() => root.render(<MapAuditPanel source={source} bundle={built} onAuditChange={() => {}} {...props} />));
 const buttonNamed = name => [...host.querySelectorAll('button')].find(b => b.textContent === name);
 
 describe('MapAuditPanel', () => {
@@ -47,24 +47,32 @@ describe('MapAuditPanel', () => {
   });
 
   it('records accept and dismiss decisions on pending findings', () => {
-    const onBundleChange = vi.fn();
+    const onAuditChange = vi.fn();
     const audited = { ...built, audit_signals: [{ id: 'f1', source: 'audit', kind: 'missed', point_kind: 'reversal',
       note: 'Switched to email.', utterance_ids: ['utterance-0002'], decision: 'pending' }] };
-    view({ routes: [claude, gemini], bundle: audited, onBundleChange });
+    view({ routes: [claude, gemini], bundle: audited, onAuditChange });
     act(() => buttonNamed('Accept').click());
-    expect(onBundleChange.mock.calls[0][0].audit_signals[0].decision).toBe('accepted');
+    act(() => buttonNamed('Dismiss').click());
+    // Each change is applied to whatever the latest map is, not to the map that was rendered.
+    const newer = { ...audited, executive_summary: 'Edited since.' };
+    for (const [i, decision] of [[0, 'accepted'], [1, 'dismissed']]) {
+      const changed = onAuditChange.mock.calls[i][0](newer);
+      expect(changed.executive_summary).toBe('Edited since.');
+      expect(changed.audit_signals[0].decision).toBe(decision);
+    }
   });
 
   // The audited map is not saved yet; the import page records its quality row when the user saves it.
-  it('passes the audited map on without writing a quality-ledger row for the unsaved map', async () => {
-    const onBundleChange = vi.fn();
-    const audited = { ...built, audit_signals: [] };
+  it('passes the new findings on without writing a quality-ledger row for the unsaved map', async () => {
+    const onAuditChange = vi.fn();
+    const found = { id: 'f1', source: 'audit', kind: 'missed', decision: 'pending' };
+    const audited = { ...built, audit_signals: [found] };
     auditMock.run = vi.fn(async () => audited);
-    view({ routes: [claude, gemini], onBundleChange });
+    view({ routes: [claude, gemini], onAuditChange });
     act(() => [...host.querySelectorAll('label')].find(l => /I have permission/.test(l.textContent)).querySelector('input').click());
     await act(async () => { buttonNamed('Run audit').click(); });
     expect(auditMock.run).toHaveBeenCalledTimes(1);
-    expect(onBundleChange).toHaveBeenCalledWith(audited);
+    expect(onAuditChange.mock.calls[0][0]({ ...built, epistemic: {} })).toEqual({ ...built, epistemic: {}, audit_signals: [found] });
     expect(recordQualitySnapshot).not.toHaveBeenCalled();
     auditMock.run = null;
   });
