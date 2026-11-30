@@ -60,14 +60,20 @@ describe("threads artifact contract", () => {
     expect(selectMediaRef(bundle.media_refs)).toBeNull();
     expect(buildMediaSeekUrl(ref, 10)).toBeNull();
   });
-  it.each([["sourceName"], ["driveFileId"]])("takes %s from this save, else from what is stored, else from the fallback", (key) => {
+  it.each([["sourceName"], ["driveFileId"]])("takes %s from this save, else from what is stored, else (nothing stored) from the fallback", (key) => {
     const from = (given, existing, fallbackSource) =>
-      buildThreadsLibraryRecord(artifact(), { [key]: given, existing: existing && { [key]: existing }, fallbackSource: fallbackSource && { [key]: fallbackSource } })[key];
+      buildThreadsLibraryRecord(artifact(), { [key]: given, existing: existing === null ? null : { [key]: existing }, fallbackSource: fallbackSource && { [key]: fallbackSource } })[key];
     expect(from("given", "stored", "opened")).toBe("given");
     expect(from("", "stored", "opened")).toBe("stored");
     expect(from("", null, "opened")).toBe("opened");
-    expect(from("", "", "opened")).toBe("opened");
+    expect(from("", "", "opened") || "").toBe(""); // stored without one: the fallback belongs to the copy before it
     expect(from("", null, undefined) || "").toBe("");
+  });
+
+  it("never mixes the fallback into a stored copy that came from elsewhere", () => {
+    const fallbackSource = { sourceName: "drive.threads", driveFileId: "drive-file" };
+    const record = buildThreadsLibraryRecord(artifact(), { existing: { sourceName: "local.threads" }, fallbackSource });
+    expect([record.sourceName, record.driveFileId]).toEqual(["local.threads", undefined]);
   });
 
   it("flattens flat and chunked graph data without dropping nodes", () => {

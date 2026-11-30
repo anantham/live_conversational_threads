@@ -234,6 +234,20 @@ test('an edit keeps the file name and Drive link another tab stored, and gives i
   expect(await origin()).toEqual(['edited again', 'first.threads', 'first-file']);
 });
 
+// Otherwise a visit to the Drive link would open the local file's copy as if it were the Drive one.
+test('an edit does not put its Drive link on a local file opened in its place', async ({ context, baseURL }) => {
+  const [first, second] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  const save = (page, edit, options) => page.evaluate(([e, o]) => window.library.rememberThreadsArtifact(window.map(e), o).then(() => {}), [edit, options]);
+  const opened = { sourceName: 'drive.threads', driveFileId: 'drive-file' };
+  await save(first, 'opened', opened);
+  await second.evaluate(() => window.library.removeThreadsLibraryRecord('map-1'));
+  await save(second, 'opened', { sourceName: 'local.threads' });
+  await save(first, 'edited', { fallbackSource: opened });
+  const record = await stored(first);
+  expect([record.bundle.edit, record.sourceName, record.driveFileId]).toEqual(['edited', 'local.threads', undefined]);
+  expect(await first.evaluate(() => window.library.getThreadsLibraryRecordByDriveFileId('drive-file'))).toBeNull();
+});
+
 test('a save asks what to give when its write runs, not when it was asked for', async ({ context, baseURL }) => {
   const [first, second] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
   const writing = first.evaluate(async () => {
