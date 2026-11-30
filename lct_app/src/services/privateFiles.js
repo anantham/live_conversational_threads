@@ -1,6 +1,9 @@
 const TIMING_KEY = "lct.private_files_timing.v1";
 const SAFE_TYPES = new Set(["application/octet-stream", "application/json", "application/pdf", "text/plain", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"]);
 
+// The Worker's limit for one private file (sites/storagePolicy.js), known before anything is sent.
+export const PRIVATE_FILE_MAX_BYTES = 2 * 1024 * 1024;
+
 export function uploadType(file) {
   const type = (file.type || "application/octet-stream").split(";")[0].trim().toLowerCase();
   return SAFE_TYPES.has(type) ? type : null;
