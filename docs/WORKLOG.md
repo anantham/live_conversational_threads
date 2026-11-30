@@ -1,3 +1,12 @@
+## 2026-11-30 20:26 IST — The finished map is held back once the panel is gone, and the merge of #289 (PR #281)
+
+Owner, in this session: "Yes, fix it" (the hole recorded at 19:32 today).
+
+- `lct_app/src/pages/SitesTranscriptImport.jsx` (`178a90bf`): the result is not published, and no lens pass starts, when the run id is no longer this panel's. The partial maps already had that check.
+- Tests: page file 35 to 39. The panel is closed as the first and as the second of a run's three finished maps arrives, and before the last detail is answered; one test holds that an open panel gets all three. Only the close at the second fails on the old code. 149 of 149 with the pipeline and #294 budget page files. 110 deliberate breaks (the 107 of 19:32 and 3 new) each fail a test.
+- Merge of `main` `74f962a2` (`647a2bf9`): clean here, no app file changed on both sides; no line of `ISSUES.md`, `WORKLOG.md` or `docs/adr/INDEX.md` missing. Full suite on the merged code, three runs: 2839 of 2840 each (`publicDrive`: the sandbox refuses a local port). Lint 0 errors; app and Sites builds ok. Before the merge, one of three runs also failed one `SitesNewConversation` case ("offers Explore map beside Start…", a call count); its file passed six of six runs alone. The cause is not established; this PR does not touch that page.
+- **Free-model reviews, continued (advisory).** Read in full against the pass mark: `nemotron-3.5-lightning` caught 2 of 5 planted bugs and `nemotron-3-ultra` 3 of 5, both with false High or Critical findings on the real code in 2 or 3 of 3 runs: both fail. `particle-1` is unfinished (rate limits). Nothing else held up. The gate is still open for everything after `2c59b936`. No paid calls: the key's usage did not change.
+
 ## 2026-11-30 19:32 IST — Names of an overview refused twice, and the merge of #291, #297 and #298 (PR #281)
 
 Asked for by the session that owns the task, relaying the owner ("Yes, fix #281": these two items only).
