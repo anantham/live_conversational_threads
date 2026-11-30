@@ -1,4 +1,5 @@
 // Test intent: tests/intent/library-save-order.md
+import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { test, expect } from '@playwright/test';
