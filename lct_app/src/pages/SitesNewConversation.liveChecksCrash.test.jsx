@@ -49,6 +49,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ enabled: false, configured: false }), { status: 200 })));
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   await act(async () => root.render(<MemoryRouter initialEntries={[`/new?local=${id}`]}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /></SitesRuntimeContext.Provider></MemoryRouter>));
+  // The tags are collapsed until asked for.
+  await act(async () => bar().querySelector('button[aria-expanded]').click());
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 

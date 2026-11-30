@@ -6,6 +6,41 @@
 - **A comment in `fluidaudio-stt/main.swift` says browsers send at most 20 MiB (OPEN, text only).** Not touched here: the file is the speech server's.
 - **Someone who chose Soniox alone gets the M5 for files (owner's rule, stated here).** It is named in the agreement.
 
+## 2026-11-29 — Left open by the review of the overview re-ask (PR #281)
+
+A fresh Claude review read `1b144d99` (reported by the session that ran it: no P1). The findings the owner approved fixing are fixed in PR #281. These are open. None blocks the PR.
+
+- **A 429 at the shared limit is retried for about 300 s (checked).** A first overview call refused because the shared attempt limit is reached waits out the whole admission backoff, which cannot help. It cannot fail at once: with the attempt limit on, the Worker sends one code (`attempt_limit`) and one message for "limit reached", "every slot is busy" and "another attempt just started" (`lct_app/sites/openRouter.js:51` and `:387`), and the browser client drops the code and the text of that 429 (`failure()` in `lct_app/src/services/cloud/openRouterClient.js`). Detail calls behave the same. The shared-budget 429s that #294 added carry their own codes and are not retried on an overview. Next step: give the limit its own code in the Worker, pass it through the client, and fail at once on it.
+  - **The waits add up (reviewer, fake timers; the figures were recomputed here from the backoff and pacing).** If every call after an accepted first overview gets a 429, the coverage re-ask waits out its whole admission budget and the first detail call then waits out its own: 656 s and 29 requests before the run stops, against about 300 s on `main`. "About 300 s" above is one call's wait.
+- **Decided 2026-11-30 (owner: "keep it"): an overview that arrives after the cancel is kept when detail is on.** Implemented in PR #281: a run with detail on shows it and rejects with it as its partial map; an overview-only run still does not use it. The owner was asked with the history (`main` kept it with detail on; `1262cbe8` discarded it). It cannot be reached by a click in the browser as far as a probe shows: see the WORKLOG entry of that day. A cancel that does stop the request still loses an overview the provider may bill for.
+- **Where the import consent line is not exact (checked by reading).** Owner's wording, kept as approved.
+  - It undercounts detail: a topic group whose reply is refused is sent once more, and one cut off at the output limit is sent again in halves.
+  - "Refuses" is narrower than it reads: the Worker moves on only for HTTP 401, 403, 404 and 429, and for 503 only between models of the OpenRouter route. Any other refusal ends the request.
+  - "The next one listed" can be another model of the same provider, which the line does not list. After a 401 or 403, routes with the same key are skipped, and a route on the Site's key is passed over when the shared budget cannot cover it. The last route listed has no next.
+  - For a route on the Site's OpenRouter key, the page shows neither the model nor its fallback models, so "the next one listed" has no list there (reported by the reviewer, read here; already on `main`).
+  - It does not say that the owner's guidance from Settings goes with each request; only learned preferences are shown on the page (reported by the reviewer, read here; already on `main`).
+- **`budget_busy` on an overview (owner decision).** #294 shows it at once on the overview ("This matches the admission refusal, as asked"). This PR makes admission refusals on an overview wait, so the two no longer match. The merge kept what `main` tests: `budget_busy` is still shown at once, and on a coverage re-ask it keeps the first overview. The alternative is to wait it out as detail segments do: drop `isSharedBudgetBusy` from the check in `glanceWithReask` and change the tests that pin it.
+  - **A run can be refused `budget_busy` by its own reservation (by reading only, not run).** A site-key call whose provider reports no cost is never settled (`reconcileSharedBudget` in `lct_app/sites/openRouter.js`), so its full reservation counts as held for five minutes, longer than a Worker can run (`held`, `heldOnly` in `lct_app/sites/sharedBudget.js`). If the budget has no room for a second one, a re-ask soon after is refused `budget_busy`. After a refused overview that fails the map; on a coverage re-ask the first overview is kept. This belongs to the same decision.
+  - **`lct_app/sites/README.md:101` says the browser waits on `budget_busy` and tries again.** That is true only of detail segments. Correct it with the decision.
+- **The stop alert is untrue before the first overview (checked by reading; already on `main`).** A cancel before any overview shows "The overview and any detailed topics are preserved in your partial map" beside the correct "Stopped before the overview finished".
+- **Overview-only runs end on "Preparing detail…" at 10% (checked by reading; already on `main`).** With detail set to "Overview only" the pipeline sends no `done` event.
+
+Confirmed by the second fresh Claude review (it read `eb2e63d4`; reported by the session that ran it: GO, no P1 or P2):
+
+- Regenerating while drilled into the live canvas shows "No nodes at this level yet" (already on `main`). The canvas key (`overviewVersion`) changes when an overview is replaced, not when a new run starts, so a new run keeps the old drill-down (cause by reading, not reproduced here).
+- The rule for keeping the second overview counts uncovered turns only, so a worse map that covers one more turn wins.
+
+Found while fixing that review's findings, left as it is:
+
+- A run stopped before any overview (by an error or a cancel in the first call, or while a refused overview is asked again) keeps the names that call streamed in "Live nodes emerging" and on the draft canvas, beside "Stopped before the overview finished" (checked by reading; the first-call case is already on `main`). A test pins the first-call case as it is. **Narrowed 2026-11-30:** an overview that is refused twice no longer leaves its names. A re-ask of a refused overview that ends in a provider error, a cut-off reply or a cancel still does; tests pin those as they are.
+- **A finished map can reach the page after the panel is gone, in a window of 4 microtasks (OPEN, owner decision; reproduced; already on `main`).** `publishBundle(result.bundle)` in `SitesTranscriptImport.jsx` is not behind the run-id check that the partial maps have. Unmounting at microtask 0 to 60 after the last detail reply published the finished map at 4 of 61 timings (3 to 6); with `if (runIdRef.current === runId)` before it, at none. Unmounting by a timer, as a click is, gave 0 of 40. Found by free OpenRouter models (`nemotron-3.5-lightning`, `particle-1`), confirmed with a probe.
+
+Reported by the first reviewer, not checked for this entry:
+
+- A rejected reply can hold one of the Worker's two slots for up to 300 s, so its own re-ask can wait that long.
+- The import page's intro says "One overview call reads the whole conversation".
+- A copy saved while the re-ask runs stays the first overview until it is saved again.
+
 ## 2026-11-29 — Left open after merging `codex/anthropic-sites` `bcba7a5d` (shared budget, OpenRouter audio, live speaker tracking, M5 speech server)
 
 What was fixed is in `docs/WORKLOG.md` (2026-11-29 19:03 IST). These are not fixed. Sources: the seventh review (one Gemini round, packet `61c4415c…`, and six lenses of agents, each finding challenged by a skeptic), a second agent review of the budget fixes (three lenses), and two rounds of source mutation against the budget tests.
@@ -3471,6 +3506,20 @@ Found by five read-only reviewers over 9f047a1e..173f8f2c plus main/CI commits; 
 ## 2026-11-27 — Resolved: the account panel has no Escape-to-close (entry of 2026-11-05)
 - **Fix:** branch `fix/panel-escape-share-credentials`. Escape pressed inside the panel closes it and returns focus as the × does; neither the map nor the node-detail drawer sees that Escape. See WORKLOG 2026-11-27.
 
+### 2026-11-27 — A crafted `.threads` file can crash the viewer through values whose string conversion throws
+
+- **What:** found by the Codex review of PR #280 (round 2), reproduced by the reviewer and confirmed by reading the code. A citation id such as `{"toString": null}` in `source_ref.utterance_ids` passes the v2 validator and then throws in `lct_app/src/components/graphProvenance.js` (`directUtteranceIds` → `nonEmptyId`, around line 51) during provenance enrichment, before the landscape renders. A node `id` of that shape throws in `buildSpatialLandscape` (`String(node.id)`), and an object `node_name` throws when the card renders it as a React child. PR #280 made `utteranceIdsOf` in `spatialLandscapeModel.js` and the key-line ranker safe; these three paths predate it.
+- **Impact:** a malicious or corrupt shared file shows a crashed viewer instead of an error. No data is exposed. Ordinary generated maps never produce these values.
+- **Blocker:** no.
+- **Next step:** reject non-string ids and names in the `.threads` validator (one place), rather than guarding each consumer.
+
+### 2026-11-27 — The landscape's speaker hairline and lens quotes never show display names
+
+- **What:** found while fixing the same bug in PR #280's key lines (Codex review round 3). `ThreadsViewer` builds `speakerDisplayNames` with `buildSpeakerDisplayNames`, which returns a `Map`, but `speakerHairline` in `SpatialLandscapeCanvas.jsx` (`speakerDisplayNames?.[s.id]`, around line 32) and `canonicalQuoteFor` in `spatialLandscapeModel.js` (around line 117) index it like a plain object, so they always fall back to the raw speaker id.
+- **Impact:** a speaker named in the file shows as `SPEAKER_01` (or similar) in the card's speaker hairline and in lens quotes. Part of the "Naming" item in the 5 November UX plan.
+- **Blocker:** no.
+- **Next step:** read names through `speakerDisplayName(names, id)` from `services/speakerDisplay.js` in both places, with a test that passes the real Map.
+
 ## 2026-11-27 — Lower-tier review findings: status after fix/review-lower-tier
 
 Follow-up to the 2026-11-25 lower-tier list. Fixed on `fix/review-lower-tier`, each with a test that failed first: cost undercount and the "Reported by provider" headline; the double-click publish test; `halve()` retry state, nested topics, admission retries vs the stale-slot hold, a bad `mergeDetail` dropping later successes; the map audit skipping end-of-call gaps; ADR-073 higher-tier overview ranges (now ignored and counted, as the ADR says); all four streaming items; publishing a partial map after a stopped run; the key store tested with real Web Crypto; the unused windowed pipeline removed; the Privacy wording on stored keys; moved-doc links; the nightly STT runner pin; duplicated usage parsing; edge refusals labelled `edge_field` instead of the catch-all; the model-privacy comment; Node 25+ localStorage in tests.
@@ -3597,3 +3646,50 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Candidate cause for the intermittent leave-warning test failures (OPEN, read from code, not measured).** Another session logged them the same day on `fix/release-test-timeout`; this branch saw the same two Explore tests and "confirms replacement after transcript-only failure" fail once in a loaded full run and pass when run alone. All three assert that `window.confirm` is called, and the page asks only while `archive.status.state !== 'saved'` (`warnBeforeLeaving` and `requestRecording` in `SitesNewConversation.jsx`). The tests record with the default "save in this browser" setting and a mocked store that resolves at once, so on a slow machine the archive may already be `saved` when the click lands, and no warning is due. If that is the cause the guard is not being skipped; the tests should record in ephemeral mode or wait on the status they assume. Next step: log `archive.status.state` at the click under artificial delay.
 - **An open page did not see a provider order changed in another tab (FIXED here).** Saved keys were already shared between tabs by `BroadcastChannel`; the preference order was read once when the page loaded, so a recording page left open kept using the old order until reload. `SitesRuntimeProvider.jsx` now follows the browser's `storage` event.
 
+## 2026-11-29 — Key lines: ranking limits left as they are (PR #280; the rule is the owner's)
+
+From a fresh reviewer's read of `4167a501`, relayed by the coordinating session. None is changed in #280.
+
+- **Scripts without spaces.** Words are split on spaces, so a Chinese, Japanese or Thai sentence counts as one word and is dropped as filler; a map in such a language shows no key lines. Reproduced with a Japanese sentence. Next step: `Intl.Segmenter` for counting and overlap, or a character threshold; the owner chooses.
+- **Spread beats salience.** The first pass skips any line within two turns of a chosen one, so two asides further away can take the places of two core lines next to the strongest. Reproduced. It follows from the approved rule (spread on the first pass, fill only when short). Next step: the owner decides whether spread should apply only among lines of equal salience.
+- **Weak line on the sample.** The second arc of `overlapping.threads` leads with "So, should I move to the next question or?". It has nine words, so it is not filler. Reproduced on the sample. Next step: owner, with the two above.
+
+## 2026-11-29 — Landscape model problems already on main (found in the review of PR #280)
+
+Measured on this branch with main's `buildSpatialLandscape` bundled on its own (Node 26, machine at load about 78). Blocker: no. Not changed in #280.
+
+- **Hostile utterance rows crash the viewer.** `utterances.map((u) => String(u.id))` throws on a `null` row and on an id whose string conversion throws (both reproduced). Same class as the 2026-11-27 entry on crafted `.threads` files, and the same next step: reject them in the validator.
+- **A long chain of uncited nodes is quadratic.** `descendantCitations` walks the whole chain again for every node: 2,500 nodes took 1.7 s, 5,000 took 7.3 s and 10,000 took 32.7 s, with only the last node citing anything. The reviewer measured 26.6 s at 20,000; mine was not run to the end. A chain whose every node cites takes 0.15 s at 20,000. Impact: a crafted or degenerate file freezes the tab. Next step: collect citations bottom-up once.
+- **`formatVisitClock(1e12)` gives `277777777:46:40`.** Reproduced. An absurd time in a file shows as an absurd clock. Next step: treat times beyond some limit (say 24 h) as no time, here or in the validator.
+
+## 2026-11-29 — Drilling into a landscape card drops keyboard focus (already on main)
+
+- **What:** pressing Enter on a card's title or "N inside" replaces the cards, so focus falls to the page body; Escape back up leaves it there too. Seen in the browser on #280's branch; `drillInto` and `stepUp` are unchanged there.
+- **Impact:** a keyboard or screen-reader user starts again from the top of the page after every step. Blocker: no.
+- **Next step:** after a drill, focus the first new card's title; after a step up, the card drilled from.
+
+## 2026-11-29 — Key lines: limits left after the collapse (PR #280)
+
+Reported by a fresh reviewer of `82ad73e2` through the coordinating session, unless marked seen here. None blocks; none is fixed in #280.
+
+- **Hover to no hover.** If a device flips to `hover: none` while focus is on a key line, the lines go behind the closed button and focus is lost. Next step: open that card's button when its card holds focus.
+- **Arrow-key paging drops focus.** Paging past the last card replaces the focused card (already on main, the same class as drilling in, above). Next step: the one named there.
+- **Phones: an opened card stays open** after paging away and back; only the button closes it. Next step: owner, whether paging should close it.
+- **Held top on a short window.** At 1280x700 holding the top can push an opened card's last rows below the fold where centring would have fitted them. Next step: let the top rise by only as much as the card needs, and only for keyboard opens.
+- **Opening the source panel moves the stage**, because its width changes and the held top lets go. Seen here. Next step: none unless it bothers someone; the cards reflow at the same time.
+- **`useHeldTop` reads the computed style on every render** while nothing is held. Cost not measured. Next step: read it in the handlers that open a card.
+- **Safari's computed `margin-top` for an `auto` margin** may be a length or `auto`; if `auto`, the pin does nothing and the title moves on hover. Not checked. Next step: measure `offsetTop` against the container instead.
+- **The pager label wraps to one word a line on a phone** ("1–3 / of / 4" in four rows at 375 px). Seen here; the footer is main's.
+
+## 2026-11-29 — Key lines: two limits found in the review of `6358fa21` (PR #280)
+
+Both reported by a fresh reviewer through the coordinating session and reproduced here in Chromium (Playwright, a temporary map). Neither blocks; neither is fixed in #280.
+
+- **A jump off the card right after a control removes itself leaves it open and pinned** until the pointer next crosses the cards. Click "+2 visits", then move straight off the card: the reviewer saw 6 of 6 stuck at 0 ms, 2 of 6 at 10 ms, 0 of 18 at 30 ms or more and 0 of 12 for a glide; here 6 of 6 at 0 ms, 1 of 6 at 10 ms, 0 of 6 each at 30 and 100 ms. Cause (reviewer's, consistent with the code): the `mouseout` goes to the detached button, so React fires no `mouseleave`; `pointed` in `useActiveCards.js` stays stale and `focusIsOn` restores it. Main misses the same event, where it only changes opacity. Next step: check the pointer's real position, or `:hover`, when a removal is noticed.
+- **Opening a card above the pointer moves what it is on.** Stacked at 500 px with the pointer on the second card, ArrowLeft, or focus on the first card's title, opens the first card and moves the second's title down 237 px (408 to 645 here). Kept space covers closing only, and the held top only the stage. Next step: scroll the stage by the same amount, or leave it: the reader pressed a key to go there.
+
+## 2026-11-30 — The import page's consent sentence overstates when content moves to another provider (from PR #281; found while combining ten PRs)
+
+- **What:** "If a provider refuses a request, the same content goes to the next one listed." The Worker does that only for HTTP 401, 403, 404 and 429 (`providerFallback`, `sites/openRouter.js`), passes over routes that share a refused key, and on the Site's key may try another model of the same provider, which the sentence does not name. Reported by Codex (commit hook), read in the code here, not run.
+- **Impact:** a person agrees to something close to, but not exactly, what happens. `main` said nothing about it before. Not a blocker.
+- **Next step:** owner's wording. The sentence could say "may go to another listed provider or model".
