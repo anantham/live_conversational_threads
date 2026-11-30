@@ -287,11 +287,12 @@ export default function SitesNewConversation() {
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
     // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
+    const keepAudio = value => { setAudio(value); archive.update({ segments: value.segments.map(savedPart) }); };
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
       url: m5Url,
       token: m5Token,
       onStage: value => { if (alive.current && session.current === m5) { setActivity(value); archive.update({ stage: value.stage }); if (value.stage === 'stopped' && recoverableError.current) { const cleared = recoverableError.current; recoverableError.current = ''; setError(current => current === cleared ? '' : current); setVoiceHealth(current => current?.ok === false && current.detail === cleared ? null : current); } } },
-      onAudio: value => { if (alive.current && session.current === m5) { setAudio(value); archive.update({ segments: value.segments.map(savedPart) }); } },
+      onAudio: value => { if (alive.current && session.current === m5) keepAudio(value); },
       onAudioChunk: chunk => { if (alive.current && session.current === m5) archive.append(chunk); },
       onTranscript: value => { if (alive.current && session.current === m5) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } } },
       onMetrics: metrics => { if (alive.current && session.current === m5) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
@@ -301,7 +302,7 @@ export default function SitesNewConversation() {
     const createCloud = () => { const cloud = new CloudConversationSession({
       onMicStream: value => { if (alive.current && session.current === cloud) setMicStream(value); },
       onStage: value => { if (alive.current && session.current === cloud) { setActivity(value); archive.update({ stage: value.stage }); } },
-      onAudio: value => { if (alive.current && session.current === cloud) { setAudio(value); archive.update({ segments: value.segments.map(savedPart) }); } },
+      onAudio: value => { if (alive.current && session.current === cloud) keepAudio(value); },
       onAudioChunk: chunk => { if (alive.current && session.current === cloud) archive.append(chunk); },
       onTranscript: value => { if (alive.current && session.current === cloud) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const now = Date.now(); const elapsedMs = Math.max(0, now - voiceStarted.current); const heardMs = heardAudioMs(value); setVoiceMetrics(prev => ({ provider: 'soniox', ttftMs: prev?.ttftMs ?? elapsedMs, lastLatencyMs: null, lastWordAt: now, audioSeconds: heardMs ? Math.round(heardMs / 1000) : prev?.audioSeconds ?? null, costUsd: heardMs ? (heardMs / 60_000) * 0.002 : prev?.costUsd ?? null })); setVoiceHealth({ service: 'soniox', ok: true, at: now, detail: firstWords ? `First words received after ${Math.round(elapsedMs / 1000)} s, including setup and waiting for speech.` : 'Transcript is receiving words from Soniox.' }); } } },
       onFailure: failure => { if (alive.current && session.current === cloud) { setError(failure.message); if (transcribe) setVoiceHealth({ service: 'soniox', ok: false, at: Date.now(), detail: failure.message }); } },
@@ -613,7 +614,7 @@ export default function SitesNewConversation() {
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
       <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet
-        audio={audio} playbackBlocked={active ? 'Pause or stop to listen: playing now would be recorded.' : ''} speakerNames={speakerNames} onShowInTranscript={showTranscript ? showInTranscript : null} />
+        audio={audio} playbackBlocked={active ? 'Pause or stop to listen: playing now would be recorded.' : ''} onShowInTranscript={showTranscript ? showInTranscript : null} />
       {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} locate={locate} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         tools={<LiveChecksBar
           available={personalMapRoutes.length > 0}

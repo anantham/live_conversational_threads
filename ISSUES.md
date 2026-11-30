@@ -1,3 +1,10 @@
+## 2026-12-01 — Left open by notes that lead to their audio (branch `feat/note-to-audio`)
+
+- **Key lines are still off in the live map (OPEN).** They were left out because opening a visit there only selected the idea. It now opens that visit, so they could be shown (`showKeyLines` in `LiveConversationGraph.jsx`).
+- **A meeting's notes have no audio (OPEN).** The MP3 stored when a meeting ends was not checked against the times of its captions.
+- **A note with notes inside opens its passages only from its times, which show on hover (OPEN, older).** Pressing its title goes one level down.
+- **Older paused recordings (Soniox) and Safari's parts do not play from a note (OPEN).** The first have no known place in the transcript, the second cannot be joined without decoding.
+
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
 - **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.

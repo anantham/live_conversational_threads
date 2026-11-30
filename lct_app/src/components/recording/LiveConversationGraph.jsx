@@ -10,7 +10,7 @@ import { buildSpeakerDisplayNames } from '../../services/speakerDisplay.js';
 import { buildSpeakerColorMapForNodes } from '../graph/colorModes.js';
 import NoteSource from './NoteSource.jsx';
 
-export default function LiveConversationGraph({ bundle, transcriptVisible, onConfigure, recording, children, quiet, audio = null, playbackBlocked = '', speakerNames = null, onShowInTranscript = null }) {
+export default function LiveConversationGraph({ bundle, transcriptVisible, onConfigure, recording, children, quiet, audio = null, playbackBlocked = '', onShowInTranscript = null }) {
   const [mode, setMode] = useState('landscape');
   // The note that is open, and the visit it was opened at (null: the whole note).
   const [selected, setSelected] = useState(null), [range, setRange] = useState(null), [focus, setFocus] = useState(null), [focusKey, setFocusKey] = useState(0);
@@ -22,7 +22,7 @@ export default function LiveConversationGraph({ bundle, transcriptVisible, onCon
   function open(id, visit = null) { setSelected(id); setRange(visit); }
   function select(id) { open(id); setFocus(id); setFocusKey(k => k + 1); }
   const note = chosen && <NoteSource bundle={bundle} node={chosen} range={range} audio={audio} playbackBlocked={playbackBlocked}
-    speakerNames={speakerNames || speakerDisplayNames} onShowInTranscript={onShowInTranscript} onClose={() => open(null)} />;
+    speakerNames={speakerDisplayNames} onShowInTranscript={onShowInTranscript} onClose={() => open(null)} />;
 
   const viewToggle = (
     <button
@@ -73,4 +73,4 @@ export default function LiveConversationGraph({ bundle, transcriptVisible, onCon
   </div>;
 }
 LiveConversationGraph.propTypes = { bundle: PropTypes.object, transcriptVisible: PropTypes.bool, onConfigure: PropTypes.func, recording: PropTypes.bool, children: PropTypes.node, quiet: PropTypes.bool,
-  audio: PropTypes.object, playbackBlocked: PropTypes.string, speakerNames: PropTypes.object, onShowInTranscript: PropTypes.func };
+  audio: PropTypes.object, playbackBlocked: PropTypes.string, onShowInTranscript: PropTypes.func };

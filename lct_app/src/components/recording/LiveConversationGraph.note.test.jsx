@@ -40,12 +40,13 @@ it('the graph opens a whole note, closes it when it is pressed again, and a thre
 it('passes on the audio, the reason not to play, the names and the way to the transcript', () => {
   const onShowInTranscript = vi.fn();
   const audio = { segments: [{ number: 1, blob: new Blob(['x']), mimeType: 'audio/webm', complete: true }] };
-  render({ audio, speakerNames: { S1: 'Mirela' }, onShowInTranscript });
+  const named = { ...bundle, utterances: bundle.utterances.map(u => ({ ...u, speaker_name: 'Mirela' })) };
+  render({ bundle: named, audio, onShowInTranscript });
   click('01:05');
   expect(rows()).toEqual(['1:05 · MirelaRain barrels.']);
   expect(idea().querySelector('[aria-label="Play from 1:05"]')).not.toBeNull();
   click('1:05 · Mirela'); expect(onShowInTranscript).toHaveBeenCalledWith({ start: 65, end: 69 });
-  render({ audio, playbackBlocked: 'Pause to listen.' });
+  render({ bundle: named, audio, playbackBlocked: 'Pause to listen.' });
   expect(idea().textContent).toContain('Pause to listen.');
   expect(idea().querySelector('[aria-label="Play from 1:05"]')).toBeNull();
 });
