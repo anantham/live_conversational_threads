@@ -12,11 +12,19 @@
 //   then is abandoned (its request cancelled) and reported as a gap, and the audio is kept.
 // - Fails closed: a configured address that is not allowed is refused by the health check, never
 //   swapped for the default host; redirects are refused.
-// - The server labels speakers per request, so a label is only meaningful within its slice. Labels are
-//   namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for each resumed part.
+// - With diarization the session sends one recording id with every slice (and with a retry), so the server
+//   can keep its speaker ids across slices. A reply that says it is tracked and names its tracker keeps the
+//   server's ids: as they are for the first tracker, under "tracker-N:" for each later one, because a server
+//   restart or an expired tracker reuses the numbers for different people. Any other reply is labelled per
+//   request, so its labels are namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for
+//   each resumed part. No id is sent without diarization, or when the browser cannot make one.
+// - With diarization, a passage whose reply names no speaker for it is marked as not identified, never
+//   'Speaker 1', which the panel shows exactly like the tracked speaker "1". The marker takes no prefix: it
+//   is one id in every slice and tracker, and the dynamics view recognises it by that exact id.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 const DEFAULT_SLICE_MS = 6000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
@@ -78,6 +86,8 @@ export class M5TailnetLiveSession {
     // Aborts the uploads: on cancel (through the controller), or when Stop's deadline gives up on them.
     this.uploadController = new AbortController();
     this.controller.signal.addEventListener('abort', () => this.uploadController.abort(), { once: true });
+    this.sessionId = globalThis.crypto?.randomUUID?.() ?? null;
+    this.trackingEpochs = new Map();
     this.stream = null;
     this.recorder = null;
     this.sliceTimer = null;
@@ -235,16 +245,23 @@ export class M5TailnetLiveSession {
       const form = new FormData();
       form.append('file', slice.blob, `slice-${slice.number}.${extensionForMime(slice.mimeType)}`);
       form.append('response_format', 'verbose_json');
-      if (this.diarize) form.append('diarize', 'true');
+      if (this.diarize) {
+        form.append('diarize', 'true');
+        if (this.sessionId) form.append('session_id', this.sessionId);
+      }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
       const payload = await response.json();
       if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
-      const passages = parseM5Segments(payload);
+      // When speakers were asked for, a reply that names nobody is a passage nobody was identified for.
+      const passages = parseM5Segments(payload, { diarizationRequested: Boolean(this.diarize) });
       this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
-      this.addPassages(passages, slice);
+      this.addPassages(passages, slice, {
+        sessionTracked: payload?._session_tracked === true,
+        trackingEpoch: payload?._session_tracking_epoch,
+      });
       this.onMetrics?.({
         provider: 'm5_tailnet',
         ttftMs: this.ttftMs,
@@ -269,12 +286,23 @@ export class M5TailnetLiveSession {
     }
   }
 
-  addPassages(parsed, slice) {
+  addPassages(parsed, slice, { sessionTracked = false, trackingEpoch } = {}) {
     if (!parsed.length) return;
     if (this.ttftMs == null) this.ttftMs = Math.max(0, Date.now() - this.recordingStartedAt);
+    let speakerPrefix = `segment-${slice.number}:`;
+    if (sessionTracked && typeof trackingEpoch === 'string' && trackingEpoch.length > 0) {
+      // A server restart or expired tracker can reuse numeric IDs for different speakers.
+      if (!this.trackingEpochs.has(trackingEpoch)) {
+        this.trackingEpochs.set(trackingEpoch, this.trackingEpochs.size);
+      }
+      const epochIndex = this.trackingEpochs.get(trackingEpoch);
+      speakerPrefix = epochIndex === 0 ? '' : `tracker-${epochIndex}:`;
+    }
     const shifted = parsed.map(token => ({
       ...token,
-      speaker: token.speaker ? `segment-${slice.number}:${token.speaker}` : token.speaker,
+      // "Not identified" names nobody, so it takes no namespace: it is one marker in every slice and tracker,
+      // and the dynamics view recognises it by this exact id.
+      speaker: token.speaker && token.speaker !== UNATTRIBUTED_SPEAKER ? `${speakerPrefix}${token.speaker}` : token.speaker,
       startMs: token.startMs + slice.offsetMs,
       endMs: token.endMs + slice.offsetMs,
     }));

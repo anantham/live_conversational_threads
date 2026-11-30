@@ -3,11 +3,21 @@ import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
 
 export const MAP_PROVIDER_IDS = ['openrouter', 'gemini', 'anthropic'];
 export const MAX_MAP_ROUTES = 6;
+// The one model OpenRouter Audio sends recordings to, and who runs it. OpenRouter is a router: it passes the audio
+// on to that host. The import consent, Settings and the Privacy page are all written from these three values, so
+// a change of model changes what the user is told. Keep id, name and host true to each other.
+export const OPENROUTER_SPEECH_MODEL = { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', host: 'Google' };
+// recipient completes "I have permission to send this audio to …": every party that receives the recording.
 export const SPEECH_PROVIDERS = {
-  soniox: { name: 'Soniox', detail: 'Live recording and audio files' },
-  openai: { name: 'OpenAI', detail: 'Audio files with speaker labels' },
-  gemini: { name: 'Gemini', detail: 'Audio files with speaker labels (Google AI Studio)' },
-  m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Live recording, and audio files with speaker labels, on your own Mac over Tailscale (free)' },
+  soniox: { name: 'Soniox', detail: 'Live recording and audio files', recipient: 'Soniox' },
+  openai: { name: 'OpenAI', detail: 'Audio files with speaker labels', recipient: 'OpenAI' },
+  gemini: { name: 'Gemini', detail: 'Audio files with speaker labels (Google AI Studio)', recipient: 'Google Gemini through Google AI Studio' },
+  openrouter: {
+    name: 'OpenRouter Audio',
+    detail: `Audio files with speaker labels (reuses your OpenRouter key; OpenRouter passes the audio to ${OPENROUTER_SPEECH_MODEL.host} to run ${OPENROUTER_SPEECH_MODEL.name})`,
+    recipient: `OpenRouter (which passes it to ${OPENROUTER_SPEECH_MODEL.host} to run ${OPENROUTER_SPEECH_MODEL.name})`,
+  },
+  m5_tailnet: { name: 'M5 Tailnet STT', detail: 'Live recording, and audio files with speaker labels, on your own Mac over Tailscale (free)', recipient: 'my M5 Tailnet speech server' },
 };
 // The providers that can transcribe a live recording. The others take audio files only.
 export const LIVE_SPEECH_PROVIDERS = ['m5_tailnet', 'soniox'];
