@@ -35,6 +35,58 @@ it('quota/aborted persistence never claims success, stops automatic retries and 
   await vi.advanceTimersByTimeAsync(1000); expect(write).toHaveBeenCalledTimes(1); expect(states).not.toContain('saved');
   await archive.flush({ retry: true }); expect(rows[0].chunks.map(c => c.index)).toEqual([0, 1]); expect(rows[0].record.transcript.finalText).toBe('Newest words'); expect(states.at(-1)).toBe('saved');
 });
+// 2026-11-30: imports went from 20 MiB to 512 MiB, so an original may not be storable in the browser.
+const imported = { ...recording, source: 'audio-import', originalOnDevice: true };
+const words = { segments: [{ number: 1, complete: true, bytes: 9 }], transcript: { finalText: 'All the words', finalTokens: [{ text: 'All the words' }] } };
+function fullBrowser(code = 'archive_quota') {
+  const held = { full: true, rows: [], states: [] };
+  held.write = vi.fn(async (record, chunks) => { if (held.full && chunks.length) throw Object.assign(new Error('refused'), { code }); held.rows.push({ record, chunks }); return 'r'; });
+  held.archive = new ConversationArchive(imported, { write: held.write, onStatus: s => held.states.push(s) });
+  return held;
+}
+it.each(['archive_quota', 'archive_timeout', undefined])('saves an import without its original when the browser cannot store it (%s), and says so', async code => {
+  const { archive, rows, states } = fullBrowser(code);
+  archive.append(chunk(0)); archive.update(words); await archive.flush();
+  expect(rows.at(-1).record).toMatchObject({ segments: [], transcript: words.transcript, recording: { audioLeftOut: true } });
+  expect(states.at(-1)).toMatchObject({ state: 'saved', audioLeftOut: true });
+  archive.update({ segments: words.segments, map: { conversation_title: 'Later map' } }); await archive.flush();
+  expect(rows.at(-1).record).toMatchObject({ segments: [], map: { conversation_title: 'Later map' } });
+  expect(states.at(-1)).toMatchObject({ state: 'saved', audioLeftOut: true });
+});
+it('stores the original on a deliberate retry once there is room, and no longer says it was left out', async () => {
+  const held = fullBrowser(); const { archive, rows, states } = held;
+  archive.append(chunk(0)); archive.update(words); await archive.flush();
+  await archive.flush({ retry: true });
+  expect(states.at(-1)).toMatchObject({ state: 'saved', audioLeftOut: true }); // still full: the words stay saved
+  held.full = false; await archive.flush({ retry: true });
+  expect(rows.at(-1).chunks).toHaveLength(1);
+  expect(rows.at(-1).record.segments).toEqual(words.segments);
+  expect(rows.at(-1).record.recording.audioLeftOut).toBeUndefined();
+  expect(states.at(-1).audioLeftOut).toBeUndefined();
+});
+it('describes the original on a retry as it was last described, even after it was left out', async () => {
+  const held = fullBrowser(); const { archive, rows } = held;
+  archive.append(chunk(0)); archive.update({ transcript: words.transcript }); await archive.flush();
+  archive.update({ segments: words.segments }); await archive.flush();
+  held.full = false; await archive.flush({ retry: true });
+  expect(rows.at(-1).record.segments).toEqual(words.segments);
+});
+it('keeps the original for a retry when not even the words could be written', async () => {
+  let broken = true; const rows = [], states = [];
+  const write = vi.fn(async (record, chunks) => { if (broken) throw new Error('storage is gone'); rows.push({ record, chunks }); return 'r'; });
+  const archive = new ConversationArchive(imported, { write, onStatus: s => states.push(s) });
+  archive.append(chunk(0)); archive.update(words); await archive.flush();
+  expect(states.at(-1).state).toBe('error'); expect(write).toHaveBeenCalledTimes(2);
+  broken = false; await archive.flush({ retry: true });
+  expect(rows.at(-1).chunks).toHaveLength(1); expect(states.at(-1)).toMatchObject({ state: 'saved' });
+});
+it.each([['a recording, whose audio exists nowhere else', {}, 'archive_quota'], ['a replay, which is not the user\'s own file', { source: 'audio-import' }, 'archive_quota'], ['an import changed in another tab', imported, 'archive_conflict']])('never saves %s without its audio', async (_, extra, code) => {
+  const states = [], write = vi.fn().mockRejectedValue(Object.assign(new Error('refused'), { code }));
+  const archive = new ConversationArchive({ ...recording, ...extra }, { write, onStatus: s => states.push(s) });
+  archive.append(chunk(0)); await archive.flush();
+  expect(states.at(-1).state).toBe('error'); expect(write).toHaveBeenCalledTimes(1);
+  expect(archive.chunks).toHaveLength(1);
+});
 it('separate conversations never replace one another and snapshots retain transcript, map and completion metadata', async () => {
   const records = new Map(), audio = new Map();
   const write = async (record, chunks) => { records.set(record.id, record); chunks.forEach(c => audio.set(`${c.recordingId}:${c.segment}:${c.index}`, c)); };

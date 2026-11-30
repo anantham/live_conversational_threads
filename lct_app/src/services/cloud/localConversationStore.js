@@ -26,7 +26,7 @@ async function open() {
     request.onerror = request.onblocked = () => { clearTimeout(timer); expired = true; reject(failure()); };
   });
 }
-async function transaction(mode, action) {
+async function transaction(mode, action, milliseconds = 5000) {
   const db = await open();
   return new Promise((resolve, reject) => {
     let result, settled = false, reason;
@@ -34,10 +34,15 @@ async function transaction(mode, action) {
     const finish = (error) => { if (settled) return; settled = true; clearTimeout(timer); db.close(); error ? reject(reason || failure()) : resolve(result?.()); };
     const timer = setTimeout(() => {
       try { tx.abort(); } catch { return; /* Already committed: oncomplete still owns the acknowledgement. */ }
+      reason ||= Object.assign(failure(), { code: 'archive_timeout' });
       finish(true);
-    }, 5000);
+    }, milliseconds);
     tx.oncomplete = () => finish(false);
-    tx.onabort = tx.onerror = () => finish(true);
+    tx.onabort = tx.onerror = event => {
+      const name = tx.error?.name || event?.target?.error?.name;
+      if (name === 'QuotaExceededError') reason ||= Object.assign(failure(), { code: 'archive_quota' });
+      finish(true);
+    };
     const fail = error => { reason = error; try { tx.abort(); } catch { finish(true); } };
     try { result = action(tx.objectStore('conversations'), tx.objectStore('chunks'), fail); }
     catch { fail(failure()); }
@@ -49,6 +54,8 @@ export async function saveLocalConversation(snapshot, chunks = [], expectedRevis
     if (chunk.recordingId !== snapshot.id || !Number.isInteger(chunk.segment) || chunk.segment < 1 || !Number.isInteger(chunk.index) || chunk.index < 0 || !chunk.blob?.size) throw new Error('Invalid recording chunk.');
   }
   const revision = crypto.randomUUID();
+  // A recording's parts are small; an imported original can be half a gigabyte, and it is copied whole.
+  const bytes = chunks.reduce((sum, chunk) => sum + chunk.blob.size, 0);
   return transaction('readwrite', (records, audio, fail) => {
     const current = records.get(snapshot.id);
     current.onsuccess = () => {
@@ -61,7 +68,7 @@ export async function saveLocalConversation(snapshot, chunks = [], expectedRevis
       for (const chunk of chunks) audio.put(chunk);
     };
     return () => revision;
-  });
+  }, 5000 + Math.ceil(bytes / (8 * 1024 * 1024)) * 1000);
 }
 export async function listLocalConversations() {
   const records = await transaction('readonly', records => { const request = records.getAll(); return () => request.result; });
