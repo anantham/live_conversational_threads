@@ -136,8 +136,10 @@ export default function ConversationTranscriptPanel({
   // view. New words then stop pulling the list down until the reader is back at its end.
   const located = useMemo(() => new Set(locate ? linesAt(lines, locate) : []), [lines, locate]);
   const firstLocated = located.size ? Math.min(...located) : null;
+  const shownFor = useRef(null); // each request is brought into view once, not again when the transcript is expanded later
   useEffect(() => {
-    if (!locate || minimized || firstLocated == null) return;
+    if (!locate || minimized || firstLocated == null || shownFor.current === locate) return;
+    shownFor.current = locate;
     follow.current = false;
     scroll.current?.querySelector(`[data-line="${firstLocated}"]`)?.scrollIntoView?.({ block: 'center' });
   }, [locate, minimized, firstLocated]);

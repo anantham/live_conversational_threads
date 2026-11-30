@@ -22,6 +22,7 @@ export default function SitesAudioImport() {
   const flow = useAudioImport();
   const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [locate, setLocate] = useState(null), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
   const { archive, recording, audio, transcript, map, activity, busy } = flow;
+  useEffect(() => setLocate(null), [recording?.id]); // a passage of one file is not a passage of the next
   const privateFiles = useImportPrivateFiles(busy || generating);
   // Every party that may receive the recording, in the order they are tried. A provider that passes the audio on
   // (OpenRouter Audio) names where it passes it.

@@ -52,6 +52,15 @@ describe('from a moment of the transcript to a position in the audio', () => {
     join.mockResolvedValue(joined);
     expect((await preparePlayableAudio(placed)).toAudio(transcript)).toBe(audio);
   });
+  it('a single part that starts later than the transcript, because what came before held no audio', async () => {
+    const audio = await preparePlayableAudio([part(1, { offsetMs: 6000 })]);
+    expect([audio.toAudio(10), audio.toTranscript(4), audio.toAudio(2)]).toEqual([4, 10, 0]);
+    expect(join).not.toHaveBeenCalled();
+  });
+  it('a single part of unknown place plays as it is', async () => {
+    const audio = await preparePlayableAudio([part(1, { offsetMs: null })]);
+    expect([audio.toAudio(10), audio.toTranscript(4)]).toEqual([10, 4]);
+  });
   it('a moment before the first part plays from its start', async () => {
     join.mockResolvedValue(joined);
     expect((await preparePlayableAudio([part(1, { offsetMs: 2000 }), ...placed.slice(1)])).toAudio(1)).toBe(0);
@@ -60,6 +69,11 @@ describe('from a moment of the transcript to a position in the audio', () => {
     join.mockResolvedValue({ ...joined, starts: [0, 6000, 12_060], ms: 15_000 });
     const audio = await preparePlayableAudio([part(1), part(2), part(3)]);
     expect([audio.toAudio(13), audio.toTranscript(13)]).toEqual([13, 13]);
+  });
+  it('slices of unknown place do not play when one of them was cut short: what follows it would be early', async () => {
+    join.mockResolvedValue({ ...joined, starts: [0, 6000, 12_000], cutShort: true });
+    expect(await preparePlayableAudio([part(1), part(2), part(3)])).toBeNull();
+    expect((await preparePlayableAudio(placed)).blob).toBe(joined.blob); // the others' places are known
   });
   it.each([['a first stretch', [0, 7001, 12_000]], ['a last stretch', [0, 5000, 7999]]])('older stretches between pauses have no known place: %s longer than a slice', async (_what, starts) => {
     join.mockResolvedValue({ ...joined, starts });

@@ -29,7 +29,7 @@ export default function NoteSource({ bundle, node, range = null, audio = null, p
   useEffect(() => setShown(SHOWN), [node?.id, range]);
   const playback = useConversationPlayback(playbackBlocked ? null : audio);
   const player = useRef(null), [wanted, setWanted] = useState(null);
-  useEffect(() => setWanted(null), [audio, playbackBlocked]);
+  useEffect(() => setWanted(null), [audio, playbackBlocked, node?.id, range]);
   // A press before the audio is ready is kept, and played from there once it is.
   useEffect(() => {
     const element = player.current;

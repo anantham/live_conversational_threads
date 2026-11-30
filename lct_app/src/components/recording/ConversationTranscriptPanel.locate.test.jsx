@@ -65,3 +65,15 @@ it('marks a line that also carries a pin, over the pin\'s own colour', async () 
   expect(line.className).toContain('border-amber-500'); expect(line.className).not.toContain('border-violet-400');
   expect(scrolled).toHaveLength(1);
 });
+
+it('a passage already shown is not brought back when the transcript is minimized and expanded, and stops no following', async () => {
+  const locate = { start: 10, end: 19, key: 1 };
+  await render({ locate }); expect(scrolled).toHaveLength(1);
+  const list = () => container.querySelector('[aria-label="Transcript history"]');
+  await act(async () => list().dispatchEvent(new Event('scroll', { bubbles: true }))); // back at the end: following again
+  await render({ locate, minimized: true }); await render({ locate });
+  expect(scrolled).toHaveLength(1); expect(marked()).toEqual(['Two.']);
+  Object.defineProperties(list(), { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 100 } });
+  await render({ locate, transcript: { ...transcript, finalTokens: [...finalTokens, token('\nFive.', 'A', 40_000)] } });
+  expect(list().scrollTop).toBe(1000);
+});

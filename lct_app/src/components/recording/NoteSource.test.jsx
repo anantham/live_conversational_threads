@@ -127,6 +127,31 @@ describe('playing', () => {
     await render({ audio });
     expect(played).toEqual([10.5]);
   });
+  it('the same audio coming back is prepared again, not shown with the address that was released', async () => {
+    await render({ audio }); await click('Play from 0:10');
+    await render({ audio, playbackBlocked: 'Pause or stop to listen.' });
+    await render({ audio });
+    expect(container.querySelector('audio')).toBeNull();
+    await click('Play from 0:00');
+    expect(container.querySelector('audio').getAttribute('src')).toBe('blob:2');
+    expect(played).toEqual([10.5, 0.5]);
+  });
+  it('does not stay on preparing, or on failed, when the microphone interrupted it', async () => {
+    prepare.mockImplementationOnce(() => new Promise(() => {}));
+    await render({ audio }); await click('Play from 0:10');
+    await render({ audio, playbackBlocked: 'Pause or stop to listen.' }); await render({ audio });
+    expect(container.textContent).not.toContain('Preparing the audio…');
+    await click('Play from 0:00'); expect(played).toEqual([0.5]);
+  });
+  it('a press is not kept for another note or another visit of it', async () => {
+    let ready; prepare.mockImplementation(() => new Promise(resolve => { ready = () => resolve({ blob: new Blob(['x']), toAudio: s => s }); }));
+    await render({ audio }); await click('Play from 0:10');
+    await render({ audio, node: { ...node(u(1)), id: 'other' } }); await act(async () => ready());
+    expect(played).toEqual([]);
+    await click('Play from 0:00'); expect(played).toEqual([0]);
+    await render({ audio, node: { ...node(u(1)), id: 'other' }, range: { utteranceId: u(1) } });
+    expect(played).toEqual([0]);
+  });
   it('says so when the parts cannot be joined, and keeps the words', async () => {
     prepare.mockResolvedValue(null);
     await render({ audio }); await click('Play from 0:10');

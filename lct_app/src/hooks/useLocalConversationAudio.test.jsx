@@ -71,6 +71,22 @@ describe("useLocalConversationPlayback", () => {
     expect(created).toEqual([]);
   });
 
+  it("never returns an address it has released: not on coming back, nor after being off", async () => {
+    const seen = [];
+    // eslint-disable-next-line react/prop-types
+    function Recorder({ id, enabled = true, read }) { const { url } = useLocalConversationPlayback(id, enabled, read); seen.push(url); return null; }
+    const first = async () => saved([part(1)]), never = () => new Promise(() => {});
+    await act(async () => root.render(<Recorder id="c1" read={first} />)); await flush();
+    expect(seen.at(-1)).toBe("blob:audio-1");
+    await act(async () => root.render(<Recorder id="c2" read={never} />)); seen.length = 0;
+    await act(async () => root.render(<Recorder id="c1" read={never} />)); await flush();
+    expect(revoked).toContain("blob:audio-1"); expect(seen.filter(Boolean)).toEqual([]);
+    await act(async () => root.render(<Recorder id="c3" read={first} />)); await flush();
+    await act(async () => root.render(<Recorder id="c3" enabled={false} read={first} />)); seen.length = 0;
+    await act(async () => root.render(<Recorder id="c3" read={never} />)); await flush();
+    expect(seen.filter(Boolean)).toEqual([]);
+  });
+
   it("stops preparing audio that nobody waits for any more", async () => {
     let keepGoing, read;
     const prepare = vi.spyOn(playable, "preparePlayableAudio").mockImplementation((_parts, options) => { keepGoing = options.keepGoing; return new Promise(() => {}); });

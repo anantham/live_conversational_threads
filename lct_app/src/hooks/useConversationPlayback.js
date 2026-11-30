@@ -14,7 +14,8 @@ export function useConversationPlayback(audio) {
   useEffect(() => {
     const view = { url: '' };
     current.current = view;
-    return () => { current.current = null; if (view.url) URL.revokeObjectURL(view.url); };
+    // The same audio can come back, after a stretch of recording: what was prepared before must not.
+    return () => { current.current = null; setPrepared(IDLE); if (view.url) URL.revokeObjectURL(view.url); };
   }, [audio]);
   const parts = playableParts(audio);
   const own = prepared.audio === audio ? prepared : IDLE;

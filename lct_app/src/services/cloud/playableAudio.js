@@ -26,14 +26,18 @@ export function playableParts(audio) {
  */
 export async function preparePlayableAudio(parts, options) {
   if (!parts?.length) return null;
-  if (parts.length === 1) return { blob: parts[0].blob, toAudio: same, toTranscript: same };
+  if (parts.length === 1) {
+    // Its place is not always 0: what was recorded before it can have held no audio.
+    const { blob, offsetMs } = parts[0], from = Number.isFinite(offsetMs) ? offsetMs / 1000 : 0;
+    return { blob, toAudio: seconds => Math.max(0, seconds - from), toTranscript: seconds => seconds + from };
+  }
   let joined;
   try { joined = await joinWebmOpus(parts.map(part => part.blob), options); }
   catch (error) { if (error?.code === 'not_joinable') return null; throw error; }
   const placed = parts.map((part, i) => ({ audio: joined.starts[i], transcript: part.offsetMs }));
   if (!placed.every((part, i) => Number.isFinite(part.transcript) && (!i || part.transcript >= placed[i - 1].transcript))) {
     const ends = [...joined.starts.slice(1), joined.ms];
-    return joined.starts.every((start, i) => ends[i] - start <= M5_SLICE_MAX_MS) ? { blob: joined.blob, toAudio: same, toTranscript: same } : null;
+    return !joined.cutShort && joined.starts.every((start, i) => ends[i] - start <= M5_SLICE_MAX_MS) ? { blob: joined.blob, toAudio: same, toTranscript: same } : null;
   }
   const last = (key, ms) => { let found = 0; for (let i = 1; i < placed.length && placed[i][key] <= ms; i += 1) found = i; return found; };
   return { blob: joined.blob,

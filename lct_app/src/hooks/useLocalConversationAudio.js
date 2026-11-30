@@ -34,7 +34,7 @@ export function useLocalConversationPlayback(conversationId, enabled = true, rea
         setLoaded({ id: conversationId, url: objectUrl, toAudio: audio.toAudio, toTranscript: audio.toTranscript });
       })
       .catch(() => { /* local audio is optional */ });
-    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+    return () => { cancelled = true; setLoaded(NONE); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [conversationId, enabled, read]);
   return enabled && conversationId && loaded.id === conversationId ? loaded : NONE;
 }
