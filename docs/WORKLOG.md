@@ -1,3 +1,15 @@
+## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
+
+Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.
+
+- **Pin list.** Closing "Checks" left the pin list open for the next time; the intent says it closes too. `LiveChecksBar.jsx`: it does now.
+- **File name and Drive link.** With one map open in two tabs, an edit gave its tab's opening file name and Drive link again and so put back an old one. `ThreadsViewer.jsx`, `threadsArtifact.js`: until a save that gives them is stored, an edit's save stands in for the opening one, as before; after that they are only a fallback, used when nothing is stored. Not "give nothing after the first save", which the review suggested: a map removed in another tab and then edited here would lose its name.
+- **Test intent changed.** `ThreadsViewer.claimCheck.test.jsx` said every edit gives the source again. That was the fault; it now says until one save of it is stored.
+- **Review.** Codex (`gpt-6.1-terra`, commit hook) on `e5aa92aa`: No-Go, accepted. An edit queued behind a pending opening save decided what to give when it was asked for. `rememberThreadsArtifact` now also takes a function and asks it when the write runs; reproduced first, in a unit test and in Chromium. Grok: balance exhausted (402), Gemini: quota.
+- **Checked.** New tests fail on `main`'s code, among them a real two-tab browser test (Chromium, real storage). 15 deliberate breaks, all caught (two only after tests were added).
+- **Second review, after the owner's "Yes, merge it".** Codex on `e1a96c07`: No-Go, accepted; it had arrived after I told the owner that nobody had reviewed that commit. The fallback was chosen field by field: a Drive map removed in another tab and replaced by a local file of the same conversation got its old Drive link from the next edit here, so a visit to that link opened the local copy. A unit test of mine said so as if intended. Now used only when no record is stored. Both new tests fail on the code before. `main` `849e2813` (#306) merged in; only these logs conflict on GitHub, which does not use `merge=union`.
+- **Found, not changed** (`ISSUES.md`): flagging a card does nothing, silently, in a map whose nodes are stored in nested lists.
+
 ## 2026-11-30 21:17 IST — "Download audio" in the map view; a recording of many parts downloads as one file (Claude Code)
 
 Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The owner, with a screenshot of the published map view: "download map is there but what about download audio"; then "Yes, add it". Correction during the work, from the session that asked for it: an M5 recording is stored as one file per 6 s slice, so "one download per part" would have been about 300 links for half an hour. Nothing merged, published or installed. Intent: `lct_app/tests/intent/map-view-download-audio.md`.
