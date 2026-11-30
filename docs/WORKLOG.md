@@ -1,3 +1,13 @@
+## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
+
+Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.
+
+- **Conflicts.** `docs/WORKLOG.md` by its union rule; every added line and entry of the four is in the result word for word (script). `ISSUES.md` merged cleanly; #281 replaces one line of `main` on purpose. `SitesNewConversation.jsx` (#302): #300's side of the block, **minus the canvas pill**. #300 had moved that line and #302 removes it, so #300's side alone shows the pill twice, on the canvas and in the top bar. All 3,134 unit tests passed on the doubled page; #302's browser tests fail on it.
+- **#304 with #291 and #293's gate.** Read for every order of Stop, Pause, Resume, the 6 s timer, a late stop event and the browser's own question. No data loss found. A declined Back delays the cut, and the time recorded includes it, so such a slice is not taken for a sliver. Four browser tests added against the stand-in server, five deliberate breaks of #304 all caught by them. No product code added.
+- **#302 with #300 and #301.** Looked at in Chromium at 375x812, 375x667, 320x640 and 1280x800, at rest, with Checks and pins open, after a failed map and with the status box open: one pill, it overlaps no control, nothing widens the page, and the box shows the whole reason. A recheck clears only the setup error, never a failed map's reason.
+- **Review.** Grok (`grok-4.5`, code only: #304's session diff and tests as merged, and #302's unreviewed fix `c047b196`; sha256 `7d29e59e…`, `51af11af…`, `c9f0a1fe…`): **GO on both**, no data loss. One P2 on #304, confirmed by reading and logged in `ISSUES.md`.
+- **Not done:** Safari, Firefox, phones, a real microphone or M5, Node 24.
+
 ## 2026-11-30 21:06 IST — Ten open PRs combined into one branch (Claude Code)
 ## 2026-11-30 20:34 IST — `main` `74f962a2` (#289) merged into `feat/collapse-live-tags` (PR #300)
 

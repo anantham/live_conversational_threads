@@ -3702,3 +3702,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** "If a provider refuses a request, the same content goes to the next one listed." The Worker does that only for HTTP 401, 403, 404 and 429 (`providerFallback`, `sites/openRouter.js`), passes over routes that share a refused key, and on the Site's key may try another model of the same provider, which the sentence does not name. Reported by Codex (commit hook), read in the code here, not run.
 - **Impact:** a person agrees to something close to, but not exactly, what happens. `main` said nothing about it before. Not a blocker.
 - **Next step:** owner's wording. The sentence could say "may go to another listed provider or model".
+
+## 2026-11-30 — A sliver left by a microphone that ends by itself is still reported as a gap (review of PR #304; OPEN, minor)
+
+- **What:** when the track ends (unplugged, permission withdrawn) the browser stops the recorder itself, so `recordedMs` is never set. If that slice is under 300 ms and the server refuses it, it is retried and counted as a gap, as before #304. Found by Grok, read in the code, not run.
+- **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
+- **Next step:** if it bothers anyone, take the time in the `ended` handler.
