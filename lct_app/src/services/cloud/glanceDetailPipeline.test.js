@@ -1128,7 +1128,7 @@ describe('glance re-ask', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('announces a refused overview once, before its re-ask, and no other outcome', async () => {
+  it('announces each refused overview as it is refused, and no other outcome', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const phases = async steps => {
       const { events, run } = recorded(scriptedGlance(steps), { detail: 'none', admissionRetryMs: 1, admissionBudgetMs: 3 });
@@ -1136,7 +1136,9 @@ describe('glance re-ask', () => {
       return events.filter(e => ['CALL', 'glance_refused'].includes(e.phase)).map(e => e.phase);
     };
     expect(await phases([refusal(), skeletonReply])).toEqual(['CALL', 'glance_refused', 'CALL']);
-    expect(await phases([refusal(), refusal()])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([refusal(), refusal()])).toEqual(['CALL', 'glance_refused', 'CALL', 'glance_refused']);
+    expect(await phases([refusal(), new Error('provider down')])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([refusal(), Object.assign(refusal(), { stopReason: 'max_tokens' })])).toEqual(['CALL', 'glance_refused', 'CALL']);
     expect(await phases([noIntro, refusal()])).toEqual(['CALL', 'CALL']);
     expect(await phases([new Error('provider down')])).toEqual(['CALL']);
     expect(await phases([admissionRefusal(), skeletonReply])).toEqual(['CALL', 'CALL']);

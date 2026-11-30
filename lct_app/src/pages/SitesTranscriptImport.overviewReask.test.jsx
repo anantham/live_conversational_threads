@@ -222,10 +222,38 @@ it('says the overview did not finish, at 0%, when a refused overview is refused 
   firstOutcome = () => { throw refusal(); };
   await begin();
   await reask();
+  // What the re-ask streams is shown while it runs, and goes with it: the list and the live canvas both.
+  expect(text()).toMatch(/Live nodes emerging \(1\)/);
+  expect(text()).toMatch(/Streamed by second/);
+  expect(host.querySelector('[data-testid="spatial-landscape"]')).not.toBeNull();
   await act(async () => answerSecond(refusal()));
   await tick(0);
   expect(text()).toMatch(/Stopped before the overview finished\./);
   expect(percent()).toBe('0');
+  expect(text()).not.toMatch(/Streamed by second|Live nodes emerging/);
+  expect(host.querySelector('[data-testid="spatial-landscape"]')).toBeNull();
+  expect(bundles).not.toHaveBeenCalled();
+});
+
+// A re-ask that ended for another reason was not refused: its names stay, as a first call's do.
+it.each([['a provider error', () => new Error('provider down')], ['a cut-off reply', () => Object.assign(refusal(), { stopReason: 'max_tokens' })]])(
+  'keeps what the re-ask of a refused overview streamed when it ends in %s', async (_why, outcome) => {
+    firstOutcome = () => { throw refusal(); };
+    await begin();
+    await reask();
+    await act(async () => answerSecond(outcome()));
+    await tick(0);
+    expect(text()).toMatch(/Stopped before the overview finished\./);
+    expect(text()).toMatch(/Streamed by second/);
+  });
+
+it('keeps what the re-ask of a refused overview streamed when it is cancelled', async () => {
+  firstOutcome = () => { throw refusal(); };
+  await begin();
+  await reask();
+  await cancel();
+  expect(text()).toMatch(/Stopped before the overview finished\./);
+  expect(text()).toMatch(/Streamed by second/);
 });
 
 // A refused overview is in no map, so what it streamed leaves the page at once: the list and the live canvas both.
