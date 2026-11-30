@@ -383,7 +383,7 @@ describe('Sites recording page', () => {
   describe('opening a saved conversation', () => {
     const OPENED = 'Opened from this device. Your microphone is off.';
     const lines = visible => [...container.querySelectorAll('[aria-label="Conversation canvas"] [role=status], [role=alert]')]
-      .filter(node => !node.closest('[aria-label="Conversation tools"]') && node.classList.contains('sr-only') !== visible)
+      .filter(node => !node.closest('[aria-label="Conversation tools"]') && node.classList.contains('sr-only') !== visible && (visible || !node.closest('[aria-hidden="true"]')))
       .map(node => node.textContent).filter(Boolean);
     async function open(extra = {}) {
       const id = 'synthetic-restored';
@@ -427,6 +427,47 @@ describe('Sites recording page', () => {
       expect(lines(true)).toEqual(['Saving audio to your private files']);
       await click('Cancel private save');
       expect(lines(false)).toEqual([OPENED]);
+    });
+
+    // An audio-only recording, or one cut off before its first word, has nothing on the canvas. Without the line
+    // it looked like a new, empty page, so what it does hold opens: its audio, in Files.
+    describe('with audio and nothing on the canvas', () => {
+      const blob = new Blob(['synthetic audio'], { type: 'audio/webm' });
+      const audio = complete => ({ blob, mimeType: 'audio/webm', complete, segments: [{ number: 1, blob, mimeType: 'audio/webm', complete }] });
+      const wordless = { finalText: '', partialText: '', finalTokens: [], partialTokens: [] };
+      const tools = () => container.querySelector('[aria-label="Conversation tools"]');
+      const shownPanel = () => (tools().hidden ? null : [...tools().children].find(node => node.tagName === 'DIV' && !node.hidden));
+      const recordingOf = transcribe => ({ id: 'synthetic-restored', startedAt: 1, transcribe, retention: 'local' });
+
+      it.each([
+        ['an audio-only recording', false, 'stopped', 'Captured audio preserved.'],
+        ['an audio-only recording cut off', false, 'recording', 'Partial audio preserved.'],
+        ['a transcribed recording cut off before its first word', true, 'recording', 'Partial audio preserved.'],
+      ])('opens its files for %s', async (_name, transcribe, stage, sentence) => {
+        await open({ recording: recordingOf(transcribe), transcript: wordless, audio: audio(stage === 'stopped'), stage });
+        expect(shownPanel().querySelector('audio')).toBeTruthy();
+        expect(shownPanel().textContent).toContain(sentence);
+        expect(lines(true)).toEqual([]); expect(lines(false)).toEqual([OPENED]);
+        await click('Close tools'); expect(shownPanel()).toBeNull();
+      });
+
+      it.each([
+        ['words', { transcript: { ...transcript, partialText: '', partialTokens: [] }, audio: audio(true) }],
+        ['words still being confirmed', { transcript: { ...wordless, partialText: 'Hello', partialTokens: [{ text: 'Hello', speaker: 'S1', startMs: 0, endMs: null }] }, audio: audio(true) }],
+        ['a map', { transcript: wordless, audio: audio(true), map: { graph_data: [], utterances: [] } }],
+        ['no audio', { transcript: wordless, audio: null }],
+      ])('leaves the panel closed for a recording with %s', async (_name, extra) => {
+        await open(extra);
+        expect(shownPanel()).toBeNull();
+        expect(lines(true)).toEqual([]); expect(lines(false)).toEqual([OPENED]);
+      });
+
+      it('closes the files again when a new recording starts', async () => {
+        await open({ recording: recordingOf(false), transcript: wordless, audio: audio(true) });
+        expect(shownPanel()).toBeTruthy();
+        await record();
+        expect(shownPanel()).toBeNull();
+      });
     });
 
     it('shows what the next recording says once it ends', async () => {

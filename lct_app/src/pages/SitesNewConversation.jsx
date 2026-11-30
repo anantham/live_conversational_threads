@@ -159,9 +159,11 @@ export default function SitesNewConversation() {
       if (!value) throw new Error('This conversation is not saved in this browser.');
       setRecording(value.recording); setTranscript(value.transcript); setMap(value.map); setAudio(value.audio);
       speakerNamesNow.current = { ...Object.fromEntries(buildSpeakerDisplayNames(value.map)), ...savedSpeakerNames(value.speakerNames) }; setSpeakerNames(speakerNamesNow.current);
-      // Announced, not drawn (owner, 2026-11-30): the page shows what was opened, and Start that nothing records.
+      // Announced, not drawn (owner, 2026-11-30). Start shows that nothing records.
       setActivity({ stage: value.stage === 'stopped' ? 'stopped' : 'recovered', startedAt: value.updatedAt, message: 'Opened from this device. Your microphone is off.', quiet: true });
       archive.restored(value);
+      // Audio only, or cut off before its first word: the canvas would look like a new page, so open what there is.
+      if (value.audio && !value.map && !value.transcript.finalTokens.length && !value.transcript.partialText) setPanel('files');
       if (value.mapUnreadable) setNotice('Your audio and transcript are available. This saved map could not be read; its stored copy has not been changed. You can generate another map.');
     }).catch(failure => { if (!cancelled) setError(failure.message); }).finally(() => { if (!cancelled) setRestoring(false); });
     return () => { cancelled = true; };
