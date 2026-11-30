@@ -91,6 +91,16 @@ Branch `fix/import-without-soniox-4h` from `main` `d82e6093`, a draft PR of its 
 - Deployed page: `threads.adityaarpitha.com` (`index-C1xAEw0C.js`) has the M5 adapter but no `live_slice`, so recordings made there still get Parakeet text until #291's frontend is published.
 - Not verified: a quiet-machine repeat on the installed service, identical text for unmarked uploads old versus new (no pair where both replied), real voices, `rollback.sh`.
 
+## 2026-11-29 22:25 IST — Saves of a map run in order (found by the #287 reviews)
+
+`lct_app/src/services/threadsLibraryStore.js`: a save read in one transaction and wrote in another, so of two overlapping saves of a map the older could land last and drop the newer edit while the page said "saved". The tests found a second case: a map removed while a save of it was under way came back. Saves and removals now run one at a time in the order asked for, and a save's read and write are one transaction, so a save in another tab is wholly before or wholly after it (and the file name and Drive link it stored are kept).
+
+Evidence: real Chromium and IndexedDB, before the fix. Forced, the older save won 5 of 5; unforced, 72 overlapping saves (18 of 300 and 54 of 200 trials) never did. New `lct_app/tests/e2e-sites/library-save-order.spec.js` (12 tests; 6 of the first 11 failed on the old code, 5 pin behaviour that stays), intent in `lct_app/tests/intent/library-save-order.md`. 16 mutations, all caught. Full suite: nothing fails only here against `82c00b73`; Sites browser tests pass.
+
+Review (`96e20e01`, the commit hook's Codex `gpt-6.1-terra`): No-Go, taken. A read could slip in between two queued saves, and an edit of that older map would drop the newer one; the queue had introduced it. Reads now wait for the writes asked for before them (test red first). Gemini (quota) and Grok (balance) did not run.
+
+Left open: two tabs editing the same map from different starting points. Each save holds that tab's whole map, so the later one still replaces the other tab's edit; fixing it needs a merge or a warning (product decision). A browser call that never answers now also holds up the saves behind it in that tab. Only Chromium was tested.
+
 ## 2026-11-29 16:05 IST — Live M5 slices lost words on Parakeet; their text now comes from the whisper server (Claude Code)
 
 - Branch `fix/live-slice-whisper-text`, cut from `codex/anthropic-sites` at `bcba7a5d`, in its own worktree. Owner chose this fix ("Whisper for live text") after the diagnosis below. Nothing is installed: the LaunchAgent, its binary and the Site are untouched.
