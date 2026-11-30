@@ -161,15 +161,15 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
   const healthy = () => Response.json({ engine: 'fluidaudio-parakeet', status: 'healthy' });
   const track = () => ({ stop: vi.fn(), addEventListener: vi.fn() });
   const streamOf = t => ({ getTracks: () => [t], getAudioTracks: () => [t] });
-  function setup({ fetchImpl, getUserMedia, url, sliceMs = 60_000, sliceTimeoutMs = 1000 } = {}) {
+  function setup({ fetchImpl, getUserMedia, url, diarize, sliceMs = 60_000, sliceTimeoutMs = 1000 } = {}) {
     vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
     const tracks = [];
     const gum = getUserMedia || vi.fn(async () => { const t = track(); tracks.push(t); return streamOf(t); });
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: gum } });
     const fetchMock = vi.fn(fetchImpl || (async u => String(u).endsWith('/health') ? healthy() : Response.json({ segments: [] })));
     vi.stubGlobal('fetch', fetchMock);
-    const events = { stages: [], chunks: [], failures: [], transcripts: [], audio: [] };
-    const session = new M5TailnetLiveSession({ url, sliceMs, sliceTimeoutMs,
+    const events = { stages: [], chunks: [], failures: [], transcripts: [], audio: [], metrics: [] };
+    const session = new M5TailnetLiveSession({ url, diarize, sliceMs, sliceTimeoutMs, onMetrics: m => events.metrics.push(m),
       onStage: s => events.stages.push(s.stage), onAudioChunk: c => events.chunks.push(c), onFailure: f => events.failures.push(f.message),
       onTranscript: t => events.transcripts.push(t), onAudio: a => events.audio.push(a) });
     return { session, events, fetchMock, gum, tracks };
@@ -249,6 +249,145 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     await session.start(); await session.stop();
     expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
     expect(events.failures.at(-1)).toMatch(/could not be transcribed/);
+  });
+
+  // Test intent (speech without text): the speech server can answer 200 with no text for a slice in
+  // which its diarizer heard people talking. That used to vanish from the transcript without a trace.
+  // - Such a slice is retried at Stop, without interrupting the recording, and its words are kept if
+  //   the retry returns them.
+  // - If the retry is empty too, the recording reports a gap, as it does for a failed upload.
+  // - A slice with no speech, or only a blip of it, is neither retried nor reported.
+  // - Every upload tells the server it is a live slice.
+  const spoken = (...intervals) => intervals.map(([start, end]) => ({ speaker: '1', start, end }));
+  const transcriptionCalls = fetchMock => fetchMock.mock.calls.filter(([u]) => !String(u).endsWith('/health'));
+
+  it('retries a slice that held speech but came back without text, and keeps the words the retry returns', async () => {
+    let calls = 0;
+    const { session, events, fetchMock } = setup({ fetchImpl: async u => {
+      if (String(u).endsWith('/health')) return healthy();
+      calls += 1;
+      return calls === 1
+        ? Response.json({ text: '', segments: [], diarization: spoken([0.4, 3.1]) })
+        : Response.json({ segments: [{ start: 0.4, end: 3.1, speaker: '1', text: 'Heard on the second try.' }] });
+    } });
+    await session.start(); await session.stop();
+    expect(transcriptionCalls(fetchMock)).toHaveLength(2);
+    expect(events.transcripts.at(-1).finalText).toBe('Heard on the second try.');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.failures).toEqual([]);
+    // One slice was recorded, so one is reported complete, however many requests it took.
+    expect(events.metrics.map(m => m.chunksCompleted)).toEqual([1]);
+  });
+
+  it('reports a gap when a slice that held speech is still without text after the retry', async () => {
+    const { session, events, fetchMock } = setup({ fetchImpl: async u => String(u).endsWith('/health')
+      ? healthy()
+      // Two overlapping speakers: 2.5 s of speech in all, not 4.5 s.
+      : Response.json({ text: '', segments: [], diarization: spoken([0.5, 2.5], [1.0, 3.0]) }) });
+    await session.start(); await session.stop();
+    expect(transcriptionCalls(fetchMock)).toHaveLength(2);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures).toHaveLength(1);
+    expect(events.failures[0]).toMatch(/could not be transcribed/);
+    expect(events.stages.at(-1)).toBe('stopped');
+  });
+
+  it('still reports the gap when the retry comes back empty and without the diarization that showed speech', async () => {
+    let calls = 0;
+    const { session, events, fetchMock } = setup({ fetchImpl: async u => {
+      if (String(u).endsWith('/health')) return healthy();
+      calls += 1;
+      return Response.json({ text: '', segments: [], diarization: calls === 1 ? spoken([0.4, 3.1]) : null });
+    } });
+    await session.start(); await session.stop();
+    expect(transcriptionCalls(fetchMock)).toHaveLength(2);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures).toHaveLength(1);
+    expect(events.failures[0]).toMatch(/could not be transcribed/);
+  });
+
+  // Stop has a deadline (M5_FINALIZE_MS), so what a slice of speech without text does there has to be settled too:
+  // - cut off by the deadline, it is one gap, not zero (dropped) and not two (counted again by its retry);
+  // - it never takes the time of an upload that failed, whose audio the server has not answered at all.
+  it('counts a slice of speech without text once when its retry is cut off by the Stop deadline', async () => {
+    vi.useFakeTimers({ now: 8_000_000 });
+    let calls = 0;
+    const { session, events } = setup({ sliceTimeoutMs: 60_000, fetchImpl: u => {
+      if (String(u).endsWith('/health')) return Promise.resolve(healthy());
+      calls += 1;
+      return calls === 1 ? Promise.resolve(Response.json({ text: '', segments: [], diarization: spoken([0.4, 3.1]) })) : new Promise(() => {});
+    } });
+    await session.start();
+    void session.stop();
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS + 1);
+    expect(calls).toBe(2);
+    expect(events.stages.at(-1)).toBe('stopped');
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures).toEqual([expect.stringMatching(/^One part of this recording could not be transcribed/)]);
+    expect(events.metrics).toEqual([]); // never finished, so never counted as completed
+  });
+
+  it('retries failed uploads at Stop before slices of speech that came back without text', async () => {
+    vi.useFakeTimers({ now: 9_000_000 });
+    const sent = [];
+    const { session, events } = setup({ sliceMs: 6000, fetchImpl: async (u, init) => {
+      if (String(u).endsWith('/health')) return healthy();
+      const name = init.body.get('file').name;
+      const again = sent.includes(name);
+      sent.push(name);
+      if (again) return Response.json({ segments: [{ start: 0, end: 1, speaker: '1', text: 'Said.' }] });
+      if (name.startsWith('slice-1.')) return Response.json({ text: '', segments: [], diarization: spoken([0.4, 3.1]) });
+      if (name.startsWith('slice-2.')) return new Response('busy', { status: 503 });
+      return Response.json({ segments: [{ start: 0, end: 1, speaker: '1', text: 'Third.' }] });
+    } });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await session.stop();
+    expect(sent.map(name => name.split('.')[0])).toEqual(['slice-1', 'slice-2', 'slice-3', 'slice-2', 'slice-1']);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+  });
+
+  it('does not call an upload that failed and then came back quiet a gap', async () => {
+    let calls = 0;
+    const { session, events } = setup({ fetchImpl: async u => {
+      if (String(u).endsWith('/health')) return healthy();
+      calls += 1;
+      return calls === 1 ? new Response('busy', { status: 503 }) : Response.json({ text: '', segments: [], diarization: null });
+    } });
+    await session.start(); await session.stop();
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+  });
+
+  it.each([
+    ['no diarization at all', undefined],
+    ['an empty diarization', []],
+    ['a short blip of speech', spoken([1.0, 1.6])],
+    ['overlapping blips that add up to less than two seconds', spoken([1.0, 2.2], [1.1, 2.3])],
+    ['intervals without usable times', [{ speaker: '1', start: null, end: 4 }, { speaker: '1', start: 3, end: 1 }]],
+  ])('does not retry or report an empty slice with %s', async (_label, diarization) => {
+    const { session, events, fetchMock } = setup({ fetchImpl: async u => String(u).endsWith('/health')
+      ? healthy()
+      : Response.json({ text: '', segments: [], diarization }) });
+    await session.start(); await session.stop();
+    expect(transcriptionCalls(fetchMock)).toHaveLength(1);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.failures).toEqual([]);
+  });
+
+  it('marks every upload as a live slice, with or without speaker labels', async () => {
+    for (const diarize of [true, false]) {
+      // The first reply is empty with speech in it, so the slice goes out twice: once live, once at Stop.
+      const { session, fetchMock } = setup({ diarize, fetchImpl: async u => String(u).endsWith('/health')
+        ? healthy()
+        : Response.json({ text: '', segments: [], diarization: diarize ? spoken([0, 3]) : null }) });
+      await session.start(); await session.stop();
+      const uploads = transcriptionCalls(fetchMock);
+      expect(uploads).toHaveLength(diarize ? 2 : 1);
+      for (const [, init] of uploads) {
+        expect(init.body.get('live_slice')).toBe('true');
+        expect(init.body.get('diarize')).toBe(diarize ? 'true' : null);
+      }
+    }
   });
 
   it('refuses an address that is not allowed instead of using the default host', async () => {
@@ -582,9 +721,9 @@ describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
 
   it('sends the recording id only with a diarization request', async () => {
     const plain = await record([reply([['a']], { diarized: false, tracked: false })], { diarize: false });
-    expect(plain.fields).toEqual([['file', 'response_format']]);
+    expect(plain.fields).toEqual([['file', 'live_slice', 'response_format']]);
     const diarized = await record([reply([['a', '1']])]);
-    expect(diarized.fields).toEqual([['diarize', 'file', 'response_format', 'session_id']]);
+    expect(diarized.fields).toEqual([['diarize', 'file', 'live_slice', 'response_format', 'session_id']]);
     expect(diarized.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
@@ -605,7 +744,7 @@ describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
   it('sends no recording id when the browser cannot make one', async () => {
     vi.stubGlobal('crypto', {});
     const { fields, speakers } = await record([reply([['a', '1']], { tracked: false })]);
-    expect(fields).toEqual([['diarize', 'file', 'response_format']]);
+    expect(fields).toEqual([['diarize', 'file', 'live_slice', 'response_format']]);
     expect(speakers).toEqual(['segment-1:1']);
   });
 });
