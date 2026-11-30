@@ -282,5 +282,5 @@ export function useAudioImport() {
   const chooseFile = useCallback(value => { setFallbackNotice(''); setFile(value); }, []);
   return { archive, file, setFile: chooseFile, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
     mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, skip,
-    error: error || (speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
+    error: error || (recording || speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
 }

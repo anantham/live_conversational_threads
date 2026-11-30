@@ -18,7 +18,8 @@ const { fixture, session } = vi.hoisted(() => {
   };
   return { fixture, session };
 });
-vi.mock('../services/cloud/tailnetReach.js', async importOriginal => ({ ...(await importOriginal()), get tailnetReach() { return fixture.reach; } }));
+vi.mock('../services/cloud/tailnetReach.js', async importOriginal => { const real = await importOriginal();
+  return { ...real, tailnetHealthUrl: address => (fixture.noServer ? null : real.tailnetHealthUrl(address)), get tailnetReach() { return fixture.reach; } }; });
 vi.mock('../services/cloud/sitesProviderCredentialStore', () => ({
   readSavedProviderCredentials: async () => ({ entries: fixture.keys, unreadable: false }),
   writeSavedProviderKey: async () => {}, deleteSavedProviderKey: async () => {}, writeSavedProviderModels: async () => true,
@@ -32,6 +33,7 @@ import SitesRuntimeProvider from '../contexts/SitesRuntimeProvider';
 import SitesProviderSettings from '../components/settings/SitesProviderSettings';
 import SitesAudioImport from './SitesAudioImport.jsx';
 import SitesNewConversation from './SitesNewConversation.jsx';
+import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
 import { createTailnetReach } from '../services/cloud/tailnetReach.js';
 import { PROVIDER_PREFERENCES_KEY } from '../services/cloud/sitesProviderPreferences.js';
 
@@ -46,7 +48,7 @@ const save = value => localStorage.setItem(PROVIDER_PREFERENCES_KEY, JSON.string
 const agree = (...recipients) => localStorage.setItem(CONSENT, JSON.stringify({ version: 1, recipients, agreedAt: 1 }));
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); sonioxOpen = true; clock = 1_000_000;
-  Object.assign(fixture, { reachable: false, hold: false, m5Fails: false, keys: {} });
+  Object.assign(fixture, { noServer: false, reachable: false, hold: false, m5Fails: false, keys: {} });
   fixture.asked.length = fixture.m5.length = fixture.soniox.length = 0;
   const ask = url => new Promise(answer => { const entry = { url, answer }; fixture.asked.push(entry); if (!fixture.hold) answer(fixture.reachable); });
   fixture.reach = createTailnetReach({ ask, permission: async () => fixture.permission || null, now: () => clock });
@@ -225,6 +227,89 @@ describe('recording', () => {
   });
 });
 
+// 2026-11-30 review: Start decided what it was for before it had the answer.
+describe('Start while Soniox is closed', () => {
+  const toggle = () => container.querySelector('input[role=switch]');
+  beforeEach(() => { sonioxOpen = false; });
+
+  it('asks, and transcribes through the M5, when Tailscale was turned on after the page opened', async () => {
+    agree('soniox'); await open(SitesNewConversation);
+    turnTailscale(true);
+    await press('Start session');
+    expect(says()).toBe(`Audio goes to your M5 Tailnet speech server at ${HOST} for live transcription.`);
+    expect(fixture.soniox).toHaveLength(0);
+  });
+
+  it('still transcribes after an audio-only dialog was cancelled and the M5 answered', async () => {
+    await open(SitesNewConversation);
+    await press('Start session');
+    expect(says()).toContain('Audio stays in this browser');
+    await press('Cancel');
+    turnTailscale(true);
+    await act(async () => window.dispatchEvent(new Event('focus'))); await settle();
+    expect(toggle().checked).toBe(true);
+    await press('Start session');
+    expect(says()).toContain('your M5 Tailnet speech server');
+  });
+
+  it('does not ask, and records audio only, when the person chose audio only', async () => {
+    fixture.reachable = true; await open(SitesNewConversation);
+    await act(async () => toggle().click());
+    turnTailscale(true); const asked = fixture.asked.length;
+    await press('Start session');
+    expect(says()).toContain('Audio stays in this browser');
+    expect(fixture.asked).toHaveLength(asked);
+  });
+
+  it('keeps wanting a transcript, and can ask again, when both close after a recording', async () => {
+    sonioxOpen = true; agree('soniox'); await open(SitesNewConversation);
+    await press('Start session'); await press('Stop recording');
+    sonioxOpen = false; await press('Check connections');
+    expect(toggle().checked).toBe(true);
+    expect(button('Start session').disabled).toBe(true);
+    turnTailscale(true); await press('Check connections');
+    expect(button('Start session').disabled).toBe(false);
+  });
+});
+
+describe('while Start waits for its answer', () => {
+  const held = async () => { agree('soniox'); await open(SitesNewConversation); clock += 60_000; fixture.hold = true; await act(async () => button('Start session').click()); };
+  const toggle = () => container.querySelector('input[role=switch]');
+
+  it('cannot be changed from under it', async () => {
+    await held();
+    expect(toggle().disabled).toBe(true);
+    await act(async () => { fixture.asked.at(-1).answer(false); }); await settle();
+    expect(fixture.soniox).toHaveLength(1);
+  });
+
+  it('starts nothing once the page has been left', async () => {
+    await held();
+    await act(async () => root.render(<div />));
+    await act(async () => { fixture.asked.at(-1).answer(false); }); await settle();
+    expect(fixture.soniox).toHaveLength(0);
+    expect(fixture.m5).toHaveLength(0);
+  });
+
+  it('can be pressed again for the next recording', async () => {
+    await held();
+    await act(async () => { fixture.asked.at(-1).answer(false); }); await settle();
+    fixture.hold = false;
+    await press('Stop recording');
+    await press('Start session');
+    expect(fixture.soniox).toHaveLength(2);
+  });
+});
+
+it('leaves a running M5 recording alone when the server stops answering the question', async () => {
+  fixture.reachable = true; await open(SitesNewConversation);
+  await press('Start session'); await confirm();
+  turnTailscale(false);
+  await act(async () => window.dispatchEvent(new Event('online'))); await settle();
+  expect(shown()).toBe('m5_tailnet');
+  expect(fixture.m5).toHaveLength(1); expect(fixture.soniox).toHaveLength(0);
+});
+
 describe('file import', () => {
   const order = () => [...container.querySelectorAll('p')].map(node => node.textContent).find(text => text.startsWith('Transcription '));
   const agreement = () => container.querySelector('form label:has(input[type=checkbox])').textContent;
@@ -250,6 +335,37 @@ describe('file import', () => {
   });
 });
 
+it('keeps a permission on the import page when an answer changes nothing it named', async () => {
+  fixture.hold = true; await open(SitesAudioImport);
+  const box = () => container.querySelector('form input[type=checkbox]');
+  await act(async () => box().click());
+  await act(async () => { fixture.asked[0].answer(false); }); await settle();
+  expect(box().checked).toBe(true);
+});
+
+it('does not say a file was not sent while it is being transcribed, when the order changes mid-run', async () => {
+  fetch.mockImplementation(async path => { if (String(path).includes('soniox')) throw new TypeError('offline'); return new Response('{}', { status: 200 }); });
+  fixture.reachable = true; await open(SitesAudioImport);
+  await act(async () => {
+    const input = container.querySelector('#audio-import-file');
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['synthetic'], 'garden.mp3')] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => container.querySelector('form input[type=checkbox]').click());
+  await act(async () => container.querySelector('button[type=submit]').click());
+  turnTailscale(false);
+  await act(async () => window.dispatchEvent(new Event('online'))); await settle();
+  expect(container.textContent).not.toContain('Your file has not been sent.');
+});
+
+it('does not change the settings object, which permissions are tied to, for an answer that changes no order', async () => {
+  const seen = new Set();
+  const Page = () => <SitesRuntimeContext.Consumer>{value => { if (value.credentialsReady) seen.add(value); return <SitesProviderSettings />; }}</SitesRuntimeContext.Consumer>;
+  fixture.hold = true; await open(Page);
+  await act(async () => { fixture.asked[0].answer(false); }); await settle();
+  expect(seen.size).toBe(1);
+});
+
 describe('Settings', () => {
   const lines = () => [...container.querySelectorAll('#speech-to-text header p')].map(node => node.textContent);
   const box = name => [...container.querySelectorAll('#speech-to-text label')].find(element => element.textContent.includes(name)).querySelector('input[type=checkbox]');
@@ -267,7 +383,7 @@ describe('Settings', () => {
     fixture.hold = true; await open(SitesProviderSettings);
     expect(lines().at(-1)).toContain('Checking whether');
     await act(async () => { fixture.asked[0].answer(false); }); await settle();
-    expect(lines().at(-1)).toBe('Default order. M5 Tailnet STT comes first only on a device its server answers, and it did not answer this one.');
+    expect(lines().at(-1)).toBe('Default order. M5 Tailnet STT comes first on a device that can reach its server. This one could not.');
     fixture.hold = false; fixture.permission = Object.assign(new EventTarget(), { state: 'denied' });
     await act(async () => window.dispatchEvent(new Event('online'))); await settle();
     expect(lines().at(-1)).toContain('This browser blocks local network access');
@@ -306,6 +422,61 @@ describe('Settings', () => {
     await act(async () => { address().focus(); address().blur(); }); await settle();
     expect(saved()).toMatchObject({ speech: ['m5_tailnet', 'soniox'], speechChosen: true, m5TailnetUrl: other });
     expect(address().value).toBe(other);
+  });
+
+  const rows = () => [...container.querySelectorAll('#speech-to-text ol > li')];
+  const offline = async () => { turnTailscale(false); await act(async () => window.dispatchEvent(new Event('online'))); await settle(); };
+  const address = () => [...container.querySelectorAll('label')].find(element => element.textContent.startsWith('Tailnet endpoint'))?.querySelector('input');
+
+  it('cannot be changed before the first answer, because it is not known what would be changed', async () => {
+    fixture.hold = true; await open(SitesProviderSettings);
+    expect(box('OpenAI').disabled).toBe(true);
+    await act(async () => { fixture.asked[0].answer(true); }); await settle();
+    expect(box('OpenAI').disabled).toBe(false);
+    await toggle('OpenAI');
+    expect(saved().speech).toEqual(['m5_tailnet', 'soniox', 'openai']);
+  });
+
+  it('does not take a drop that moves nothing for a choice, when the answer changes during a drag', async () => {
+    fixture.reachable = true; await open(SitesProviderSettings);
+    const event = type => Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer: { setData() {} } });
+    const soniox = rows()[1];
+    await act(async () => soniox.dispatchEvent(event('dragstart')));
+    await offline();
+    expect(rows()[0].textContent).toContain('M5 Tailnet STT'); // the rows hold still during the drag
+    await act(async () => soniox.dispatchEvent(event('drop')));
+    await act(async () => soniox.dispatchEvent(event('dragend')));
+    expect(saved()).toBeNull();
+    expect(rows()[0].textContent).toContain('Soniox');
+  });
+
+  it('keeps the address field while it is being edited, when the answer changes', async () => {
+    fixture.reachable = true; await open(SitesProviderSettings);
+    const field = address();
+    await act(async () => field.focus());
+    await offline();
+    expect(address()).toBe(field);
+    await act(async () => field.blur()); await settle();
+    expect(address()).toBeUndefined();
+    expect(saved()?.speechChosen ?? false).toBe(false);
+  });
+
+  it('names a saved address that did not answer, and offers the default one', async () => {
+    save({ ...LEGACY, m5TailnetUrl: 'https://mistyped.tail4741ad.ts.net:5443/v1/audio/transcriptions' });
+    await open(SitesProviderSettings);
+    expect(lines().at(-1)).toContain('at mistyped.tail4741ad.ts.net:5443, the address saved in this browser');
+    fixture.reachable = true;
+    await press('Use the default address');
+    expect(fixture.asked.at(-1).url).toBe(`https://${HOST}/health`);
+    expect(lines().at(-1)).toContain('this device is on your tailnet');
+    expect(saved()).toMatchObject({ m5TailnetUrl: '', speechChosen: false });
+  });
+
+  it('claims no check when the build has no tailnet server to ask', async () => {
+    fixture.noServer = true; await open(SitesProviderSettings);
+    expect(lines().at(-1)).toBe('Default order.');
+    expect(box('OpenAI').disabled).toBe(false);
+    expect(fixture.asked).toEqual([]);
   });
 
   it('asks about the saved address, without the key saved for it', async () => {

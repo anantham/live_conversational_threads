@@ -55,7 +55,9 @@ describe('askTailnetServer', () => {
     await handler({ data: HEALTH });
     request.mockResolvedValueOnce({ ok: true, json: async () => { throw new SyntaxError('not JSON'); } });
     await handler({ data: HEALTH });
-    expect(posted.slice(1)).toEqual([{ ok: false, body: null }, { ok: false, body: null }]);
+    request.mockResolvedValueOnce({ ok: false, json: async () => HEALTHY.body });
+    await handler({ data: HEALTH });
+    expect(posted.slice(1)).toEqual(Array(3).fill({ ok: false, body: null }));
   });
 
   it.each([
@@ -72,7 +74,10 @@ describe('askTailnetServer', () => {
   });
 
   it('is "no" without Workers, when one cannot start, when it breaks, when stopped, and at the limit', async () => {
-    const broken = askTailnetServer(HEALTH); workers[0].onerror({}); expect(await broken).toBe(false);
+    // An unhandled Worker error is printed in the console.
+    const preventDefault = vi.fn();
+    const broken = askTailnetServer(HEALTH); workers[0].onerror({ preventDefault }); expect(await broken).toBe(false);
+    expect(preventDefault).toHaveBeenCalled();
     const stop = new AbortController(), stopped = askTailnetServer(HEALTH, { signal: stop.signal });
     stop.abort(); expect(await stopped).toBe(false); expect(workers[1].ended).toBe(true);
     vi.useFakeTimers();
@@ -85,6 +90,22 @@ describe('askTailnetServer', () => {
     expect(await askTailnetServer(HEALTH)).toBe(false);
     expect(sources).toHaveLength(before);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('the browser permission', () => {
+  it.each([['local-network', 'local-network'], ['local-network-access', 'local-network-access']])('is read under the name %s', async (_, known) => {
+    const query = vi.fn(async ({ name }) => { if (name !== known) throw new TypeError('unknown'); return { state: 'denied' }; });
+    vi.stubGlobal('navigator', { permissions: { query } });
+    const reach = createTailnetReach({ ask: async () => false });
+    await reach.check(HEALTH);
+    expect(reach.getSnapshot().blocked).toBe(true);
+  });
+  it('is not needed', async () => {
+    vi.stubGlobal('navigator', {});
+    const reach = createTailnetReach({ ask: async () => false });
+    await reach.check(HEALTH);
+    expect(reach.getSnapshot()).toMatchObject({ state: 'unreachable', blocked: false });
   });
 });
 
@@ -171,6 +192,63 @@ describe('createTailnetReach', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     status.dispatchEvent(new Event('change'));
     expect(asked).toHaveLength(5);
+  });
+
+  it('is not driven by estimates of the link speed', async () => {
+    const connection = new EventTarget();
+    vi.stubGlobal('navigator', { connection });
+    watch(HEALTH); await flush(); await answer(false);
+    clock += REVISIT_MS * 10;
+    for (let n = 0; n < 20; n += 1) connection.dispatchEvent(new Event('change'));
+    expect(asked).toHaveLength(1);
+  });
+
+  it('gives up an open question when the last page stops watching, and not before', async () => {
+    const first = watch(HEALTH), second = watch(HEALTH); await flush();
+    const open = reach.check(HEALTH);
+    first(); first();
+    expect(asked[0].signal.aborted).toBe(false);
+    second();
+    expect(asked[0].signal.aborted).toBe(true);
+    expect(reach.getSnapshot()).toMatchObject({ state: 'unknown', checking: false });
+    await answer(false, 0);
+    expect(await open).toBe(false);
+    expect(state()).toBe('unknown');
+    watch(HEALTH);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('does not listen for a permission answered after it stopped', async () => {
+    let give; permission.mockReturnValue(new Promise(resolve => { give = resolve; }));
+    const stop = watch(HEALTH); stop();
+    give(status); await flush();
+    const before = asked.length;
+    status.dispatchEvent(new Event('change'));
+    expect(asked).toHaveLength(before);
+  });
+
+  it('shares an open question only for the same address, and judges a recent answer by its address', async () => {
+    const OTHER = 'https://other.tail4741ad.ts.net:5443/health';
+    void reach.check(HEALTH); void reach.check(OTHER);
+    expect(asked.map(({ url }) => url)).toEqual([HEALTH, OTHER]);
+    await answer(true);
+    vi.useFakeTimers();
+    void reach.checkForStart(HEALTH);
+    expect(asked).toHaveLength(3); // the recent answer was about the other server
+    await answer(true);
+    watch(OTHER);
+    expect(asked).toHaveLength(4); // and so is a recent answer when a page arrives
+  });
+
+  it('makes Start wait on a question already open, however recent the last answer', async () => {
+    void reach.check(HEALTH); await answer(false);
+    void reach.check(HEALTH);
+    let started = false;
+    void reach.checkForStart(HEALTH).then(() => { started = true; });
+    await flush();
+    expect(started).toBe(false);
+    await answer(true); await flush();
+    expect(started).toBe(true);
   });
 
   it('does not ask while the page is hidden', async () => {

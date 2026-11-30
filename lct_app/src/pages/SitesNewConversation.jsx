@@ -70,7 +70,7 @@ export default function SitesNewConversation() {
   const [recording, setRecording] = useState(null), [saveSubject, setSaveSubject] = useState('Audio');
   const [generating, setGenerating] = useState(false);
   const runtime = useSitesRuntime();
-  useTailnetDefault();
+  const speechDefault = useTailnetDefault();
   const [chosenBackend, setBackend] = useState('openrouter'), [voiceHealth, setVoiceHealth] = useState(null), [inferenceHealth, setInferenceHealth] = useState(null);
   const [voiceState, setVoiceState] = useState(null);
   const [voiceMetrics, setVoiceMetrics] = useState(null), [mapMetrics, setMapMetrics] = useState(null);
@@ -144,7 +144,9 @@ export default function SitesNewConversation() {
     const named = renameArtifactSpeaker(mapNow.current, speakerId, name);
     setMap(named); archive.update({ map: named });
   }, [archive.update]);
-  const [transcriptionChoice, setTranscriptionChoice] = useState(null);
+  // The person's own choice of mode, and the mode Start found. They are kept apart: a mode nobody chose must not
+  // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
+  const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
   const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
 
   useEffect(() => {
@@ -198,7 +200,8 @@ export default function SitesNewConversation() {
     }
   }, []);
 
-  const refreshServices = useCallback(() => { void checkCapabilities(); }, [checkCapabilities]);
+  const checkSpeechDefault = speechDefault?.check;
+  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); }, [checkCapabilities, checkSpeechDefault]);
 
   useEffect(() => {
     alive.current = true; void checkCapabilities();
@@ -214,29 +217,31 @@ export default function SitesNewConversation() {
   }, [activity, setup, saveStartedAt]);
 
   // While the speech order is the default one, Start asks once more whether the M5 answers, so turning
-  // Tailscale on needs no reload. The wait is short and bounded. The request itself then runs from an effect,
-  // in a render that has the answer: what the dialog names and what is recorded are fixed there.
-  const [startAsked, setStartAsked] = useState(null);
-  const askingStart = useRef(false);
-  async function pressStart(transcribe) {
-    if (askingStart.current) return;
-    if (!transcribe || !runtime?.speechDefault?.automatic) { requestRecording(transcribe); return; }
-    askingStart.current = true;
-    try { await runtime.speechDefault.checkForStart(); } finally { askingStart.current = false; }
-    if (alive.current) setStartAsked({ transcribe });
+  // Tailscale on needs no reload. It asks unless the person chose audio only: with Soniox closed the page is on
+  // audio only by itself, and the M5 may be what makes transcription possible. The wait is short and bounded.
+  // The request then runs from an effect, in a render that has the answer: whether this is transcribed, what
+  // the dialog names and what is recorded are all decided there, from what is true then.
+  const [startAsked, setStartAsked] = useState(false), [askingStart, setAskingStart] = useState(false);
+  const startPressed = useRef(false);
+  async function pressStart() {
+    if (startPressed.current) return;
+    if (transcriptionChoice === false || !speechDefault?.automatic) { requestRecording(transcribe); return; }
+    startPressed.current = true; setAskingStart(true);
+    try { await speechDefault.checkForStart(); } finally { startPressed.current = false; }
+    if (alive.current) { setAskingStart(false); setStartAsked(true); }
   }
   const requestNow = useRef(null);
-  requestNow.current = requestRecording;
+  requestNow.current = () => requestRecording(transcribe);
   useEffect(() => {
     if (!startAsked) return;
-    setStartAsked(null);
-    requestNow.current(startAsked.transcribe);
+    setStartAsked(false);
+    requestNow.current();
   }, [startAsked]);
 
   function requestRecording(transcribe) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     if ((audio || transcript.finalTokens.length) && archive.status.state !== 'saved' && !window.confirm('Start another recording? Download or save the current audio and transcript first. Starting again replaces them in this tab.')) return;
-    setTranscriptionChoice(transcribe);
+    setStartMode(transcribe);
     // What was agreed to is what may happen: the Soniox fallback is used only if it was named. The
     // provider is frozen too, so one that becomes available while the dialog is open cannot receive
     // audio the dialog never named.
@@ -367,7 +372,10 @@ export default function SitesNewConversation() {
   // A fast check stays silent; only one that runs past two seconds says so.
   const slowSetup = Boolean(setup && elapsed >= 2);
   // At the shared limit the page records audio only; the visitor's own choice returns when it lifts.
-  const transcribe = voiceLimited && !m5Live ? false : transcriptionChoice ?? Boolean(live);
+  // A mode found by an earlier Start: transcription stays wanted if it closes since (the page then says so rather than
+  // recording audio only), while audio only lasts just as long as its dialog or recording.
+  const inUse = Boolean(pendingRecording) || active || activity?.stage === 'paused';
+  const transcribe = voiceLimited && !m5Live ? false : transcriptionChoice ?? (startMode === true || (startMode === false && inUse) ? startMode : Boolean(live));
   // If transcription closes while its consent dialog is open, Confirm would do nothing; close the
   // dialog so the page can say why and offer audio only.
   // The same goes for a dialog that named Soniox when Soniox has closed since, even though the M5 keeps
@@ -622,7 +630,7 @@ export default function SitesNewConversation() {
         <div hidden={panel !== 'settings'}>
           <h2 className="pt-12 text-lg font-medium">Settings</h2>
           <ConversationTranscriptionSetting supported={supported} live={Boolean(live)}
-            busy={restoring || saving || generating || active || activity?.stage === 'paused' || Boolean(pendingRecording)}
+            busy={restoring || saving || generating || active || activity?.stage === 'paused' || askingStart || Boolean(pendingRecording)}
             transcribe={transcribe} onChange={setTranscriptionChoice} />
           {runtime ? <Link to="/settings/runtime" className="mt-4 inline-flex min-h-11 items-center text-sm underline underline-offset-4">Manage transcription and intelligence providers</Link> : <>
             <label htmlFor="conversation-provider" className="mt-4 block text-sm">AI provider</label>
@@ -665,7 +673,7 @@ export default function SitesNewConversation() {
           onVoiceState={setVoiceState}
           watchSoniox={speechOrder.includes('soniox') && !runtime?.keys.soniox}
         />
-        <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => void pressStart(transcribe)} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
+        <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => void pressStart()} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
         {settled && map && <div className="flex min-w-0 justify-end">
           <button type="button" aria-label="Explore map" onClick={exploreMap} disabled={restoring || saving || generating}
             className="inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 disabled:cursor-not-allowed disabled:opacity-50">

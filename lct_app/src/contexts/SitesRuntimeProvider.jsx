@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
+import { SpeechDefaultContext } from './SpeechDefaultContext';
 import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
 import { tailnetHealthUrl, tailnetReach } from '../services/cloud/tailnetReach';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
@@ -79,16 +80,18 @@ export default function SitesRuntimeProvider({ children }) {
   const healthUrl = stored.speechChosen ? null : tailnetHealthUrl(stored.m5TailnetUrl);
   const reach = useSyncExternalStore(tailnetReach.subscribe, tailnetReach.getSnapshot);
   const known = healthUrl && reach.url === healthUrl ? reach : null;
-  const state = known?.state || 'unknown', blocked = Boolean(known?.blocked);
-  const preferences = useMemo(() => ({ ...stored, speech: resolveSpeechOrder(stored, state === 'reachable') }), [stored, state]);
+  // 'off': this build accepts no tailnet server, so nothing is ever asked.
+  const state = healthUrl || stored.speechChosen ? known?.state || 'unknown' : 'off', blocked = Boolean(known?.blocked);
+  const reachable = state === 'reachable';
+  const preferences = useMemo(() => ({ ...stored, speech: resolveSpeechOrder(stored, reachable) }), [stored, reachable]);
   const watch = useCallback(() => tailnetReach.watch(healthUrl), [healthUrl]);
   const checkForStart = useCallback(() => tailnetReach.checkForStart(healthUrl), [healthUrl]);
+  const check = useCallback(() => tailnetReach.check(healthUrl), [healthUrl]);
   const automatic = !stored.speechChosen;
-  const speechDefault = useMemo(() => ({ automatic, state, blocked, watch, checkForStart }), [automatic, state, blocked, watch, checkForStart]);
+  const speechDefault = useMemo(() => ({ automatic, state, blocked, watch, check, checkForStart }), [automatic, state, blocked, watch, check, checkForStart]);
 
   const runtime = useMemo(() => ({
     preferences,
-    speechDefault,
     keys: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.key])),
     catalogs: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.models])),
     catalogRecords: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, { revision: entry.revision, fetchedAt: entry.modelsFetchedAt }])),
@@ -110,9 +113,9 @@ export default function SitesRuntimeProvider({ children }) {
       await reloadCredentials();
     },
     refreshProvider,
-  }), [preferences, speechDefault, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
+  }), [preferences, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
 
-  return <SitesRuntimeContext.Provider value={runtime}>{children}</SitesRuntimeContext.Provider>;
+  return <SitesRuntimeContext.Provider value={runtime}><SpeechDefaultContext.Provider value={speechDefault}>{children}</SpeechDefaultContext.Provider></SitesRuntimeContext.Provider>;
 }
 
 SitesRuntimeProvider.propTypes = { children: PropTypes.node };

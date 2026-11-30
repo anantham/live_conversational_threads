@@ -27,21 +27,29 @@ else.** It holds for live recording and file import, on every origin. A chosen o
    never asks instead.
 3. **It is asked only where the answer is used**: the recording page, the import page and Settings, and only
    while the order is the default one. Reading a shared conversation asks nothing. It is asked on opening the
-   page, on returning to it (at most every 5 s), when the network changes, when the browser's permission is
-   answered, and on Start when the last answer is over 15 s old. Start waits at most 0.6 s for it.
+   page, on returning to it (at most every 5 s), when the browser comes back online, when its permission is
+   answered, on "Check connections", and on Start when the last answer is over 15 s old. Start waits at most
+   0.6 s for it. An open question is given up when the last of these pages is left. `navigator.connection` is
+   not used: its "change" also fires for every new estimate of the link's speed.
+   Start asks unless the person chose audio only. With Soniox closed the page is on audio only by itself, and the
+   M5 may be what makes transcription possible; whether a recording is transcribed is decided after the answer.
 4. **A chosen order is marked** (`speechChosen` in the saved preferences). Every save used to write an order,
    so Soniox alone on disk is what normalization wrote for anyone who had picked a map model. Without the mark
    it counts as not chosen. Any other saved order can only have come from the Settings list and counts as
    chosen. What the default resolves to is never saved. Saving an order in Settings, or pointing the M5 at
-   another address, is choosing; "Use the default order" goes back.
+   another address, is choosing (a drop that moves nothing is not); "Use the default order" goes back.
 5. **Consent is unchanged and still exact.** The provider, fallback and address are fixed when Start's question
    has been answered and are what the dialog names. A later answer changes none of them. Agreement to Soniox
    does not cover the M5, and agreement to "the M5, or Soniox if it cannot be reached" does not cover Soniox
    alone. Start cannot be pressed twice while it waits, because a second press would have replaced the named
    plan underneath a ticked box. On the import page a changed order clears the tick.
-6. **Settings says which it is and why**: the M5 is first because this device is on the tailnet; the server is
-   being asked; it did not answer; it did not answer and the browser blocks local network access; or the
-   person chose the order.
+6. **Settings says which it is and why**, and claims only what is known: the M5 is first because this device is on
+   the tailnet; the server is being asked; this device could not reach it (naming the address if one is saved, with
+   a way back to the default one, and saying so if the browser blocks local network access); or the person
+   chose the order. The list cannot be changed before the first answer, and an answer that arrives during a drag
+   or while the address is edited does not move it.
+7. **An answer is kept apart from the settings object** (`SpeechDefaultContext`): permissions ticked on a page are
+   tied to that object's identity, and must fall only when the order they named changes.
 
 ## Measured (2026-11-30, on the M5, Chrome 158.0.8127.88, throwaway profiles)
 
@@ -57,7 +65,8 @@ else.** It holds for live recording and file import, on every origin. A chosen o
 | Public https page, name does not resolve, undecided | no prompt: the lookup fails first |
 
 So an ordinary visitor gets no prompt, no console line and no wait. A tailnet device on the public Site gets
-one local network prompt per browser; refusing it leaves Soniox, and Settings says so.
+one local network prompt; refusing it leaves Soniox, and Settings says so. Closing the prompt without answering
+leaves the permission undecided, so returning to the page raises it again until Chrome stops showing it.
 
 ## Positions considered
 
@@ -86,6 +95,8 @@ one local network prompt per browser; refusing it leaves Soniox, and Settings sa
   is forgotten by that browser. Any other order survives.
 - Adding a file-only provider while off the tailnet saves an order, which is then used everywhere until "Use the
   default order" is pressed.
+- With transcription wanted, Soniox closed and the M5 not answering, Start is disabled, so it cannot ask. Returning to
+  the page or "Check connections" does.
 - A Soniox start that fails still does not move to the M5 (unchanged; it would need to be named in the dialog).
 - Not tested: Safari, Firefox, iOS and Android, and a phone on the tailnet; Chrome's prompt was seen as a held
   request, and nobody clicked Allow on the real Site.

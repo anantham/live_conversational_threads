@@ -75,7 +75,7 @@ async function localNetworkPermission() {
 const initial = url => ({ url, state: 'unknown', checking: false, checkedAt: 0, blocked: false });
 
 export function createTailnetReach({ ask = askTailnetServer, permission = localNetworkPermission, now = Date.now } = {}) {
-  let snapshot = initial(null), pending = null;
+  let snapshot = initial(null), pending = null, watching = 0;
   const listeners = new Set();
   const publish = patch => { snapshot = { ...snapshot, ...patch }; for (const listener of listeners) listener(); };
 
@@ -114,8 +114,10 @@ export function createTailnetReach({ ask = askTailnetServer, permission = localN
       let timer;
       return Promise.race([check(url), new Promise(resolve => { timer = setTimeout(resolve, START_WAIT_MS); })]).then(() => clearTimeout(timer));
     },
-    // Asks now and again whenever the answer may have changed: back to this tab or window, back online, a
-    // different network, or the browser's permission answered. Returns a function that stops watching.
+    // Asks now and again whenever the answer may have changed: back to this tab or window, back online, or the
+    // browser's permission answered. Returns a function that stops watching; when the last page stops, an open
+    // question is given up. navigator.connection is not used: its "change" also fires for every estimate of the
+    // link's speed, so it would ask without end.
     watch(url) {
       if (!url) return () => {};
       const revisit = () => {
@@ -129,15 +131,16 @@ export function createTailnetReach({ ask = askTailnetServer, permission = localN
       window.addEventListener('focus', revisit);
       document.addEventListener('visibilitychange', revisit);
       window.addEventListener('online', changed);
-      navigator.connection?.addEventListener?.('change', changed);
+      watching += 1;
       revisit();
       return () => {
-        stopped = true;
+        if (stopped) return;
+        stopped = true; watching -= 1;
         status?.removeEventListener?.('change', changed);
         window.removeEventListener('focus', revisit);
         document.removeEventListener('visibilitychange', revisit);
         window.removeEventListener('online', changed);
-        navigator.connection?.removeEventListener?.('change', changed);
+        if (!watching && pending) { pending.controller.abort(); pending = null; publish({ checking: false }); }
       };
     },
   };

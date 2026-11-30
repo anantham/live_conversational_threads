@@ -8,6 +8,7 @@ import { MAP_PROVIDERS } from '../../services/cloud/openRouterClient';
 import { ANTHROPIC_PRICING_URL, anthropicModelPriceLabel } from '../../services/cloud/anthropicModelPrices';
 import { MAP_PROVIDER_IDS, MAX_MAP_ROUTES, SPEECH_PROVIDERS, enableSpeechProvider, liveSpeechPlan, validModelId } from '../../services/cloud/sitesProviderPreferences';
 import { DEFAULT_M5_TAILNET_URL, probeM5TailnetEndpoint } from '../../services/cloud/m5TailnetFileSession';
+import { tailnetHealthUrl } from '../../services/cloud/tailnetReach';
 import { TAILNET_POLICY, normalizeTailnetUrl } from '../../services/tailnetEndpoint';
 
 const speechGroup = {
@@ -27,13 +28,16 @@ function liveRecordingSentence(order) {
   return `Live recording uses ${name(plan.provider)}.`;
 }
 
-// Where the order below comes from, so a device that does not use the M5 says why.
-function speechOrderSentence({ automatic, state, blocked }) {
+// Where the order below comes from, so a device that does not use the M5 says why. It claims only what is known:
+// a server that was not reached may be down, elsewhere, or never asked.
+function speechOrderSentence({ automatic, state, blocked }, customHost) {
   if (!automatic) return 'You chose this order.';
+  if (state === 'off') return 'Default order.';
   if (state === 'reachable') return 'Default order. M5 Tailnet STT is first: this device is on your tailnet.';
   if (state === 'unknown') return 'Default order. Checking whether the M5 Tailnet STT server answers this device.';
-  if (blocked) return 'Default order. The M5 Tailnet STT server did not answer. This browser blocks local network access for this site; if this device is on your tailnet, allow it in the site settings.';
-  return 'Default order. M5 Tailnet STT comes first only on a device its server answers, and it did not answer this one.';
+  const where = customHost ? ` at ${customHost}, the address saved in this browser` : '';
+  return `Default order. M5 Tailnet STT comes first on a device that can reach its server${where}. This one could not.${blocked
+    ? ' This browser blocks local network access for this site; if this device is on your tailnet, allow it in the site settings.' : ''}`;
 }
 const input = 'min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-slate-500 focus:outline-none';
 const button = 'min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-35';
@@ -67,16 +71,25 @@ function modelOptionLabel(backend, { id, label }) {
 }
 
 function SpeechOrder() {
-  const { preferences, speechDefault, save, keys } = useSitesRuntime();
-  useTailnetDefault();
+  const { preferences, save, keys } = useSitesRuntime();
+  const speechDefault = useTailnetDefault();
   const [m5Draft, setM5Draft] = useState(null);
   const [m5Probe, setM5Probe] = useState({ testing: false, result: null });
   const [m5Invalid, setM5Invalid] = useState(false);
   const probeRun = useRef(0);
   const [dragIndex, setDragIndex] = useState(null);
-  const dragIndexRef = useRef(null);
+  const dragId = useRef(null);
   const [overIndex, setOverIndex] = useState(null);
-  const order = preferences.speech;
+  // While a row is dragged or the address is being edited, an answer about the tailnet must not move the rows or
+  // take the field away: the list keeps the order it had when that began.
+  const [editingAddress, setEditingAddress] = useState(false);
+  const settled = useRef(preferences.speech);
+  if (!speechDefault?.automatic || (dragIndex === null && !editingAddress)) settled.current = preferences.speech;
+  const order = settled.current;
+  // Until the first answer it is not known what this list starts from, so it cannot be changed yet.
+  const undecided = Boolean(speechDefault?.automatic && speechDefault.state === 'unknown');
+  const customHost = preferences.m5TailnetUrl && tailnetHealthUrl(preferences.m5TailnetUrl) !== tailnetHealthUrl()
+    ? new URL(preferences.m5TailnetUrl).host : '';
   const ids = [...order, ...Object.keys(speechGroup.providers).filter(id => !order.includes(id))];
   const m5Url = m5Draft ?? (preferences.m5TailnetUrl || DEFAULT_M5_TAILNET_URL);
 
@@ -91,18 +104,17 @@ function SpeechOrder() {
   }, [preferences.m5TailnetUrl]);
 
   function move(id, direction) {
-    const index = order.indexOf(id);
-    save({ speech: reorderList(order, index, index + direction) });
+    const index = order.indexOf(id), next = reorderList(order, index, index + direction);
+    if (next !== order) save({ speech: next });
   }
 
   // Only a drag that began on a row of this list counts. The drag data is never read back: text dropped
   // on a field inside a row, or a row dragged over from the other list, must not reorder anything here.
   function handleDrop(targetIndex) {
-    const from = dragIndexRef.current;
-    if (Number.isInteger(from) && targetIndex >= 0 && from !== targetIndex) {
-      save({ speech: reorderList(order, from, targetIndex) });
-    }
-    dragIndexRef.current = null;
+    // A drop that moves nothing chooses nothing.
+    const next = reorderList(order, order.indexOf(dragId.current), targetIndex);
+    if (next !== order) save({ speech: next });
+    dragId.current = null;
     setDragIndex(null);
     setOverIndex(null);
   }
@@ -111,7 +123,7 @@ function SpeechOrder() {
   // the default, a mistyped address would not answer, and the M5 row would drop out along with its address field.
   function saveAddress(endpoint) {
     testedUrl.current = endpoint; // saved from here, so the effect above leaves a running test alone
-    const same = (endpoint || DEFAULT_M5_TAILNET_URL) === (preferences.m5TailnetUrl || DEFAULT_M5_TAILNET_URL);
+    const same = tailnetHealthUrl(endpoint) === tailnetHealthUrl(preferences.m5TailnetUrl);
     save({ m5TailnetUrl: endpoint, ...(same ? {} : { speech: order }) });
   }
 
@@ -135,8 +147,10 @@ function SpeechOrder() {
       <h3 className="text-lg font-semibold text-slate-900">{speechGroup.title}</h3>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{speechGroup.intro}</p>
       <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{liveRecordingSentence(order)}</p>
-      {speechDefault && <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{speechOrderSentence(speechDefault)}{!speechDefault.automatic && <>{' '}
-        <button type="button" className="underline underline-offset-2" onClick={() => save({ speech: ['soniox'], speechChosen: false })}>Use the default order</button></>}</p>}
+      {speechDefault && <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{speechOrderSentence(speechDefault, customHost)}{!speechDefault.automatic && <>{' '}
+        <button type="button" className="underline underline-offset-2" onClick={() => save({ speech: ['soniox'], speechChosen: false })}>Use the default order</button></>}
+        {speechDefault.automatic && customHost && speechDefault.state === 'unreachable' && <>{' '}
+        <button type="button" className="underline underline-offset-2" onClick={() => save({ m5TailnetUrl: '' })}>Use the default address</button></>}</p>}
     </header>
     <ol className="space-y-2.5">
       {ids.map(id => {
@@ -147,26 +161,26 @@ function SpeechOrder() {
         const isOver = enabled && overIndex === index && dragIndex !== null && dragIndex !== index;
         return <li
           key={id}
-          draggable={enabled && order.length > 1}
+          draggable={enabled && order.length > 1 && !undecided}
           onDragStart={event => {
             if (!enabled) return;
-            dragIndexRef.current = index;
+            dragId.current = id;
             setDragIndex(index);
             event.dataTransfer?.setData('application/x-lct-provider-row', String(index));
             if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
           }}
           onDragOver={event => {
-            if (!enabled || (dragIndexRef.current === null && dragIndex === null)) return;
+            if (!enabled || (dragId.current === null && dragIndex === null)) return;
             event.preventDefault();
             if (overIndex !== index) setOverIndex(index);
           }}
           onDragLeave={event => { if (overIndex === index && !event.currentTarget.contains(event.relatedTarget)) setOverIndex(null); }}
           onDrop={event => {
-            if (!enabled || dragIndexRef.current === null) return;
+            if (!enabled || dragId.current === null) return;
             event.preventDefault();
             handleDrop(index);
           }}
-          onDragEnd={() => { dragIndexRef.current = null; setDragIndex(null); setOverIndex(null); }}
+          onDragEnd={() => { dragId.current = null; setDragIndex(null); setOverIndex(null); }}
           className={`space-y-2.5 rounded-xl border p-4 transition ${
             enabled
               ? 'border-slate-200 bg-white shadow-xs'
@@ -187,7 +201,7 @@ function SpeechOrder() {
                 <span className="inline-block w-6" aria-hidden="true" />
               )}
               <label className="flex min-h-10 cursor-pointer items-center gap-3">
-                <input type="checkbox" checked={enabled} disabled={index === 0 && order.length === 1}
+                <input type="checkbox" checked={enabled} disabled={undecided || (index === 0 && order.length === 1)}
                   onChange={event => save({ speech: event.target.checked ? enableSpeechProvider(order, id) : order.filter(provider => provider !== id) })} />
                 <span>
                   <span className="flex flex-wrap items-center gap-2 font-medium text-slate-900">
@@ -199,8 +213,8 @@ function SpeechOrder() {
               </label>
             </div>
             {enabled && <div className="flex items-center gap-1">
-              <button type="button" className={iconBtn} disabled={!index} onClick={() => move(id, -1)} aria-label={`Move ${name} up`} title={`Move ${name} up`}><ArrowUp size={14} /></button>
-              <button type="button" className={iconBtn} disabled={index >= order.length - 1} onClick={() => move(id, 1)} aria-label={`Move ${name} down`} title={`Move ${name} down`}><ArrowDown size={14} /></button>
+              <button type="button" className={iconBtn} disabled={undecided || !index} onClick={() => move(id, -1)} aria-label={`Move ${name} up`} title={`Move ${name} up`}><ArrowUp size={14} /></button>
+              <button type="button" className={iconBtn} disabled={undecided || index >= order.length - 1} onClick={() => move(id, 1)} aria-label={`Move ${name} down`} title={`Move ${name} down`}><ArrowDown size={14} /></button>
             </div>}
           </div>
           {id === 'm5_tailnet' && enabled && (TAILNET_POLICY.tailnet ? (
@@ -220,7 +234,9 @@ function SpeechOrder() {
                       probeRun.current += 1;
                       if (m5Probe.result || m5Probe.testing) setM5Probe({ testing: false, result: null });
                     }}
+                    onFocus={() => setEditingAddress(true)}
                     onBlur={event => {
+                      setEditingAddress(false);
                       const val = event.target.value.trim();
                       const endpoint = val ? normalizeTailnetUrl(val) : '';
                       if (endpoint !== null) { saveAddress(endpoint); setM5Invalid(false); setM5Draft(null); }
