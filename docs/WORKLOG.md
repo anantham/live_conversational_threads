@@ -1,3 +1,13 @@
+## 2026-12-01 02:45 IST — The launchers listen on this computer only (Claude Code)
+
+Branch `fix/selfhost-listen-on-this-computer` from `main` `3ab35055`, a draft PR. The owner: "Five critical first" (asked by another session); this is the first of the two about the self-hosted app.
+
+- **Before.** `start.command`, `start.sh` and `scripts/dev.js` bound the backend and the page to `0.0.0.0`, and the template `.env` has no token: anyone on the same network had every conversation.
+- **Now** `127.0.0.1`, decided in one place, `scripts/listen_host.py`. `LCT_LISTEN_ON_NETWORK=1` is the one way to open it. It is refused unless `AUTH_TOKEN` and `AUDIO_DOWNLOAD_TOKEN` are both set (recordings bypass `AUTH_TOKEN`), as the backend will see them: it calls `load_dotenv(override=True)` like `backend.py`, where an empty line in `.env` beats the command line. `VITE_AUTH_TOKEN` on the network is a loud warning. A refusal starts nothing and stops nothing: `start.command` asks before its exit trap, which would otherwise stop an earlier run.
+- **Not changed**: how the production backend is started (its own command), the speech servers, `start_services.ps1`, `Dockerfile`, CI. Nothing in the repository depends on the launchers' network bind: the meeting bot's webhook and the E2E workflow use a backend started by other commands, `docker-compose.yml` is only PostgreSQL, and the tunnel the recording page suggests goes to `localhost`. A phone that opened `http://<this computer>:43173` no longer gets in; `docs/LOCAL_SETUP.md`, "Other Devices", says what to use.
+- **Tests**: `test_launchers_listen_host.py`, 70. The launchers run for real on a copy, with stand-ins for every program they start. 68 fail on the launchers before. Backend unit suite: 2,168 passed, 6 failed; the same 6 fail on a clean copy of `main` on this Mac.
+- **Not tested**: a real start (no database or server was touched), Windows, Tailscale Serve, a Docker container calling the host.
+
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
 
 Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.

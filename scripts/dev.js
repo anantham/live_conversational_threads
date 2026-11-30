@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const rootDir = path.resolve(__dirname, '..');
 const backendPort = process.env.BACKEND_PORT || '43180';
@@ -9,6 +9,20 @@ const pythonPath =
   process.platform === 'win32'
     ? path.join(rootDir, '.venv', 'Scripts', 'python.exe')
     : path.join(rootDir, '.venv', 'bin', 'python3');
+
+// Who may connect: this computer only, unless LCT_LISTEN_ON_NETWORK=1 and tokens are set (scripts/listen_host.py).
+function resolveListenHost() {
+  const asked = spawnSync(pythonPath, [path.join(__dirname, 'listen_host.py')], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const host = asked.status === 0 ? asked.stdout.trim() : '';
+  if (!host) {
+    console.error(`[dev] Not starting: no address to listen on${asked.error ? ` (${asked.error.message})` : ''}.`);
+    process.exit(1);
+  }
+  return host;
+}
 
 function writePortFiles() {
   fs.writeFileSync(path.join(rootDir, '.backend-port'), `${backendPort}\n`);
@@ -24,13 +38,14 @@ function spawnChecked(command, args, options) {
   return child;
 }
 
+const listenHost = resolveListenHost();
 writePortFiles();
-console.log(`[dev] Starting local stack with backend=${backendPort} frontend=${frontendPort}`);
+console.log(`[dev] Starting local stack with backend=${backendPort} frontend=${frontendPort} on ${listenHost}`);
 
 const frontendCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const frontend = spawnChecked(
   frontendCommand,
-  ['--prefix', 'lct_app', 'run', 'dev', '--', '--host', '0.0.0.0', '--port', frontendPort, '--strictPort'],
+  ['--prefix', 'lct_app', 'run', 'dev', '--', '--host', listenHost, '--port', frontendPort, '--strictPort'],
   {
     cwd: rootDir,
     env: {
@@ -44,7 +59,7 @@ const frontend = spawnChecked(
 
 const backend = spawnChecked(
   pythonPath,
-  ['-m', 'uvicorn', 'lct_python_backend.backend:lct_app', '--reload', '--host', '0.0.0.0', '--port', backendPort],
+  ['-m', 'uvicorn', 'lct_python_backend.backend:lct_app', '--reload', '--host', listenHost, '--port', backendPort],
   {
     cwd: rootDir,
     env: {

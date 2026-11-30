@@ -382,7 +382,7 @@ start_backend() {
     export FRONTEND_PORT="$FRONTEND_PORT"
     export FRONTEND_URL="${FRONTEND_URL:-http://localhost:${FRONTEND_PORT}}"
     export PYTHONPATH="$ROOT_DIR:${PYTHONPATH:-}"
-    exec "$VENV_PY" -m uvicorn lct_python_backend.backend:lct_app --host 0.0.0.0 --port "$BACKEND_PORT" --reload
+    exec "$VENV_PY" -m uvicorn lct_python_backend.backend:lct_app --host "$LISTEN_HOST" --port "$BACKEND_PORT" --reload
   ) > >(sed -u 's/^/[backend] /') 2>&1 &
 
   BACKEND_PID="$!"
@@ -397,7 +397,7 @@ start_frontend() {
     cd "$ROOT_DIR/lct_app"
     export VITE_BACKEND_API_URL="http://localhost:${BACKEND_PORT}"
     export VITE_BACKEND_PORT="$BACKEND_PORT"
-    exec npm run dev -- --host 0.0.0.0 --port "$FRONTEND_PORT" --strictPort
+    exec npm run dev -- --host "$LISTEN_HOST" --port "$FRONTEND_PORT" --strictPort
   ) > >(sed -u 's/^/[frontend] /') 2>&1 &
 
   FRONTEND_PID="$!"
@@ -459,6 +459,11 @@ cleanup_on_exit() {
   exit "$code"
 }
 
+# Who may connect: this computer only, unless LCT_LISTEN_ON_NETWORK=1 and tokens are set (scripts/listen_host.py).
+# Asked before the trap, so a refusal leaves an earlier run alone.
+[ -x "$VENV_PY" ] || fail "Missing Python venv at .venv. Run ./setup-once.command first."
+LISTEN_HOST="$("$VENV_PY" "$ROOT_DIR/scripts/listen_host.py")" && [ -n "$LISTEN_HOST" ] || fail "Not starting: no address to listen on (see above)."
+
 trap cleanup_on_exit INT TERM EXIT
 
 log "Preparing clean start for Live Conversational Threads..."
@@ -488,6 +493,11 @@ stt_readiness_hint
 log "All services are up."
 log "Backend:  http://localhost:${BACKEND_PORT}"
 log "Frontend: http://localhost:${FRONTEND_PORT}"
+if [ "$LISTEN_HOST" = "127.0.0.1" ]; then
+  log "Only this computer can connect. Other devices: see docs/LOCAL_SETUP.md."
+else
+  log "Listening on every network this computer is on (LCT_LISTEN_ON_NETWORK)."
+fi
 log "On-device STT: http://127.0.0.1:${LOCAL_STT_PORT} (set LOCAL_STT_AUTOSTART=0 to use a remote/cloud STT instead)"
 log "Press Ctrl+C to stop all services."
 
