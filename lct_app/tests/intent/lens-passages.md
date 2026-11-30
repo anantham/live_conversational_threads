@@ -6,4 +6,6 @@
 - That holds when neighbours were given the same name (what someone does who was split into many speakers), when
   they share an id, when nobody is named, and when a passage is empty.
 - Speaker names and ids are not sent. The pass does not use them: the model is given each passage's number and words.
+- The map's passage ids can be anything. They are turned into the request's numbers for the nodes that are offered,
+  and back for the findings. If the passages cannot be matched one for one, nothing is sent.
 - A finding is checked by its words: the passage it was found in is the passage it shows.

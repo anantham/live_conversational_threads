@@ -26,9 +26,9 @@ Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "
 Found while tracing why speakers are shown as "segment-4:1" (two agents, each by running the real viewer). Giving two neighbouring speakers the same name made Cruxes, Claims and Normative show the wrong quotes, and for a map kept on the device the wrong link was saved.
 
 - Cause: `ThreadsViewer.jsx` rebuilt the recording with each passage's name as its speaker. Neighbours with one name became one passage, so every later passage number in the reply was too low. The same happened to neighbours that share an id or have none, renamed or not.
-- Change: one label per passage (`turn-N`), as a detail segment already does. The model is not given speakers. Names typed in the viewer, which this request used to carry to the Site's Worker, are no longer in it.
+- Change: new `services/cloud/viewerLensRequest.js`. One label per passage (`turn-N`), as a detail segment already does, and the map's own passage ids are turned into the numbers the request uses and back again (Codex, on `0cf0db0e`: a file from elsewhere can have any ids, and its findings landed on no passage or, when its ids looked like the numbers, on a wrong one). The model is not given speakers. Names typed in the viewer, which this request used to carry to the Site's Worker, are no longer in it.
 - Not changed: findings already saved on the wrong words stay as they are. Running the lenses again replaces them.
-- Tests: new `ThreadsViewer.lensPassages.test.jsx`, 9 tests with the real viewer, pipeline and transcript builder; 7 failed first. 12 mutations: 11 caught, the other (two labels in turn) behaves the same. Intent: `lct_app/tests/intent/lens-passages.md`.
+- Tests: new `ThreadsViewer.lensPassages.test.jsx`, 16 tests with the real viewer, pipeline and transcript builder; 14 failed on `main`. 24 mutations, all caught, one of them only after a test was sharpened. Intent: `lct_app/tests/intent/lens-passages.md`.
 
 ## 2026-11-30 20:34 IST — `main` `74f962a2` (#289) merged into `feat/collapse-live-tags` (PR #300)
 
