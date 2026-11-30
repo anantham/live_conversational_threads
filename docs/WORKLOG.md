@@ -1,7 +1,12 @@
-## 2026-11-30 07:56 IST — #292 brought up to date with `main` (Claude Code)
+## 2026-11-30 13:45 IST — Audio files never go to Soniox, and may be up to 4 hours (Claude Code)
 
-- Owner: "Yes, update them". Merge `037df519` (main `82c00b73`). `main` had replaced Swifter's connection loop with its own and hard-coded background priority in it, so taking `main`'s side would have dropped this fix without a conflict left to see. The accept thread and the request queue are now user-initiated.
-- Evidence [instrument]: stack samples of two loopback copies serving two callers: `main` unchanged, background-qos; this branch, user-initiated-qos. check_upload_safety 42/42. No independent review.
+Branch `fix/import-without-soniox-4h` from `main` `d82e6093`, a draft PR of its own beside #289. Owner, relayed: "5 mins is too low, dont se soniox for uploaded files, rather use other options and keep limit closer to 2 hrs or 4". Decision record: `docs/adr/2026-11-30-file-imports-without-soniox.md`; intent: `tests/intent/cloud-audio-import.md`. Nothing merged, published, restarted or reconfigured.
+
+- **What changed.** `importEngines.js` (new): which engines may take a file, each one's limits, what to say instead. `useAudioImport.js`: no Soniox session and no Soniox status; the file's length is read on choosing it; the list shown, agreed to and tried is one list. `m5TailnetFileSession.js`: wait covers upload and length, sentences joined in long recordings, the server's own 413 figures. `conversationArchive.js` and `localConversationStore.js`: an imported original that cannot be stored no longer costs the transcript. `SitesPrivacy.jsx`, `SitesMapPrompts.jsx`, `sites/README.md`: corrected.
+- **Real M5.** A 40 min MP3 and a WAV of exactly 4 hours (439.5 MiB), synthetic speech only, through the built page in Chrome; table in the decision record. One sample over 4 hours is refused on the page. No private recording was used.
+- **Fresh-context Claude review (same family, an extra net only).** No path from an import to Soniox found. Twelve findings, all fixed: the page did not show that an original was left out (and a replay would have lost its audio the same way), "add a key" did not put the engine in the order, long transcripts outgrew the file and the map request, and the consent tests were held by two checks that masked each other.
+- **Mutations.** 50 before the review (14 survived the first run, then closed), 41 after. The first run of the 41 was void: a baseline test was failing, so everything looked caught. The script now requires a green baseline; three survived the valid run and are closed.
+- **Not done.** Splitting long files for OpenAI, Gemini and OpenRouter; the independent-family review (Gemini 429 until about 3 December, Grok no answer); Safari, Firefox, phones, a slow relayed link.
 
 ## 2026-11-29 19:03 IST — Consolidation: `codex/anthropic-sites` `bcba7a5d` merged; seventh review and the fixes it led to
 
@@ -197,6 +202,16 @@ From the 2026-11-25 impeccable critique of the live Site (snapshot `.impeccable/
 - On `codex/anthropic-sites` at base `22cc8b2d`, the synthetic API probe found that the original candidate returned a stored vector for an opt-in silent upload and reset the active tracker on interleaved imports. The corrected build keeps independent in-memory trackers, separates reused labels after a tracker expiry or restart, and exports vectors from the requesting upload. Local and Tailnet health, missing-file refusal, interleaving and embedding opt-in passed on the installed LaunchAgent.
 - Independent review via Claude Code, `claude-sonnet-5-5`, tools disabled. The 31,249-byte code-only packet (SHA-256 `fd78a06c2f6b790f833a4c0b06277d21fc10ce8e9cc7f38c4617d8f8dab7e397`) contained the Swift STT server, M5 live adapter and test, and a draft of the streaming eval. Credential scan clean. No recordings, transcripts, logs, runtime files, biometric vectors, or private documents were sent. Grok returned HTTP 402 before completing a review.
 - SDK inspection showed that `SpeakerManager` is a value type and the compiled API probe confirmed independent trackers, resolving the reported shared-reference concern. The client now requires a nonempty tracking epoch and sends a session ID only for diarization. The existing upload queue serializes browser uploads. The original browser eval was retained and the installed service was tested separately for embedding and tracker boundaries. CORS and ffmpeg behavior retain the supplied candidate's existing scope.
+
+## 2026-11-30 18:05 IST — #292 brought up to date with `main` again (Claude Code)
+
+- Owner: "Yes, update #292". Merge of `main` `8ac49a88` (#297, #298). GitHub reported #292 as conflicting only because of this file: it does not apply `merge=union`, and both sides had a new entry at the top. This entry and the 07:56 one sit here, above the 17:05 entry they belong to, so that later top entries on `main` do not conflict with this branch.
+- `lct_python_backend/local_stt/fluidaudio_stt` is identical to `89926b10`, and the rest of `lct_python_backend/local_stt` to `main`, so the Swift checks were not rerun. No independent review.
+
+## 2026-11-30 07:56 IST — #292 brought up to date with `main` (Claude Code)
+
+- Owner: "Yes, update them". Merge `037df519` (main `82c00b73`). `main` had replaced Swifter's connection loop with its own and hard-coded background priority in it, so taking `main`'s side would have dropped this fix without a conflict left to see. The accept thread and the request queue are now user-initiated.
+- Evidence [instrument]: stack samples of two loopback copies serving two callers: `main` unchanged, background-qos; this branch, user-initiated-qos. check_upload_safety 42/42. No independent review.
 
 ## 2026-11-29 17:05 IST — fluidaudio-stt served every request at background priority (Claude Code)
 
