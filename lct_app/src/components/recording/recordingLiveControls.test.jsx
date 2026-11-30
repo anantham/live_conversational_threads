@@ -12,6 +12,7 @@ import LiveMapHeartbeat from './LiveMapHeartbeat.jsx';
 import MicLevelMeter from './MicLevelMeter.jsx';
 import ConversationTranscriptPanel from './ConversationTranscriptPanel.jsx';
 import { SILENCE_LEVEL } from '../../services/cloud/micLevelMeter.js';
+import { UNATTRIBUTED_SPEAKER } from '../../services/speakerDisplay.js';
 
 let root, container;
 beforeEach(() => {
@@ -162,6 +163,26 @@ describe('renaming a speaker in the live transcript', () => {
   ] };
   const panel = props => <ConversationTranscriptPanel transcript={transcript} status="Live" minimized={false} onMinimize={() => {}} fullscreen={false} onFullscreen={() => {}} {...props} />;
   const labels = () => [...container.querySelectorAll('[aria-label="Transcript history"] p > button, [aria-label="Transcript history"] p > span')].map(element => element.textContent);
+
+  it('shows a passage with no identified speaker as such, not as a numbered speaker', async () => {
+    const unidentified = { ...transcript, finalTokens: [...transcript.finalTokens.slice(0, 2), { text: ' Yes.', speaker: UNATTRIBUTED_SPEAKER, startMs: 1600, endMs: 1900 }] };
+    await render(panel({ transcript: unidentified }));
+    expect(labels()).toEqual(['Speaker 1', 'Speaker 2', 'Speaker not identified']);
+  });
+
+  // Review fix, 2026-11-29: the M5 numbers speakers again after its tracker is reset, and the session keeps
+  // those ids apart with an internal 'tracker-N:' prefix. The prefix itself is not for the screen.
+  it('labels speakers numbered again after a tracker reset without showing the internal prefix', async () => {
+    const reset = { ...transcript, finalTokens: [
+      transcript.finalTokens[0],
+      { text: ' Back again.', speaker: 'tracker-1:1', startMs: 1000, endMs: 1500 },
+      { text: ' Later still.', speaker: 'tracker-2:1', startMs: 1600, endMs: 2000 },
+      { text: ' One slice alone.', speaker: 'segment-4:1', startMs: 2100, endMs: 2400 },
+      { text: ' A slice with no speakers asked for.', speaker: 'segment-5:Speaker 1', startMs: 2500, endMs: 2900 },
+    ] };
+    await render(panel({ transcript: reset }));
+    expect(labels()).toEqual(['Speaker 1', 'Speaker 1 · after reset 1', 'Speaker 1 · after reset 2', 'Speaker 1 · part 4', 'Speaker 1 · part 5']);
+  });
 
   it('keeps plain labels when renaming is not offered', async () => {
     await render(panel());

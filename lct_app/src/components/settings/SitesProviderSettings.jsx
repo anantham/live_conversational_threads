@@ -6,7 +6,8 @@ import ProviderKeyForm from './ProviderKeyForm';
 import { MAP_PROVIDERS } from '../../services/cloud/openRouterClient';
 import { ANTHROPIC_PRICING_URL, anthropicModelPriceLabel } from '../../services/cloud/anthropicModelPrices';
 import { MAP_PROVIDER_IDS, MAX_MAP_ROUTES, SPEECH_PROVIDERS, validModelId } from '../../services/cloud/sitesProviderPreferences';
-import { DEFAULT_M5_TAILNET_URL, isAllowedTailnetUrl, probeM5TailnetEndpoint } from '../../services/cloud/m5TailnetFileSession';
+import { DEFAULT_M5_TAILNET_URL, probeM5TailnetEndpoint } from '../../services/cloud/m5TailnetFileSession';
+import { TAILNET_POLICY, normalizeTailnetUrl } from '../../services/tailnetEndpoint';
 
 const speechGroup = {
   title: 'Speech-to-text',
@@ -76,10 +77,15 @@ function SpeechOrder() {
 
   async function handleTestM5() {
     const trimmed = m5Url.trim();
-    if (!trimmed || isAllowedTailnetUrl(trimmed)) save({ m5TailnetUrl: trimmed });
+    const endpoint = trimmed ? normalizeTailnetUrl(trimmed) : '';
+    if (endpoint === null) {
+      setM5Invalid(true);
+      return;
+    }
+    save({ m5TailnetUrl: endpoint });
     const run = ++probeRun.current;
     setM5Probe({ testing: true, result: null });
-    const result = await probeM5TailnetEndpoint(trimmed, { token: keys.m5_tailnet || '' });
+    const result = await probeM5TailnetEndpoint(endpoint, { token: keys.m5_tailnet || '' });
     // If the address was edited while this ran, the answer is about a different address: drop it.
     if (run === probeRun.current) setM5Probe({ testing: false, result });
   }
@@ -154,15 +160,17 @@ function SpeechOrder() {
               <button type="button" className={iconBtn} disabled={index >= order.length - 1} onClick={() => move(id, 1)} aria-label={`Move ${name} down`} title={`Move ${name} down`}><ArrowDown size={14} /></button>
             </div>}
           </div>
-          {id === 'm5_tailnet' && enabled && (
+          {id === 'm5_tailnet' && enabled && (TAILNET_POLICY.tailnet ? (
             <div className="space-y-1.5 pl-8">
               <label className="grid gap-1 text-xs text-slate-600">
-                Tailnet endpoint (HTTPS *.ts.net)
+                Tailnet endpoint (an HTTPS address on {TAILNET_POLICY.tailnet})
                 <div className="flex flex-wrap gap-2">
                   <input
                     className={`${input} flex-1 min-w-[16rem]`}
                     value={m5Url}
                     placeholder={DEFAULT_M5_TAILNET_URL}
+                    aria-invalid={m5Invalid || undefined}
+                    aria-describedby={m5Invalid ? 'm5-tailnet-error' : undefined}
                     onChange={event => {
                       setM5Draft(event.target.value);
                       setM5Invalid(false);
@@ -171,7 +179,8 @@ function SpeechOrder() {
                     }}
                     onBlur={event => {
                       const val = event.target.value.trim();
-                      if (!val || isAllowedTailnetUrl(val)) { save({ m5TailnetUrl: val }); setM5Invalid(false); if (!val) setM5Draft(null); }
+                      const endpoint = val ? normalizeTailnetUrl(val) : '';
+                      if (endpoint !== null) { save({ m5TailnetUrl: endpoint }); setM5Invalid(false); setM5Draft(null); }
                       else setM5Invalid(true);
                     }}
                   />
@@ -185,7 +194,7 @@ function SpeechOrder() {
                   </button>
                 </div>
               </label>
-              {m5Invalid && !m5Probe.result && <p role="alert" className="text-xs text-rose-700">Enter an HTTPS address ending in .ts.net. This address was not saved.</p>}
+              {m5Invalid && !m5Probe.result && <p id="m5-tailnet-error" role="alert" className="text-xs text-rose-700">Not saved. Use an HTTPS address on {TAILNET_POLICY.tailnet} ending in {TAILNET_POLICY.path}, under 300 characters.</p>}
               {m5Probe.result && (
                 <p
                   role="status"
@@ -195,7 +204,7 @@ function SpeechOrder() {
                 </p>
               )}
             </div>
-          )}
+          ) : <p className="text-xs text-slate-600">This build has no tailnet endpoint to point at, so the address cannot be changed here.</p>)}
           <div className="pl-8">
             <ProviderKeyForm backend={id} name={name} speech />
           </div>

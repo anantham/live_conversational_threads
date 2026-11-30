@@ -7,12 +7,12 @@ import {
 } from "./spatialLandscapeModel";
 
 const utterances = [
-  { id: "u1", speaker_id: "s1", speaker_name: "Andre", timestamp_start: 0, text: "First visit turn one." },
-  { id: "u2", speaker_id: "s2", speaker_name: "Aditya", timestamp_start: 10, text: "First visit turn two." },
-  { id: "u3", speaker_id: "s1", speaker_name: "Andre", timestamp_start: 20, text: "Short 1-turn tangent." },
-  { id: "u4", speaker_id: "s2", speaker_name: "Aditya", timestamp_start: 30, text: "Back to topic immediately." },
-  { id: "u5", speaker_id: "s1", speaker_name: "Andre", timestamp_start: 40, text: "Another uncited turn." },
-  { id: "u6", speaker_id: "s1", speaker_name: "Andre", timestamp_start: 3065, text: "Third visit at 51:05." },
+  { id: "u1", speaker_id: "s1", speaker_name: "Mirela", timestamp_start: 0, text: "First visit turn one." },
+  { id: "u2", speaker_id: "s2", speaker_name: "Sam", timestamp_start: 10, text: "First visit turn two." },
+  { id: "u3", speaker_id: "s1", speaker_name: "Mirela", timestamp_start: 20, text: "Short 1-turn tangent." },
+  { id: "u4", speaker_id: "s2", speaker_name: "Sam", timestamp_start: 30, text: "Back to topic immediately." },
+  { id: "u5", speaker_id: "s1", speaker_name: "Mirela", timestamp_start: 40, text: "Another uncited turn." },
+  { id: "u6", speaker_id: "s1", speaker_name: "Mirela", timestamp_start: 2400, text: "Third visit at 40:00." },
 ];
 
 describe("spatialLandscapeModel", () => {
@@ -21,15 +21,51 @@ describe("spatialLandscapeModel", () => {
     const node = {
       id: "arc-1",
       semantic_level: 5,
-      node_name: "Co-living",
+      node_name: "Community garden",
       source_ref: { utterance_ids: ["u1", "u2", "u4", "u6"] },
     };
     const visits = computeNodeVisits(node, utterances, idx);
     expect(visits).toHaveLength(3);
-    expect(visits.map((v) => v.label)).toEqual(["00:00", "00:30", "51:05"]);
+    expect(visits.map((v) => v.label)).toEqual(["00:00", "00:30", "40:00"]);
     expect(visits.map((v) => v.turnCount)).toEqual([2, 1, 1]);
     expect(visits[2].startUtteranceId).toBe("u6");
-    expect(visits[2].speaker).toBe("Andre");
+    expect(visits[2].speaker).toBe("Mirela");
+  });
+
+  it("rolls descendant citations up into source visits without changing a node's own visits", () => {
+    const nodes = [
+      { id: "theme", semantic_level: 4, node_name: "Theme", timestamp_start: 0 },
+      { id: "idea", semantic_level: 2, parent_id: "theme", node_name: "Idea" },
+      { id: "m1", semantic_level: 1, parent_id: "idea", source_ref: { utterance_ids: ["u1", "u2"] } },
+      { id: "m2", semantic_level: 1, parent_id: "idea", source_ref: { utterance_ids: ["u4"] } },
+      { id: "cited", semantic_level: 4, node_name: "Cites itself", source_ref: { utterance_ids: ["u6"] } },
+      { id: "cited-child", semantic_level: 1, parent_id: "cited", source_ref: { utterance_ids: ["u1"] } },
+    ];
+    const landscape = buildSpatialLandscape(nodes, { utterances });
+    // Own visits for an uncited theme stay the timestamp-only fallback.
+    expect(landscape.visitsById.get("theme").map((v) => v.startUtteranceId)).toEqual([null]);
+    // Source visits come from the moments two levels down, as exact runs.
+    expect(landscape.sourceVisitsById.get("theme").map((v) => [v.startUtteranceId, v.endUtteranceId])).toEqual([["u1", "u2"], ["u4", "u4"]]);
+    // A node that cites turns itself keeps exactly those, not its children's.
+    expect(landscape.sourceVisitsById.get("cited").map((v) => v.startUtteranceId)).toEqual(["u6"]);
+  });
+
+  it("rolls up safely through cycles and past citations that point at missing turns", () => {
+    const nodes = [
+      // a -> b -> a cycle via children_ids; a also has a cited child, b has a dangling-only child.
+      { id: "a", semantic_level: 4, children_ids: ["b", "c"] },
+      { id: "b", semantic_level: 3, children_ids: ["a", "d"] },
+      { id: "c", semantic_level: 1, source_ref: { utterance_ids: ["u1"] } },
+      { id: "d", semantic_level: 2, source_ref: { utterance_ids: ["gone"] }, children_ids: ["e"] },
+      { id: "e", semantic_level: 1, source_ref: { utterance_ids: ["u6"] } },
+    ];
+    const landscape = buildSpatialLandscape(nodes, { utterances });
+    const starts = (id) => landscape.sourceVisitsById.get(id).map((v) => v.startUtteranceId);
+    // d's own ids all dangle, so it rolls up from e instead of blocking it.
+    expect(starts("d")).toEqual(["u6"]);
+    // Every node in the cycle reaches every citation below it, whatever order nodes were visited in.
+    expect(starts("a")).toEqual(["u1", "u6"]);
+    expect(starts("b")).toEqual(["u1", "u6"]);
   });
 
   it("isolates unfiled lower-level orphans from root Arcs", () => {
@@ -74,7 +110,7 @@ describe("spatialLandscapeModel", () => {
         cruxes: [],
       },
     };
-    const landscape = buildSpatialLandscape(nodes, bundle, { s1: "Andre Vacha" });
+    const landscape = buildSpatialLandscape(nodes, bundle, { s1: "Mirela Vacha" });
     expect(landscape.lenses.audit.status).toBe("ready");
     expect(landscape.lenses.audit.count).toBe(1);
     const rolled = landscape.lenses.audit.rolled.get("arc-1");
@@ -83,9 +119,9 @@ describe("spatialLandscapeModel", () => {
     expect(rolled[0].provenance).toBe("map_vs_source");
     expect(rolled[0].quote).toMatchObject({
       utteranceId: "u6",
-      speaker: "Andre Vacha",
-      text: "Third visit at 51:05.",
-      label: "51:05",
+      speaker: "Mirela Vacha",
+      text: "Third visit at 40:00.",
+      label: "40:00",
     });
 
     // Explicitly distinguishes analyzed-with-0 ("none") vs unrun ("not_analyzed")

@@ -35,7 +35,7 @@ function recordTiming(durationMs, outcome, retryCount) {
 export default function SitesAccessPanel() {
   const { pathname, search, hash } = useLocation();
   const inPrivateFiles = pathname === "/private-files" || pathname === "/private-files/";
-  const inRecording = ["/new", "/new/", "/import-audio", "/import-audio/"].includes(pathname) || pathname.startsWith("/meeting/");
+  const inRecording = ["/new", "/new/", "/import-audio", "/import-audio/", "/import-youtube", "/import-youtube/"].includes(pathname) || pathname.startsWith("/meeting/");
   const inMeetingEntry = pathname === "/meeting" || pathname === "/meeting/";
   // Offer, never direct: the panel waits to be asked (the chip, a #site-access link, or a
   // feature that needs an account). Private files show it inline, since they need an account.
@@ -80,6 +80,24 @@ export default function SitesAccessPanel() {
     focusOnDismiss.current = true;
     setExpanded(false);
   }
+
+  // Escape does what the close button does, but only for a key pressed inside the panel.
+  // It listens on window in the capture phase, the first stop of every keydown, so the
+  // node-detail drawer (document, capture) and the map's "go back a level" (window,
+  // bubble) never see an Escape meant for this panel.
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      if (!panelRef.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      focusOnDismiss.current = true;
+      setExpanded(false);
+    };
+    window.addEventListener("keydown", closeOnEscape, { capture: true });
+    return () => window.removeEventListener("keydown", closeOnEscape, { capture: true });
+  }, [expanded]);
 
   useEffect(() => {
     if (hash === "#site-access") openPanel();

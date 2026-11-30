@@ -50,7 +50,7 @@ describe("Sites public shell", () => {
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     expect(container.querySelector("#site-access")).not.toBeNull();
-    // The panel waits to be asked; only the compact account button is shown while closed.
+    // The panel waits to be asked; only the compact control shows, with no Privacy link beside it.
     expect(container.querySelector("#site-access button")?.textContent).toBe("Account");
     expect(container.querySelector('#site-access a[href="/privacy"]')).toBeNull();
     expect(fetch).toHaveBeenCalledWith("/api/auth/session", expect.any(Object));

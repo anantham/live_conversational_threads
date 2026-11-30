@@ -237,7 +237,7 @@ try {
     await page.goto(`${BASE_URL}/cost-dashboard`, { waitUntil: 'domcontentloaded' });
     await page.locator('h1', { hasText: /Costs & Observability/i }).waitFor({ timeout: 10_000 });
     const body = await page.locator('main').textContent();
-    const hasWaterfall = body.includes('End-to-end conversation timing');
+    const hasWaterfall = body.includes('Conversation call timing'); // the heading in SitesCostDashboard.jsx
     const hasCacheHit = body.includes('cache hit') || body.includes('cache');
     const hasExport = await page.getByRole('button', { name: /Export/i }).count() > 0;
     if (!hasWaterfall || !hasExport) throw new Error(`Missing observability UI (waterfall=${hasWaterfall}, export=${hasExport})`);

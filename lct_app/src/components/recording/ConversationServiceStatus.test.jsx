@@ -71,8 +71,23 @@ it('tells a visitor what they can do and keeps the provider check under Details'
   expect(shown('soniox')).not.toContain('Soniox models');
   expect(popover('soniox').querySelector('details').textContent).toContain('This key cannot list Soniox models');
   await act(async () => map.focus());
-  expect(shown('openrouter')).toContain('Map making has reached its shared limit. Recording and the transcript still work.');
+  expect(shown('openrouter')).toContain('Map making has reached its shared limit. You can still record audio.');
   expect(shown('openrouter')).not.toContain('attempt limit');
+});
+
+// Test intent (review round 9): the map indicator knows only about map making. One shared budget covers maps
+// and live transcription, so when it is used up or paused both shared services close together, and a map
+// sentence that added "the transcript still works" was untrue on the same page that said live transcription
+// was closed. The map sentence promises only what holds whatever the other service is doing.
+it('does not promise a transcript from the map indicator when a used-up shared budget has closed both services', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify({ service: path.split('/').at(-1), enabled: true, available: false, reachable: false,
+    allowance: 'unknown', capacity: 'exhausted', detail: 'The shared budget ($10.00) has been reached.', checked_at: Date.now() })));
+  await render();
+  await act(async () => host.querySelector('button[aria-label^="Live transcription"]').focus());
+  expect(shown('soniox')).toContain('Live transcription has reached its shared limit. You can still record audio.');
+  await act(async () => host.querySelector('button[aria-label^="Map making"]').focus());
+  expect(shown('openrouter')).toBe('Map making: Not available right now Map making has reached its shared limit. You can still record audio.');
+  expect(host.textContent).not.toMatch(/transcript still work/);
 });
 
 it('still reports a key that fails authentication as not reachable', async () => {
@@ -89,6 +104,146 @@ it('keeps a live transcript green across a refresh that only says the key cannot
   expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Working');
   await act(async () => vi.advanceTimersByTimeAsync(60_000)); // the background refresh lands after the evidence
   expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Working');
+});
+
+// Critique 2026-11-25 issue 3: /new stops promising a transcript when the voice check reports the shared limit.
+it('reports the live transcription state to the page, including the shared limit', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path.includes('soniox')
+    ? { service: 'soniox', enabled: true, available: false, reachable: false, capacity: 'exhausted', allowance: 'unknown', checked_at: Date.now() }
+    : { service: 'openrouter', enabled: true, available: true, reachable: true, allowance: 'unknown', checked_at: Date.now() })));
+  await render({ onVoiceState });
+  expect(onVoiceState).toHaveBeenLastCalledWith('limited');
+  expect(host.querySelector('button[aria-label="Live transcription: Not available right now"]')).toBeTruthy();
+});
+it('reports a fresh shared limit even right after a failed attempt', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path.includes('soniox')
+    ? { service: 'soniox', enabled: true, available: false, reachable: false, allowance: 'exhausted', checked_at: Date.now() }
+    : { service: 'openrouter', enabled: true, available: true, reachable: true, allowance: 'unknown', checked_at: Date.now() })));
+  await render({ onVoiceState, voice: { service: 'soniox', ok: false, at: Date.now(), detail: 'Transcription stopped with an error.' } });
+  expect(onVoiceState).toHaveBeenLastCalledWith('limited');
+  // The indicator itself still describes the failed attempt.
+  expect(host.querySelector('button[aria-label="Live transcription: Last attempt failed"]')).toBeTruthy();
+});
+it('lets a newer successful attempt outrank an older exhausted check', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path.includes('soniox')
+    ? { service: 'soniox', enabled: true, available: false, reachable: false, allowance: 'exhausted', checked_at: Date.now() }
+    : { service: 'openrouter', enabled: true, available: true, reachable: true, allowance: 'unknown', checked_at: Date.now() })));
+  await render({ onVoiceState, voice: { service: 'soniox', ok: true, at: Date.now() + 5_000, detail: 'Words arrived.' } });
+  expect(onVoiceState).toHaveBeenLastCalledWith('ready');
+});
+
+// Test intent (review round 8, PAUSED-SHAPE): when the shared budget cannot be read (a setting that is not
+// valid, or missing storage) the Worker pauses shared calls on purpose and health says capacity "paused".
+// The indicator must say so: the check did reach the service, so "Not reachable" and "could not reach" are
+// untrue. The page is told too, so it stops offering a transcript it cannot start. The unrelated
+// credit-balance line is left out.
+const pausedReply = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'paused',
+  detail: 'Shared calls are paused: the shared budget setting is not valid.', checked_at: Date.now() });
+it('says shared calls are paused, not that the check could not reach the service', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(pausedReply(path.split('/').at(-1)))));
+  await render({ onVoiceState });
+  const voice = host.querySelector('button[aria-label^="Live transcription"]'), map = host.querySelector('button[aria-label^="Map making"]');
+  expect(voice.getAttribute('aria-label')).toBe('Live transcription: Paused');
+  expect(map.getAttribute('aria-label')).toBe('Map making: Paused');
+  expect(voice.querySelector('span').className).not.toContain('rose');
+  expect(map.querySelector('span').className).not.toContain('rose');
+  await act(async () => voice.focus());
+  expect(shown('soniox')).toContain('Shared live transcription is paused on this Site. You can still record audio.');
+  expect(popover('soniox').querySelector('details').textContent).toContain('Shared calls are paused: the shared budget setting is not valid.');
+  await act(async () => map.focus());
+  // The same pause has closed live transcription, so the map sentence must not say the transcript works.
+  expect(shown('openrouter')).toBe('Map making: Paused Shared map making is paused on this Site. You can still record audio.');
+  expect(host.textContent).not.toMatch(/could not reach|Not reachable|shared limit|Credit balance|transcript still work/);
+  // The page records audio only while this lasts.
+  expect(onVoiceState).toHaveBeenLastCalledWith('paused');
+});
+it('reports a fresh pause even right after a failed attempt, and lets a newer success outrank it', async () => {
+  const onVoiceState = vi.fn();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(pausedReply(path.split('/').at(-1)))));
+  await render({ onVoiceState, voice: { service: 'soniox', ok: false, at: Date.now(), detail: 'Transcription stopped with an error.' } });
+  expect(onVoiceState).toHaveBeenLastCalledWith('paused');
+  expect(host.querySelector('button[aria-label="Live transcription: Last attempt failed"]')).toBeTruthy();
+  await render({ onVoiceState, voice: { service: 'soniox', ok: true, at: Date.now() + 5_000, detail: 'Words arrived.' } });
+  expect(onVoiceState).toHaveBeenLastCalledWith('ready');
+});
+it('still says not reachable for a reply that is unavailable without saying why', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify({ service: path.split('/').at(-1), enabled: true, available: false, reachable: false,
+    allowance: 'unknown', detail: 'Service capacity could not be checked.', checked_at: Date.now() })));
+  await render();
+  expect(host.querySelectorAll('button[aria-label*="Not reachable"]')).toHaveLength(2);
+  await act(async () => host.querySelector('button[aria-label^="Map making"]').focus());
+  expect(host.textContent).toContain('Credit balance unavailable to this check.');
+});
+
+// Test intent (review round 8, MIXED-INDICATOR): given the visitor's order, a Site key at a shared limit is
+// followed by one read of the order's own status. That read must never cost the visitor the health answer
+// the indicator already has: if it hangs or fails, the indicator keeps describing the Site's own key.
+const orderRoutes = [{ backend: 'openrouter' }, { backend: 'anthropic', key: 'synthetic-own-key', model: 'claude-synthetic' }];
+const exhaustedReply = service => ({ service, enabled: true, available: false, reachable: false, allowance: 'unknown', capacity: 'exhausted',
+  detail: 'The shared budget ($10.00) has been reached.', checked_at: Date.now() });
+it('keeps the health answer when the order\'s status never arrives', async () => {
+  vi.useFakeTimers();
+  fetch.mockImplementation(path => path === '/api/cloud/map/status' ? new Promise(() => {})
+    : Promise.resolve(new Response(JSON.stringify(exhaustedReply(path.split('/').at(-1))))));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  expect(host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label')).toBe('Map making: Checking');
+  await act(async () => vi.advanceTimersByTimeAsync(8001));
+  expect(host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label')).toBe('Map making: Not available right now');
+  expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Not available right now');
+});
+it('says the visitor\'s key will be used only for map making, and only when the order\'s status says so', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: true, shared_budget_available: false, personal: true, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : exhaustedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  expect(host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label')).toBe('Map making: Available with your key');
+  // Live transcription has no such order: its own limit stands.
+  expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Not available right now');
+  expect(fetch.mock.calls.filter(([path]) => path === '/api/cloud/map/status')).toHaveLength(1);
+});
+it('does not keep saying the visitor\'s key will be used once the check is out of date', async () => {
+  vi.useFakeTimers();
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: true, shared_budget_available: false, personal: true, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : exhaustedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  const map = () => host.querySelector('button[aria-label^="Map making"]').getAttribute('aria-label');
+  expect(map()).toBe('Map making: Available with your key');
+  // A hidden tab is not refreshed, so the check ages.
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  await act(async () => vi.advanceTimersByTimeAsync(180_001));
+  expect(map()).toBe('Map making: Check is out of date');
+  visibility.mockRestore();
+});
+// Test intent (review round 9): the same holds when the shared budget is paused instead of used up. The Site's
+// key is stopped, the visitor's own key later in the order is not, so "Map making: Paused" would be untrue.
+// The sentence must not say a limit was reached, because none was.
+it('says the visitor\'s key will be used when shared map making is paused and the order\'s status says so', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: true, shared_budget_available: false, personal: true, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : pausedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  const map = host.querySelector('button[aria-label^="Map making"]');
+  expect(map.getAttribute('aria-label')).toBe('Map making: Available with your key');
+  await act(async () => map.focus());
+  expect(shown('openrouter')).toBe('Map making: Available with your key Shared map making is paused on this Site. A map request will use your own key, which is also in your provider order.');
+  // Live transcription has no such order: its own pause stands.
+  expect(host.querySelector('button[aria-label^="Live transcription"]').getAttribute('aria-label')).toBe('Live transcription: Paused');
+  expect(fetch.mock.calls.filter(([path]) => path === '/api/cloud/map/status')).toHaveLength(1);
+});
+it('keeps "Paused" when the order\'s status does not say the visitor\'s key would serve', async () => {
+  fetch.mockImplementation(async path => new Response(JSON.stringify(path === '/api/cloud/map/status'
+    ? { available: false, shared_budget_available: false, personal: false, audience: 'public', providers: { openrouter: { enabled: true }, anthropic: { enabled: true } } }
+    : pausedReply(path.split('/').at(-1))), { headers: { 'content-type': 'application/json' } }));
+  await render({ mapOwnKeyRoutes: orderRoutes });
+  const map = host.querySelector('button[aria-label^="Map making"]');
+  expect(map.getAttribute('aria-label')).toBe('Map making: Paused');
+  await act(async () => map.focus());
+  expect(shown('openrouter')).toBe('Map making: Paused Shared map making is paused on this Site. You can still record audio.');
 });
 
 it('displays M5 Tailnet readiness and live TTFT, latency, token, and cumulative cost telemetry', async () => {

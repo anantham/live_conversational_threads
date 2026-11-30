@@ -3,8 +3,12 @@
 //   PDF transcripts (never fakes WPM, silences, or overlaps from PDF estimates).
 // - Computes per-speaker baseline WPM and relative pace peaks/slowdowns, overlap/floor-yielding
 //   events, and post-silence transitions (same speaker continued vs other answered vs new thread).
+// - A passage with no identified speaker (UNATTRIBUTED_SPEAKER, matched on the raw id so a rename cannot
+//   hide it) is unknown: left out of pace baselines and overlap pairs, and a pause next to it is
+//   "unknown_speaker". Diarization intervals with no speaker are dropped; speaker 0 stays "0".
 
 import { formatVisitClock } from "./spatialLandscapeModel.js";
+import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from "../../services/speakerDisplay.js";
 
 const countWords = (text) => String(text || "").match(/\S+/g)?.length || 0;
 const MIN_PACE_SECONDS = 1.5;
@@ -24,7 +28,48 @@ function speakerNameOf(u, speakerDisplayNames) {
   return (id && speakerDisplayNames?.[id]) || u?.speaker_name || u?.speaker_display || id || "Speaker";
 }
 
+// Compared on the raw id, not the display name, so naming this speaker cannot make it count as a person.
+const isUnattributed = (u) => normalizeSpeakerId(u?.speaker_id) === UNATTRIBUTED_SPEAKER;
+
 const round1 = (n) => Math.round(n * 10) / 10;
+
+// One speaker's fragments less than this apart are one turn. The M5 diarizer (FluidAudio 0.15.4) closes
+// every segment at its 10 s chunk boundaries, drops pieces under 1 s and does no post-processing. Its
+// own config names 0.5 s (minSilenceGap) as the gap at which one speaker's speech is split, and never
+// applies it.
+const SAME_TURN_GAP_SECONDS = 0.5;
+
+/** Joins each speaker's fragments into turns. Each turn keeps its first fragment's id and text. */
+function mergeSpeakerTurns(intervals, speakerDisplayNames) {
+  const openBySpeaker = new Map();
+  const turns = [];
+  for (const iv of intervals) {
+    const speaker = speakerNameOf(iv, speakerDisplayNames);
+    const fragment = { start: iv.timestamp_start, end: iv.timestamp_end };
+    const open = openBySpeaker.get(speaker);
+    if (open && iv.timestamp_start - open.timestamp_end < SAME_TURN_GAP_SECONDS) {
+      const last = open.fragments[open.fragments.length - 1];
+      // Keep the fragments a union, so no stretch of speech is counted twice.
+      if (fragment.start <= last.end) last.end = Math.max(last.end, fragment.end);
+      else open.fragments.push(fragment);
+      open.timestamp_end = Math.max(open.timestamp_end, iv.timestamp_end);
+      continue;
+    }
+    const turn = { ...iv, fragments: [fragment] };
+    openBySpeaker.set(speaker, turn);
+    turns.push(turn);
+  }
+  return turns;
+}
+
+/** Seconds in which both turns really have speech; the pauses a merged turn spans are not speech. */
+function sharedSpeechSeconds(a, b) {
+  let total = 0;
+  for (const x of a.fragments) {
+    for (const y of b.fragments) total += Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start));
+  }
+  return total;
+}
 
 function computeFloorPartition(timed, speakerDisplayNames) {
   const intervals = timed.map((u) => ({
@@ -114,11 +159,13 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
 
   const rawDiar = Array.isArray(bundle?.diarization)
     ? bundle.diarization
-        .filter((d) => Number.isFinite(Number(d?.start)) && Number.isFinite(Number(d?.end)) && Number(d.end) > Number(d.start))
+        // An interval with no speaker cannot say who held the floor; calling it "1" credits a real speaker.
+        .filter((d) => normalizeSpeakerId(d?.speaker)
+          && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
         .map((d, idx) => ({
           id: `diar-${idx + 1}`,
-          speaker_id: String(d.speaker || "1"),
-          speaker_name: String(d.speaker || "1"),
+          speaker_id: normalizeSpeakerId(d.speaker),
+          speaker_name: normalizeSpeakerId(d.speaker),
           timestamp_start: Number(d.start),
           timestamp_end: Number(d.end),
           text: "",
@@ -127,12 +174,14 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
     : [];
 
   const floorSource = rawDiar.length >= 2 ? rawDiar : timed;
-  const floorPartition = computeFloorPartition(floorSource, speakerDisplayNames);
+  // An unidentified passage is no one's solo time, and its overlap with a speaker is not known to be two people.
+  const floorPartition = computeFloorPartition(floorSource.filter((u) => !isUnattributed(u)), speakerDisplayNames);
 
   // 1. Per-speaker baseline WPM + relative pace shifts
   const samplesBySpeaker = new Map();
   const turnRates = [];
   for (const u of timed) {
+    if (isUnattributed(u)) continue;
     const dur = u.timestamp_end - u.timestamp_start;
     const words = countWords(u.text);
     if (dur < MIN_PACE_SECONDS || words < MIN_PACE_WORDS) continue;
@@ -176,31 +225,54 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
   // 2. Floor-yielding / overlaps (prefer raw overlap-preserving diarization intervals when present)
   const overlaps = [];
   const directionalMap = new Map();
-  const findNearestUtterance = (sec, preferredSpeaker) => {
-    const search = (list) => {
-      let best = null;
-      let bestDist = Infinity;
-      for (const u of list) {
-        const dist = sec >= u.timestamp_start && sec <= u.timestamp_end
-          ? 0
-          : Math.min(Math.abs(u.timestamp_start - sec), Math.abs(u.timestamp_end - sec));
-        if (dist < bestDist) { bestDist = dist; best = u; }
+  // Jump target only, never a source of quoted words: the turn at or nearest to a moment, whoever spoke it.
+  const findNearestUtterance = (sec) => {
+    let best = null;
+    let bestDist = Infinity;
+    for (const u of timed) {
+      const dist = sec >= u.timestamp_start && sec <= u.timestamp_end
+        ? 0
+        : Math.min(Math.abs(u.timestamp_start - sec), Math.abs(u.timestamp_end - sec));
+      if (dist < bestDist) { bestDist = dist; best = u; }
+    }
+    return bestDist <= 5 ? best : null;
+  };
+  // The words a speaker said during an interval: of their turns that share time with it, the one starting
+  // nearest its start (ties go to the larger shared time). Never a turn that ended before it or began after it.
+  const findSpokenUtterance = (interval, speaker) => {
+    let best = null;
+    let bestDist = Infinity;
+    let bestShared = 0;
+    for (const u of timed) {
+      // A passage nobody was identified for is no one's words, whatever name the marker has been given.
+      if (isUnattributed(u) || speakerNameOf(u, speakerDisplayNames) !== speaker) continue;
+      const shared = Math.min(u.timestamp_end, interval.timestamp_end) - Math.max(u.timestamp_start, interval.timestamp_start);
+      if (shared <= 0) continue;
+      const dist = Math.abs(u.timestamp_start - interval.timestamp_start);
+      if (dist < bestDist || (dist === bestDist && shared > bestShared)) {
+        best = u;
+        bestDist = dist;
+        bestShared = shared;
       }
-      return bestDist <= 5 ? best : null;
-    };
-    const sameSpeaker = preferredSpeaker
-      ? search(timed.filter((u) => speakerNameOf(u, speakerDisplayNames) === preferredSpeaker))
-      : null;
-    return sameSpeaker || search(timed);
+    }
+    return best;
   };
 
-  for (let i = 1; i < floorSource.length; i++) {
-    const prev = floorSource[i - 1];
-    const curr = floorSource[i];
-    const next = floorSource[i + 1] || null;
+  // Measure overlaps (here) and gaps (below) against the latest-ending turn so far, not the previous
+  // one: a short backchannel inside a long turn must not hide that the long turn still holds the floor.
+  // Each speaker's fragments are joined into turns first, so one interruption split by the diarizer or
+  // the ASR is counted once. A passage nobody was identified for takes no part: it can neither hold the
+  // floor nor be the speaker who came next.
+  const turns = mergeSpeakerTurns(floorSource.filter((u) => !isUnattributed(u)), speakerDisplayNames);
+  let latestFloor = turns[0];
+  for (let i = 1; i < turns.length; i++) {
+    if (turns[i - 1].timestamp_end >= latestFloor.timestamp_end) latestFloor = turns[i - 1];
+    const prev = latestFloor;
+    const curr = turns[i];
+    const next = turns[i + 1] || null;
     const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);
     const currSpeaker = speakerNameOf(curr, speakerDisplayNames);
-    const rawOverlap = Math.min(prev.timestamp_end, curr.timestamp_end) - curr.timestamp_start;
+    const rawOverlap = sharedSpeechSeconds(prev, curr);
 
     if (rawOverlap >= MIN_OVERLAP_SECONDS && prevSpeaker !== currSpeaker) {
       const overlapSec = round1(rawOverlap);
@@ -211,7 +283,8 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         : nextSpeaker === currSpeaker
           ? currSpeaker
           : prevSpeaker;
-      const matchedUtt = curr.text ? curr : findNearestUtterance(curr.timestamp_start, currSpeaker);
+      const ownWords = curr.text ? curr : findSpokenUtterance(curr, currSpeaker);
+      const matchedUtt = ownWords || findNearestUtterance(curr.timestamp_start);
       overlaps.push({
         id: `ov-${curr.id}`,
         utteranceId: String(matchedUtt?.id || curr.id),
@@ -221,7 +294,9 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         priorSpeaker: prevSpeaker,
         overlapSeconds: overlapSec,
         continuedBy,
-        excerpt: String(matchedUtt?.text || "").trim(),
+        // Quote only words the incoming speaker said during this interval; otherwise jump to whatever was
+        // being said then, and quote nothing.
+        excerpt: ownWords ? String(ownWords.text || "").trim() : "",
       });
       const dirKey = `${currSpeaker}\0${prevSpeaker}`;
       const entry = directionalMap.get(dirKey) || {
@@ -240,8 +315,10 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
 
   // 3. Post-silence transitions (on timed utterances so visitStarts / thread links align)
   const silences = [];
+  let latestTurn = timed[0];
   for (let i = 1; i < timed.length; i++) {
-    const prev = timed[i - 1];
+    if (timed[i - 1].timestamp_end >= latestTurn.timestamp_end) latestTurn = timed[i - 1];
+    const prev = latestTurn;
     const curr = timed[i];
     const prevSpeaker = speakerNameOf(prev, speakerDisplayNames);
     const currSpeaker = speakerNameOf(curr, speakerDisplayNames);
@@ -251,9 +328,11 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
       const startedNewThread = visitStarts.has(String(curr.id));
       const outcome = startedNewThread
         ? "new_thread"
-        : prevSpeaker === currSpeaker
-          ? "same_continued"
-          : "other_answered";
+        : isUnattributed(prev) || isUnattributed(curr)
+          ? "unknown_speaker"
+          : prevSpeaker === currSpeaker
+            ? "same_continued"
+            : "other_answered";
       silences.push({
         id: `sil-${curr.id}`,
         utteranceId: String(curr.id),

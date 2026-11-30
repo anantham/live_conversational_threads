@@ -485,7 +485,7 @@ export default function ConversationTimelineView({
                     <div className="min-w-0 flex-1">
                       <span className="font-medium text-slate-800">{item.incomingSpeaker}</span>{" "}
                       <span className="text-slate-500">entered during {item.priorSpeaker} ({item.overlapSeconds}s overlap · {item.continuedBy} continued)</span>
-                      <p className="mt-0.5 text-slate-600">“{item.excerpt.slice(0, 140)}{item.excerpt.length > 140 ? "…" : ""}”</p>
+                      {item.excerpt && <p className="mt-0.5 text-slate-600">“{item.excerpt.slice(0, 140)}{item.excerpt.length > 140 ? "…" : ""}”</p>}
                       <div className="mt-1.5 flex flex-wrap items-center gap-1" role="group" aria-label={`Label overlap at ${item.label}`}>
                         {OVERLAP_LABELS.map((opt) => {
                           const active = chosen === opt.id;
@@ -516,7 +516,7 @@ export default function ConversationTimelineView({
                   <div>
                     <span className="font-medium text-slate-800">{item.gapSeconds}s pause</span>{" "}
                     <span className="text-slate-500">
-                      → {item.outcome === "new_thread" ? `new thread started by ${item.nextSpeaker}` : item.outcome === "same_continued" ? `${item.nextSpeaker} continued` : `${item.nextSpeaker} answered`}
+                      → {item.outcome === "new_thread" ? `new thread started by ${item.nextSpeaker}` : item.outcome === "same_continued" ? `${item.nextSpeaker} continued` : item.outcome === "unknown_speaker" ? `${item.nextSpeaker} spoke (not known if the speaker changed)` : `${item.nextSpeaker} answered`}
                     </span>
                     <p className="mt-0.5 text-slate-600">“{item.excerpt.slice(0, 140)}{item.excerpt.length > 140 ? "…" : ""}”</p>
                   </div>

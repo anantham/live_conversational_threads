@@ -8,23 +8,41 @@
 // - Each audio chunk carries its slice number and index, the shape the browser store saves.
 // - One stalled request cannot hold up later slices or Stop: each has a deadline. Slices that fail are
 //   retried once at Stop, and any still missing are reported as gaps in the transcript.
+// - Stop ends the session within M5_FINALIZE_MS even if the server hangs: whatever is not transcribed by
+//   then is abandoned (its request cancelled) and reported as a gap, and the audio is kept.
 // - Fails closed: a configured address that is not allowed is refused by the health check, never
 //   swapped for the default host; redirects are refused.
-// - The server labels speakers per request, so a label is only meaningful within its slice. Labels are
-//   namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for each resumed part.
+// - With diarization the session sends one recording id with every slice (and with a retry), so the server
+//   can keep its speaker ids across slices. A reply that says it is tracked and names its tracker keeps the
+//   server's ids: as they are for the first tracker, under "tracker-N:" for each later one, because a server
+//   restart or an expired tracker reuses the numbers for different people. Any other reply is labelled per
+//   request, so its labels are namespaced by slice ("segment-N:SPEAKER_00"), as the cloud session does for
+//   each resumed part. No id is sent without diarization, or when the browser cannot make one.
+// - With diarization, a passage whose reply names no speaker for it is marked as not identified, never
+//   'Speaker 1', which the panel shows exactly like the tracked speaker "1". The marker takes no prefix: it
+//   is one id in every slice and tracker, and the dynamics view recognises it by that exact id.
 // - Every upload is marked `live_slice`, so the server can take a slice's text from an engine that copes
 //   with clips starting mid-sentence (Parakeet returns nothing for some of them).
 // - A slice the server heard speech in (its diarization) but returned no text for is not dropped
-//   silently: it is retried at Stop, and counted as a gap if it is still empty. The diarization is the
+//   silently: it is retried at Stop, and stays a gap if it is still empty. The diarization is the
 //   only evidence of speech in a reply, so with speaker labels off an empty slice cannot be told from
 //   a quiet one and is not reported.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
+import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
 const DEFAULT_SLICE_MS = 6000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
 // How long to wait for a recorder's final data after asking it to stop.
 const RECORDER_STOP_MS = 5000;
+// The recording screen has no Cancel, so Stop must end in bounded time, as it does on the Soniox path
+// (up to 3 s for the recorder and 10 s for the provider, recordingSession.js). Without this, Stop waited
+// for the whole upload queue and then retried each failed slice, each request allowed 60 s. The deadline
+// runs from Stop and covers the recorder's last data (up to RECORDER_STOP_MS), leaving about 15 s for the
+// last slice and the retries: a server that answers normally needs far less, so this only cuts in when
+// it hangs or cannot be reached.
+export const M5_FINALIZE_MS = 20_000;
 const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
 // An empty reply counts as lost speech only when the server's diarizer heard at least this much talking
 // in the slice. Below it, a cough or a one-word reply would be reported as a gap.
@@ -82,7 +100,7 @@ export class M5TailnetLiveSession {
     onMicStream,
   } = {}) {
     // An empty address means the default; anything else is kept as given so the health check can refuse it.
-    this.url = typeof url === 'string' && url.trim() ? url.trim() : DEFAULT_M5_TAILNET_URL;
+    this.url = typeof url === 'string' && url.trim() ? (normalizeTailnetUrl(url) || url.trim()) : DEFAULT_M5_TAILNET_URL;
     this.token = typeof token === 'string' ? token.trim() : '';
     this.diarize = diarize;
     this.sliceMs = sliceMs;
@@ -90,6 +108,9 @@ export class M5TailnetLiveSession {
     Object.assign(this, { onStage, onAudio, onAudioChunk, onTranscript, onMetrics, onFailure, onMicStream });
 
     this.controller = new AbortController();
+    // Aborts the uploads: on cancel (through the controller), or when Stop's deadline gives up on them.
+    this.uploadController = new AbortController();
+    this.controller.signal.addEventListener('abort', () => this.uploadController.abort(), { once: true });
     this.sessionId = globalThis.crypto?.randomUUID?.() ?? null;
     this.trackingEpochs = new Map();
     this.stream = null;
@@ -101,6 +122,8 @@ export class M5TailnetLiveSession {
     this.segments = [];
     this.finalTokens = [];
     this.failedSlices = [];
+    // Slices handed to the upload queue and not transcribed yet; those left when the recording finishes are its gaps.
+    this.untranscribed = new Set();
     this.transcriptGaps = 0;
     this.uploadQueue = Promise.resolve();
     this.recordingStartedAt = 0;
@@ -199,7 +222,10 @@ export class M5TailnetLiveSession {
         const slice = { number, blob, mimeType: mimeType(), offsetMs };
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
         this.emitAudio(false);
-        if (!this.controller.signal.aborted) this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
+        if (!this.controller.signal.aborted) {
+          this.untranscribed.add(slice);
+          this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
+        }
       }
       // Only the current slice starts the next one; a late stop from an earlier slice must not add a recorder.
       if (this.state === 'recording' && this.sliceNumber === number) this.beginSlice();
@@ -232,11 +258,12 @@ export class M5TailnetLiveSession {
   }
 
   async transcribeSlice(slice, { retry = false } = {}) {
-    if (this.controller.signal.aborted || !slice.blob?.size) return;
+    const uploads = this.uploadController.signal;
+    if (uploads.aborted || !slice.blob?.size) return;
     const startedAt = Date.now();
     const request = new AbortController();
     const relay = () => request.abort();
-    this.controller.signal.addEventListener('abort', relay, { once: true });
+    uploads.addEventListener('abort', relay, { once: true });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; request.abort(); }, this.sliceTimeoutMs);
     try {
@@ -252,18 +279,23 @@ export class M5TailnetLiveSession {
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
       if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
       const payload = await response.json();
-      if (this.controller.signal.aborted) return;
-      const passages = parseM5Segments(payload);
+      if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
+      // When speakers were asked for, a reply that names nobody is a passage nobody was identified for.
+      const passages = parseM5Segments(payload, { diarizationRequested: Boolean(this.diarize) });
       const heardSpeech = diarizedSpeechSeconds(payload) >= UNTRANSCRIBED_SPEECH_SECONDS;
       // A slice already found to hold speech stays that way: its retry may come back without
       // diarization, and an empty retry is then still a gap.
-      if (!passages.length && (heardSpeech || slice.heldSpeech)) {
+      const lostSpeech = !passages.length && (heardSpeech || slice.heldSpeech);
+      if (lostSpeech && !retry) {
         // People were talking and no words came back. Try once more at Stop, quietly: the recording is
         // fine and the retry may succeed (the server's better engine may only have been busy). The
         // slice is not finished yet, so it is not counted as completed until the retry answers.
-        if (!retry) { slice.heldSpeech = true; this.failedSlices.push(slice); return; }
-        this.transcriptGaps += 1;
+        slice.heldSpeech = true;
+        this.failedSlices.push(slice);
+        return;
       }
+      // An empty retry of speech stays untranscribed, so it is reported as a gap when the recording finishes.
+      if (!lostSpeech) this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
       this.addPassages(passages, slice, {
         sessionTracked: payload?._session_tracked === true,
@@ -278,18 +310,18 @@ export class M5TailnetLiveSession {
         costUsd: 0,
       });
     } catch (error) {
-      if (this.controller.signal.aborted) return;
+      if (uploads.aborted) return;
       const what = timedOut ? `did not answer within ${Math.round(this.sliceTimeoutMs / 1000)} s`
         : error?.name === 'TypeError' ? 'could not be reached (check Tailscale and the server\'s CORS setting)'
           : error?.message || 'failed';
-      if (retry) { this.transcriptGaps += 1; return; }
+      if (retry) return; // stays untranscribed, so it is reported as a gap when the recording finishes
       this.failedSlices.push(slice);
       const failure = new Error(`M5 Tailnet live transcription ${what}. ${this.state === 'finalizing' ? 'Trying this part once more.' : 'Recording continues, and this part is retried when you stop.'}`);
       failure.recoverable = true; // cleared by the page if the retry at Stop succeeds
       this.onFailure?.(failure);
     } finally {
       clearTimeout(timer);
-      this.controller.signal.removeEventListener('abort', relay);
+      uploads.removeEventListener('abort', relay);
     }
   }
 
@@ -307,7 +339,9 @@ export class M5TailnetLiveSession {
     }
     const shifted = parsed.map(token => ({
       ...token,
-      speaker: token.speaker ? `${speakerPrefix}${token.speaker}` : token.speaker,
+      // "Not identified" names nobody, so it takes no namespace: it is one marker in every slice and tracker,
+      // and the dynamics view recognises it by this exact id.
+      speaker: token.speaker && token.speaker !== UNATTRIBUTED_SPEAKER ? `${speakerPrefix}${token.speaker}` : token.speaker,
       startMs: token.startMs + slice.offsetMs,
       endMs: token.endMs + slice.offsetMs,
     }));
@@ -379,17 +413,31 @@ export class M5TailnetLiveSession {
   async finish() {
     this.state = 'finalizing';
     this.onStage?.({ stage: 'finalizing', message: 'Finishing the last M5 Tailnet transcription…', startedAt: Date.now() });
+    let deadline;
+    const expired = new Promise(resolve => { deadline = setTimeout(resolve, M5_FINALIZE_MS); });
     await this.closeSlice();
     this.releaseStream();
-    await this.uploadQueue;
-    for (const slice of this.failedSlices.splice(0)) await this.transcribeSlice(slice, { retry: true });
+    await Promise.race([this.drainUploads(), expired]);
+    clearTimeout(deadline);
     if (this.controller.signal.aborted) return;
+    // Whatever is still untranscribed is given up: any open request is cancelled, and each such slice is a gap.
+    this.uploadController.abort();
+    this.transcriptGaps = this.untranscribed.size;
     this.state = 'stopped';
     this.emitAudio(true);
     if (this.transcriptGaps) {
       this.onFailure?.(new Error(`${this.transcriptGaps === 1 ? 'One part' : `${this.transcriptGaps} parts`} of this recording could not be transcribed, so the transcript has gaps. The audio is complete.`));
     }
     this.onStage?.({ stage: 'stopped', message: 'Recording finished (M5 Tailnet).', startedAt: Date.now() });
+  }
+
+  /** Waits for the queued uploads, then retries each failed slice once. */
+  async drainUploads() {
+    await this.uploadQueue;
+    // Failed uploads first. Audio that diarizes as speech but has no words (music, a television) queues every
+    // slice here, and those retries must not use up the time Stop has for audio the server never answered.
+    const again = this.failedSlices.splice(0).sort((a, b) => Boolean(a.heldSpeech) - Boolean(b.heldSpeech));
+    for (const slice of again) await this.transcribeSlice(slice, { retry: true });
   }
 
   cancel() {

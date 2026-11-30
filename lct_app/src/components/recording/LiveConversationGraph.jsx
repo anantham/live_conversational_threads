@@ -9,7 +9,7 @@ import { withThreadLanes } from '../threads/threadPresentation.js';
 import { buildSpeakerDisplayNames } from '../../services/speakerDisplay.js';
 import { buildSpeakerColorMapForNodes } from '../graph/colorModes.js';
 
-export default function LiveConversationGraph({ bundle, transcriptVisible, onConfigure, recording, children }) {
+export default function LiveConversationGraph({ bundle, transcriptVisible, onConfigure, recording, children, quiet }) {
   const [mode, setMode] = useState('landscape');
   const [selected, setSelected] = useState(null), [focus, setFocus] = useState(null), [focusKey, setFocusKey] = useState(0);
   const nodes = useMemo(() => bundle ? withThreadLanes(enrichGraphNodesWithProvenance(indexExplicitEdges(flattenThreadsGraph(bundle.graph_data), bundle.edges, true), bundle.utterances || []), bundle.conversation_threads || []) : [], [bundle]);
@@ -67,10 +67,10 @@ export default function LiveConversationGraph({ bundle, transcriptVisible, onCon
           <details className="mt-3"><summary className="min-h-11 cursor-pointer py-3">Source words</summary>{(chosen.source_ref?.utterance_ids || []).map(id => <blockquote className="mb-3 whitespace-pre-wrap text-xs leading-6" key={id}>{bundle.utterances?.find(u => u.id === id)?.text}</blockquote>)}</details>
         </aside>}
       </>
-    ) : <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+    ) : recording && quiet ? null : <div className="flex h-full flex-col items-center justify-center px-6 text-center">
       {recording && onConfigure && <button className="mt-3 min-h-11 px-3 text-xs underline underline-offset-4" onClick={onConfigure}>Set up live map</button>}
     </div>}
     {children}
   </div>;
 }
-LiveConversationGraph.propTypes = { bundle: PropTypes.object, transcriptVisible: PropTypes.bool, onConfigure: PropTypes.func, recording: PropTypes.bool, children: PropTypes.node };
+LiveConversationGraph.propTypes = { bundle: PropTypes.object, transcriptVisible: PropTypes.bool, onConfigure: PropTypes.func, recording: PropTypes.bool, children: PropTypes.node, quiet: PropTypes.bool };

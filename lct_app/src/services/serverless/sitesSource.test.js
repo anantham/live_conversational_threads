@@ -3,11 +3,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, posix } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { exportSiteSource } from '../../../sites/export-source.mjs';
-import { copySiteStorageMetadata } from '../../../sites/storage-packaging.mjs';
+import { copySiteStorageMetadata, storageMetadataFiles } from '../../../sites/storage-packaging.mjs';
 
 const scratch = [];
 afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -34,6 +34,7 @@ function fixture() {
     'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
     'sites/hostedAttendee.js', 'sites/hostedTrial.js',
     'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
+    'sites/youtubeImport.js', 'sites/buildInfo.js', 'sites/sharedBudget.js',
     'db/schema.ts', 'drizzle.config.ts',
     'src/main.jsx', 'src/index.css', 'src/services/serverless/prompts.json',
   ]) file(name);
@@ -42,12 +43,51 @@ function fixture() {
   file('drizzle/meta/_journal.json', JSON.stringify({ version: '7', dialect: 'sqlite', entries: [
     { idx: 0, version: '6', when: 1, tag: '0000_test', breakpoints: true },
   ] }));
-  file('drizzle/meta/0000_snapshot.json', JSON.stringify({ dialect: 'sqlite', tables: { test: {} } }));
+  file('drizzle/meta/0000_snapshot.json', JSON.stringify({ dialect: 'sqlite', id: 'fixture-0000', prevId: '00000000-0000-0000-0000-000000000000', tables: { test: {} } }));
   file('package.json', JSON.stringify({ name: 'fixture', scripts: { build: 'legacy', dev: 'legacy-dev' } }));
   return { source, output, file };
 }
 
 describe('Site source export public API', () => {
+  // The fixture tests below use made-up files, so they cannot notice a real server module that the
+  // export list forgot (sites/youtubeImport.js was missing on 2026-11-28). Walk the real import graph.
+  it('exports every module the real Worker and build import', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lct-sites-real-export-'));
+    scratch.push(root);
+    const source = fileURLToPath(new URL('../../../', import.meta.url));
+    const output = join(root, 'export');
+    exportSiteSource(source, output);
+    const missing = [];
+    const seen = new Set();
+    // build.mjs reaches the two Vite configs through file URLs, not imports, so start from them too.
+    const queue = ['sites/worker.js', 'sites/build.mjs', 'sites/frontend.config.mjs', 'sites/vite.config.mjs'];
+    while (queue.length) {
+      const name = queue.pop();
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (!existsSync(join(output, name))) { missing.push(name); continue; }
+      const text = readFileSync(join(source, name), 'utf8');
+      for (const [, spec] of text.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+        let target = posix.normalize(posix.join(posix.dirname(name), spec));
+        if (!/\.(?:[cm]?jsx?|json)$/.test(target)) target += '.js';
+        queue.push(target);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(20);
+    expect(missing).toEqual([]);
+  });
+
+  it('stamps the build identity into the export without touching the source tree', async () => {
+    const { source, output } = fixture();
+    const buildInfo = { sha: 'c'.repeat(40), branch: 'main', channel: 'production', dirty: false, exportedAt: '2026-11-28T18:00:00.000Z' };
+    expect(exportSiteSource(source, output, { buildInfo }).buildInfo).toEqual(buildInfo);
+    const stamped = execFileSync(process.execPath, ['--input-type=module', '-e',
+      'const m = await import(process.argv[1]); console.log(JSON.stringify(m.BUILD_INFO));',
+      pathToFileURL(join(output, 'sites/buildInfo.js')).href], { encoding: 'utf8' });
+    expect(JSON.parse(stamped)).toEqual(buildInfo);
+    expect(readFileSync(join(source, 'sites/buildInfo.js'), 'utf8')).toBe('fixture-source');
+  });
+
   it('exports required app source and only the approved public asset', () => {
     const { source, output, file } = fixture();
     for (const name of [
@@ -101,6 +141,34 @@ describe('Site source export public API', () => {
     symlinkSync(outside, join(source, 'src/external'), 'junction');
     expect(() => exportSiteSource(source, output)).toThrow('cannot contain symlinks');
     expect(existsSync(output)).toBe(false);
+  });
+
+  // 2026-11-29: migration 0021 arrived with a hand-written snapshot (its prevId was its own id) and no table in
+  // db/schema.ts, so the next generated migration would have dropped the new table. drizzle-kit links each
+  // snapshot to the one before it; a publish refuses a set that does not.
+  it('refuses migration snapshots that do not follow one another', () => {
+    const { source, file } = fixture();
+    const journal = entries => file('drizzle/meta/_journal.json', JSON.stringify({ version: '7', dialect: 'sqlite', entries }));
+    const entry = (idx, tag) => ({ idx, version: '6', when: idx + 1, tag, breakpoints: true });
+    const second = snapshot => {
+      file('drizzle/0001_more.sql', 'CREATE TABLE more (id text);');
+      journal([entry(0, '0000_test'), entry(1, '0001_more')]);
+      file('drizzle/meta/0001_snapshot.json', JSON.stringify({ dialect: 'sqlite', tables: { test: {}, more: {} }, ...snapshot }));
+    };
+    second({ id: 'fixture-0001', prevId: 'fixture-0000' });
+    expect(storageMetadataFiles(source)).toContain('drizzle/meta/0001_snapshot.json');
+    second({ id: 'fixture-0001', prevId: 'fixture-0001' }); // points at itself, as 0021 did
+    expect(() => storageMetadataFiles(source)).toThrow('does not follow the previous snapshot');
+    second({ id: 'fixture-0001', prevId: 'some-other-snapshot' });
+    expect(() => storageMetadataFiles(source)).toThrow('does not follow the previous snapshot');
+    second({ prevId: 'fixture-0000' }); // no id of its own for the next one to follow
+    expect(() => storageMetadataFiles(source)).toThrow('does not follow the previous snapshot');
+  });
+
+  it('accepts the repository\'s own migrations', () => {
+    const lctApp = fileURLToPath(new URL('../../../', import.meta.url));
+    const files = storageMetadataFiles(lctApp);
+    expect(files.filter(name => name.endsWith('.sql')).length).toBeGreaterThanOrEqual(22);
   });
 
   it('copies only validated storage metadata into the build artifact', async () => {

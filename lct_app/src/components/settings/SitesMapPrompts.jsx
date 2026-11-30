@@ -7,7 +7,8 @@ import { DETAIL_PROMPT, SKELETON_PROMPT, SKELETON_SCHEMA, detailNestedSchema } f
 // The detail schema is built per segment: its topic_id enum lists that segment's topic ids.
 const EXAMPLE_DETAIL_SCHEMA = detailNestedSchema(['<topic ids of the segment>']);
 import { AUDIT_PROMPT, AUDIT_SCHEMA } from '../../services/cloud/auditTask';
-import { MAP_GUIDANCE_LIMIT } from '../../services/cloud/sitesProviderPreferences';
+import { MAP_GUIDANCE_LIMIT, OPENROUTER_SPEECH_MODEL } from '../../services/cloud/sitesProviderPreferences';
+import { OPENROUTER_AUDIO_URL, OPENROUTER_TRANSCRIBE_PROMPT } from '../../services/cloud/openRouterFileSession';
 import useUnsavedChangesGuard from './useUnsavedChangesGuard';
 
 const button = 'min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-medium disabled:opacity-40';
@@ -27,6 +28,11 @@ const API_REQUEST_DEFAULTS = [
     name: 'Audio file speech-to-text fallback (OpenAI)',
     endpoint: 'POST https://api.openai.com/v1/audio/transcriptions',
     details: 'Model: gpt-4o-transcribe-diarize · response_format: diarized_json · chunking_strategy: auto · no LLM prompt used',
+  },
+  {
+    name: 'Audio file speech-to-text (OpenRouter Audio)',
+    endpoint: `POST ${OPENROUTER_AUDIO_URL}`,
+    details: `Model: ${OPENROUTER_SPEECH_MODEL.id}, run by ${OPENROUTER_SPEECH_MODEL.host}: OpenRouter passes the audio on to ${OPENROUTER_SPEECH_MODEL.host} · sent from this browser with your personal OpenRouter key · audio inline as base64 (input_audio) · temperature: 0 · provider.data_collection=deny (OpenRouter is asked to use only model hosts it lists as not storing the request beyond processing it and not training on it; this is OpenRouter’s routing rule, not zero data retention, and OpenRouter’s and ${OPENROUTER_SPEECH_MODEL.host}’s own terms apply) · LLM prompt: “${OPENROUTER_TRANSCRIBE_PROMPT}”`,
   },
   {
     name: 'Provider key check & live model list',

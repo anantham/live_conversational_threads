@@ -1,5 +1,42 @@
 # TECH_DEBT
 
+## 2026-11-29 — From the `bcba7a5d` merge and its review fixes
+
+- `lct_app/sites/openRouter.js`: `generate()` is one function of about 370 lines (input checks, the budget reservation, admission, the provider loop, streaming, reconciliation). The budget steps were added in place. Candidates to split out: admission with its reservation, the provider loop, and shaping the result.
+- `lct_app/src/services/serverless/sitesSharedBudgetWorker.test.js` (about 830 lines) and `sitesSharedBudgetEdges.test.js` (about 380) copy one harness: the SQLite adapter, the settings and the request helpers. Every Sites Worker test file carries its own copy of the adapter. Extract a shared harness module, then split the first file by route.
+- `lct_python_backend/local_stt/fluidaudio_stt/Sources/fluidaudio-stt/main.swift` is about 965 lines of top-level script code (settings, conversion, connections, diarizer, routes) with no Swift test target. `check_upload_safety.py` (about 520 lines) is its only check and needs a running copy.
+- `lct_app/src/pages/SitesTranscriptImport.jsx` and `SitesNewConversation.jsx` each gained budget states on top of long components; the reasons a button is disabled are spread over several conditions.
+
+## 2026-11-25 — Unreferenced-code sweep: candidates kept for an owner decision
+
+A deletion-only sweep removed 19 unreferenced files (see WORKLOG, same date). These
+have no production importer either, but each has a reason not to be deleted without
+a ruling:
+
+- `experimental/consumption_trigger.py` (366) — deliberately mothballed; ADR-033 and two service docstrings point at it. Imported only by its test.
+- `services/embedding_service.py` (320) — imported only by `tests/unit/test_egress_guard_coverage.py`, which uses it to prove egress-guard coverage (ADR-034). Removing it means editing a guard test.
+- `services/intent_signal_persistence.py` (247) — ADR-013/016; imported only by its test.
+- `services/runtime_data_migration.py` (298) — imported only by its test; may be an operator-run migration.
+- `lct_app/src/services/serverless/sttRealtimeClient.js`, `components/audio/audioUpload.js` — unwired, but ADR-060 lists both as pending work.
+- `lct_app/src/components/ImportCanvas.jsx` — unrouted, but ADR-059 says canvas import "stays".
+- `lct_python_backend/performance_benchmark.py` — no importer; `docs/MONITORING_SETUP.md` documents it as a manual tool.
+- `auth_policy.py` still lists the `/api/costs` prefix for the removed, never-mounted `cost_api.py`.
+- `NODE_DETAIL_PANEL.md` and `ZOOM_SYSTEM.md`, which describe the removed `contextLoading.js` / `nodeTransitions.js`, were moved to `docs/archive/` on 2026-11-25.
+- `docs/TESTING.md`, which described a `tests/test_database/test_db_helpers.py` that does not exist, was moved to `docs/archive/` on 2026-11-25. Other historical docs (plans, audits, ADR-011, `cost-dashboard-counterfactual-scoping.md`) still name removed files and were left as records.
+
+## 2026-11-25 — Documentation: stale candidates left in place
+
+Ten docs were archived (see `docs/archive/README.md`). These were scored the same way
+(last edit, share of named files that still exist, inbound links) and left because they
+describe code that still exists or are still linked as the reference:
+
+- `lct_python_backend/DATABASE_MIGRATIONS.md`, `GOOGLE_MEET_IMPORT.md`, `INSTRUMENTATION.md`, `PROMPTS_CONFIGURATION.md`, `SPEAKER_ANALYTICS.md` — last edited 2025-11; each names some files that no longer exist. Need a read against the code, then either a refresh or the archive.
+- `docs/DATA_MODEL_V2.md` (+ `_CORRECTIONS.md`, 968 lines of corrections kept beside the original) — last edited 2025-11-10, still linked from the root README and `models/__init__.py` as the schema reference. Fold the corrections in or regenerate from the models.
+- `docs/FEATURES.md`, `docs/API_DOCUMENTATION.md`, `docs/DEPLOYMENT_CHECKLIST.md`, `docs/MONITORING_SETUP.md` — last edited 2026-06-29; none mentions the Sites deployment.
+- No doc at the root or in `docs/README.md` says which stack is production (the Python backend or the Sites worker).
+- `docs/WORKLOG.md` (11k lines) and `ISSUES.md` (3.3k lines) only grow. Rotating them by quarter was not done here because other sessions append to both continuously.
+- Dated records still cite the archived docs at their old paths and were not edited: ADR-003, ADR-005 and ADR-006 (whose `../ROADMAP.md` link is now broken; ADRs are immutable), the 2026-05-30 and 2026-06-05 audits, one handover, two plans, and the `docs/FEATURE_ROADMAP.md` row in the table below.
+
 ## 2026-10-09 — Sites UI regression suite boundaries
 
 The original-layout restoration keeps production controller under200lines and extracts the81-line pure toolbar. Recording/access tests remain mixed journey suites (>400/>300lines); existing test-only split candidate still applies. Incumbent NewConversation/AudioInput controllers were read for presentation evidence and deliberately not coupled to the cloud lifecycle. No broader refactor belongs to this visual repair.
@@ -559,3 +596,5 @@ live-text work added its client as a separate file (`LiveTextClient.swift`, depe
 `buildSegments`, `assignSpeaker`, `LiveTextClient.parse` and the text-selection rule still has no unit test.
 Suggested split: a library target (segments, speaker assignment, live-text client, text selection) plus a
 thin executable for the HTTP wiring, with an XCTest target for the library.
+
+`lct_app/src/pages/SitesTranscriptImport.jsx` combines local file intake, transcript preview and windowed generation state. If the import flow grows, extract `MultiWindowPipelinePanel` and its readiness and cancellation handling into a focused component. Window splitting already runs independently in `longTranscriptPipeline.js` (the old windowed pipeline was removed on 2026-11-27; generation runs through `glanceDetailPipeline.js`).

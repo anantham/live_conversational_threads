@@ -3,8 +3,12 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-vi.mock('../components/recording/ConversationServiceStatus.jsx', () => ({ default: () => <div aria-label="Service status" /> }));
-const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic: false }));
+const fixture = vi.hoisted(() => ({ sessions: [], restored: null, waitingForMic: false, voiceState: null }));
+// The real indicator is tested on its own; this stand-in reports the voice state a test chooses.
+vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
+  const { useEffect } = await import('react');
+  return { default: function ServiceStatusStub({ onVoiceState }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" />; } };
+});
 vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => {} }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
 vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: class {
@@ -15,7 +19,9 @@ vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: clas
       ? { stage: 'microphone', message: 'Waiting for microphone access.', startedAt: Date.now() }
       : { stage: 'recording', message: options.transcribe ? 'Recording and transcribing.' : 'Recording locally.', startedAt: Date.now() });
   }
-  async stop() { this.callbacks.onAudio({ blob: new Blob(['synthetic audio'], { type: 'audio/webm' }), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', message: 'Recording complete.', startedAt: Date.now() }); }
+  async stop() {
+    if (fixture.waitingForMic) { this.cancel(); return; } // recordingSession.js: stop() during setup cancels
+    this.callbacks.onAudio({ blob: new Blob(['synthetic audio'], { type: 'audio/webm' }), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', message: 'Recording complete.', startedAt: Date.now() }); }
   cancel() {
     this.cancelled = true;
     if (fixture.waitingForMic) this.callbacks.onStage({ stage: 'cancelled', message: 'Recording canceled.', startedAt: Date.now() });
@@ -38,7 +44,7 @@ function generated(source) {
 }
 function LocationProbe() { return <output data-testid="location">{JSON.stringify(useLocation().state)}</output>; }
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; transcribe = false; privateUploads = false; generation = false;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; transcribe = false; privateUploads = false; generation = false;
   localStorage.clear(); createURL = vi.fn(() => 'blob:synthetic-audio'); revokeURL = vi.fn();
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: vi.fn(function () { this.open = true; }) });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: vi.fn(function () { this.open = false; }) });
@@ -179,7 +185,8 @@ describe('Sites recording page', () => {
     expect(container.querySelector('h1').textContent).toBe('New conversation');
     await record();
     expect(container.querySelector('footer').contains(button('Stop recording'))).toBe(true);
-    expect(canvas.textContent).toContain('Set up live map');
+    expect(canvas.textContent).not.toContain('Your threads will take shape here');
+    expect(canvas.textContent).not.toContain('Set up live map');
     await click('Stop recording');
     expect(canvas.contains(container.querySelector('audio'))).toBe(true);
     expect(canvas.contains(container.querySelector('a[download$=".webm"]'))).toBe(true);
@@ -244,7 +251,7 @@ describe('Sites recording page', () => {
     expect(container.querySelector('dialog')).toBeNull();
     expect(transcriptionSwitch().disabled).toBe(true);
     expect(button('Start session')).toBeUndefined();
-    expect(button('Cancel session')).toBeTruthy();
+    expect(button('Cancel session')).toBeUndefined();
     expect(document.activeElement).toBe(button('Stop recording'));
     expect(container.textContent).not.toContain('Live transcription is not available yet');
     await click('Stop recording');
@@ -270,23 +277,53 @@ describe('Sites recording page', () => {
     expect(fixture.sessions[0].options.transcribe).toBe(true);
   });
 
-  it('keeps Stop focused and Cancel reachable while recording finalizes', async () => {
+  it('keeps Stop focused while recording finalizes and offers no cancel', async () => {
     await mount(); await record();
     await act(async () => fixture.sessions[0].callbacks.onStage({ stage: 'finalizing', message: 'Finalizing recording.', startedAt: Date.now() }));
     expect(button('Stop recording').disabled).toBe(false);
     expect(document.activeElement).toBe(button('Stop recording'));
-    expect(button('Cancel session').disabled).toBe(false);
+    expect(button('Cancel session')).toBeUndefined();
     expect(container.textContent).toContain('Finalizing recording.');
-    expect(container.textContent).toContain('Time remaining unknown');
-    await click('Cancel session'); expect(fixture.sessions[0].cancelled).toBe(true);
+    // Finalizing (after Stop) stays visible: on the M5 it can take a while.
+    const visible = [...container.querySelectorAll('[role=status]')].filter(node => !node.classList.contains('sr-only')).map(node => node.textContent);
+    expect(visible).toContain('Finalizing recording.');
   });
 
-  it('allows leaving after cancelling microphone setup before any work exists', async () => {
+  // #267 (quieter recording screen), merged with the consent dialog kept (owner, 2026-11-29).
+  it('shows only the controls while recording: one Stop, no Cancel, no visible status or timer text', async () => {
+    await mount(); await record();
+    expect(button('Stop recording')).toBeTruthy();
+    expect(button('Pause recording')).toBeTruthy();
+    expect(button('Cancel session')).toBeUndefined();
+    expect(container.textContent).not.toContain('Keep this tab open');
+    const visible = [...container.querySelectorAll('[role=status]')].filter(node => !node.classList.contains('sr-only') && /Recording|elapsed/.test(node.textContent));
+    expect(visible.map(node => node.textContent)).toEqual([]);
+    const announced = [...container.querySelectorAll('[role=status].sr-only')].map(node => node.textContent).join(' ');
+    expect(announced).toContain('Recording locally');
+    expect(container.textContent).not.toMatch(/\d+ s elapsed/);
+  });
+
+  it('still asks for consent first, and starts one session when the confirm is pressed twice', async () => {
+    await mount();
+    await click('Start session');
+    expect(container.querySelector('dialog')).toBeTruthy();
+    expect(fixture.sessions).toHaveLength(0);
+    await consent();
+    const confirm = button('Start recording');
+    await act(async () => { confirm.click(); confirm.click(); });
+    expect(fixture.sessions).toHaveLength(1);
+    expect(fixture.sessions[0].cancelled).toBe(false);
+  });
+
+  it('allows leaving after stopping during microphone setup before any work exists', async () => {
+    // There is no Cancel button (#267); Stop during microphone setup cancels without audio
+    // (recordingSession.js stop(): microphone/authorizing/connecting -> cancel()).
     fixture.waitingForMic = true;
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await mount(true);
     await record();
-    await click('Cancel session');
+    expect(button('Cancel session')).toBeUndefined();
+    await click('Stop recording');
     expect(container.textContent).toContain('Recording canceled.');
     const unload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(unload);
@@ -784,6 +821,69 @@ it('starts a fresh ephemeral conversation after opening a saved one without rest
   expect(container.textContent).not.toContain('Opening saved conversation'); expect(button('Start session').disabled).toBe(false);
 });
 
+// Critique 2026-11-25 issue 3, owner ruling 2026-11-26: at the shared limit, /new stops promising a transcript.
+for (const voiceState of ['limited', 'idle']) it(`says transcription is closed for now only at its shared limit (indicator=${voiceState})`, async () => {
+  transcribe = true; fixture.voiceState = voiceState;
+  await mount();
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  const limited = voiceState === 'limited';
+  expect(container.textContent.includes('Live transcription is closed for now')).toBe(limited);
+  expect(transcriptionSwitch().checked).toBe(!limited);
+  if (limited) {
+    // Audio-only still starts, and the consent dialog promises no transcript.
+    await click('Start session');
+    expect(container.querySelector('dialog').textContent).toContain('Record audio locally');
+    await consent(); await click('Start recording');
+    expect(fixture.sessions.at(-1).options.transcribe).toBe(false);
+  }
+});
+
+it('records audio only at the shared limit even after the visitor chose transcription', async () => {
+  transcribe = true;
+  await mount();
+  // Off then on, so the choice is the visitor's own rather than the default.
+  await chooseTranscription(false); await chooseTranscription(true);
+  await act(async () => fixture.report('limited'));
+  expect(container.textContent).toContain('You can still record audio.');
+  await click('Start session');
+  expect(container.querySelector('dialog').textContent).toContain('Record audio locally');
+  await consent(); await click('Start recording');
+  expect(fixture.sessions.at(-1).options.transcribe).toBe(false);
+});
+
+it('closes a transcription consent dialog when the shared limit arrives while it is open', async () => {
+  transcribe = true;
+  await mount();
+  await chooseTranscription(true); await click('Start session');
+  expect(container.querySelector('dialog')).toBeTruthy();
+  await act(async () => fixture.report('limited'));
+  expect(container.querySelector('dialog')).toBeNull();
+  expect(container.textContent).toContain('Live transcription is closed for now');
+  expect(fixture.sessions).toHaveLength(0);
+});
+
+// Test intent (review round 8, PAUSED-SHAPE): while shared calls are paused (the shared budget cannot be read)
+// the page offers audio only, as at the shared limit, but must not say a limit was reached: none was.
+it('records audio only while shared transcription is paused, and says paused rather than a limit reached', async () => {
+  transcribe = true;
+  await mount();
+  await chooseTranscription(false); await chooseTranscription(true);
+  await act(async () => fixture.report('paused'));
+  expect(container.textContent).toContain('Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.');
+  expect(container.textContent).not.toContain('shared limit');
+  await click('Start session');
+  expect(container.querySelector('dialog').textContent).toContain('Record audio locally');
+  await consent(); await click('Start recording');
+  expect(fixture.sessions.at(-1).options.transcribe).toBe(false);
+});
+it('keeps the shared-limit sentence for the shared limit', async () => {
+  transcribe = true; fixture.voiceState = 'limited';
+  await mount();
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  expect(container.textContent).toContain('Live transcription is closed for now. It has reached its shared limit. You can still record audio.');
+  expect(container.textContent).not.toContain('paused on this Site');
+});
+
 describe('Sites recording page: canvas map status, speaker names and Explore', () => {
   const permit = () => act(async () => container.querySelector('[aria-label="Conversation map"] input').click());
   const calls = () => fetch.mock.calls.filter(call => call[0] === '/api/cloud/openrouter/generate');
@@ -940,5 +1040,24 @@ it('does not fall back to Soniox when the consent dialog did not name it, even i
   await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
   expect(fixture.sessions).toHaveLength(0);
   expect(container.textContent).not.toContain('Using Soniox instead.');
+  expect(container.querySelector('[role=alert]').textContent).toMatch(/reach/i);
+});
+
+it('sends audio only to the provider the consent dialog named, even if another becomes first before confirming', async () => {
+  transcribe = false; // Soniox is not available when the dialog opens, so the M5 is the live provider
+  const base = fetch.getMockImplementation();
+  fetch.mockImplementation(async (path, options) => String(path).includes('.ts.net') ? Promise.reject(new TypeError('Failed to fetch')) : base(path, options));
+  const runtime = { credentialsReady: true, keys: {}, preferences: { speech: ['soniox', 'm5_tailnet'], map: ['openrouter'], models: {},
+    mapChain: [{ backend: 'openrouter', model: '' }], guidance: '', m5TailnetUrl: '' } };
+  await act(async () => root.render(<MemoryRouter initialEntries={['/new']}><SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><LocationProbe /></SitesRuntimeContext.Provider></MemoryRouter>));
+  await click('Start session');
+  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  await consent(); // ticked while the dialog names the M5
+  transcribe = true; await click('Check connections'); // Soniox becomes available, and it is first in the order
+  expect(container.querySelector('dialog').textContent).toContain('send this audio to my M5 Tailnet speech server for transcription.');
+  expect(container.querySelector('dialog').textContent).not.toContain('Soniox');
+  await click('Start transcription');
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  expect(fixture.sessions).toHaveLength(0); // no Soniox session: the dialog never named it
   expect(container.querySelector('[role=alert]').textContent).toMatch(/reach/i);
 });

@@ -40,6 +40,9 @@ export function storageMetadataFiles(root) {
   }
   const sql = [];
   const snapshots = [];
+  // drizzle-kit links each snapshot to the one before it and diffs db/schema.ts against the last one. A snapshot
+  // written by hand breaks that link, and the next generated migration can then drop a table.
+  let previousSnapshotId = '00000000-0000-0000-0000-000000000000';
   for (const [index, entry] of journal.entries.entries()) {
     const sequence = String(index).padStart(4, '0');
     if (entry.idx !== index || entry.version !== '6' || entry.breakpoints !== true ||
@@ -53,6 +56,10 @@ export function storageMetadataFiles(root) {
     if (snapshot.dialect !== 'sqlite' || !snapshot.tables || typeof snapshot.tables !== 'object') {
       throw new Error(`Invalid Site Drizzle snapshot: ${snapshotName}`);
     }
+    if (typeof snapshot.id !== 'string' || !snapshot.id || snapshot.prevId !== previousSnapshotId) {
+      throw new Error(`Site Drizzle snapshot ${snapshotName} does not follow the previous snapshot. Generate migrations with drizzle-kit.`);
+    }
+    previousSnapshotId = snapshot.id;
     sql.push(sqlName);
     snapshots.push(snapshotName);
   }

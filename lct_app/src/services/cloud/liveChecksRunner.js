@@ -9,7 +9,8 @@ import { runEpistemicAnalysis } from './epistemicPipeline.js';
 import { verifyFactualClaim } from './openRouterClient.js';
 
 const DEFAULT_MAX_CONCURRENT_FACTS = 2;
-const DEFAULT_MAX_SESSION_FACTS = 12;
+export const LIVE_CHECKS_MAX_SESSION_FACTS = 12;
+const DEFAULT_MAX_SESSION_FACTS = LIVE_CHECKS_MAX_SESSION_FACTS;
 
 function normalizeClaimKey(text) {
   return String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -17,6 +18,81 @@ function normalizeClaimKey(text) {
 
 function claimTextOf(claim) {
   return String(claim?.statement || claim?.claim || '').trim();
+}
+
+export function liveClaimKey(claim) {
+  return normalizeClaimKey(claimTextOf(claim));
+}
+
+/**
+ * Whether a live-checks run should start for this map, and what it should do. Pure, so the page
+ * effect that calls it (and re-runs on every map change, including the run's own results) cannot
+ * loop: the paid epistemic analysis runs only for a transcript length not yet analysed, fact
+ * checks stop at the session cap, and a run already working on this transcript is never restarted.
+ */
+export function decideLiveChecks({
+  wantEpistemic = false,
+  wantFacts = false,
+  bundle,
+  lastCheckedLength = -1,
+  failed = null,
+  inFlightLength = null,
+  checkedClaims = new Set(),
+  maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
+} = {}) {
+  if ((!wantEpistemic && !wantFacts) || !bundle) return { run: false };
+  const length = typeof bundle.full_transcript === 'string' ? bundle.full_transcript.length : 0;
+  const claims = Array.isArray(bundle.epistemic?.factual_claims) ? bundle.epistemic.factual_claims : [];
+  // An analysis that failed is not retried for the same transcript and the same checks: the page re-runs
+  // this on every map change, and retrying a failing paid call each time would loop. A longer transcript or
+  // a change of checks (how a user retries once recording has stopped) tries again.
+  const failedHere = Boolean(failed) && failed.length === length
+    && Boolean(failed.wantEpistemic) === wantEpistemic && Boolean(failed.wantFacts) === wantFacts;
+  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength && !failedHere;
+  const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
+    const key = liveClaimKey(claim);
+    return key && !claim.external_verification && !checkedClaims.has(key);
+  }) && !(failedHere && failed.crashed); // a run that broke may not have marked its claims, so it would start again
+  if (!freshEpistemic && !uncheckedFacts) return { run: false, length };
+  // A run is already working on this transcript. It verifies facts only if it was started with them; otherwise
+  // the page decides again when it settles.
+  if (inFlightLength !== null && (inFlightLength === length || !freshEpistemic)) return { run: false, length };
+  // checkFallacies means "run the epistemic analysis", which fact checks also need while there are no
+  // claims yet; analysisFor says which of the two it is for, so a run is not stopped for the wrong one.
+  const analysisFor = freshEpistemic ? { fallacies: wantEpistemic, facts: wantFacts && !claims.length } : { fallacies: false, facts: false };
+  return { run: true, length, checkFallacies: freshEpistemic, checkFacts: wantFacts, analysisFor };
+}
+
+/**
+ * Whether a run in flight should stop because the user turned checks off: it is about to verify facts the
+ * user no longer wants (each a paid call), or its analysis serves no check the user still wants.
+ */
+export function shouldStopLiveChecksRun(run, { wantEpistemic = false, wantFacts = false } = {}) {
+  if (!run) return false;
+  if (run.checkFacts && !wantFacts) return true;
+  const analysisWanted = (run.analysisFor?.fallacies && wantEpistemic) || (run.analysisFor?.facts && wantFacts);
+  return Boolean(run.checkFallacies && !analysisWanted);
+}
+
+/**
+ * What to remember of a run that has finished, for the next decision (`failed` above). A failed analysis holds that
+ * analysis back; a run that crashed holds everything back. Both are recorded against the checks wanted now, not when
+ * the run started, and end when the transcript grows or the checks change (standingLiveChecksFailure). A failed fact
+ * check needs no record: its claim is already marked as checked.
+ */
+export function nextLiveChecksFailure(previous, { decision, result, wants }) {
+  const at = { length: decision.length, wantEpistemic: Boolean(wants?.wantEpistemic), wantFacts: Boolean(wants?.wantFacts) };
+  if (result.crashed) return { ...at, message: result.epistemicError || result.factError, crashed: true };
+  if (decision.checkFallacies && result.epistemicError) return { ...at, message: result.epistemicError };
+  return previous?.crashed ? null : previous;
+}
+
+/**
+ * The recorded failure, if it still applies to the checks wanted now. Changing the checks is how a user retries once
+ * recording has stopped, so it forgets the failure for good: turning a check off and on again tries again.
+ */
+export function standingLiveChecksFailure(failed, { wantEpistemic = false, wantFacts = false } = {}) {
+  return failed && failed.wantEpistemic === wantEpistemic && failed.wantFacts === wantFacts ? failed : null;
 }
 
 export function countEpistemicFindings(bundle) {
@@ -35,7 +111,36 @@ export function countVerifiedClaims(bundle) {
  * Runs live epistemic (fallacies/assumptions/cruxes) and/or parallel claim-only fact-checking
  * against a live conversation map bundle. Never throws into the caller; reports errors via stats.
  */
-export async function runParallelLiveChecks({
+export async function runParallelLiveChecks(options = {}) {
+  // The page settles a run (and decides again) only when this resolves, so it never rejects. A throwing status
+  // callback is contained inside the run; this catch is a backstop for anything unforeseen. It returns what the run
+  // had finished, turns the spinner off, and marks the result `crashed`, which nextLiveChecksFailure records so the
+  // page waits for a new transcript or new checks instead of starting the run again.
+  const opts = options || {};
+  const progress = { bundle: opts.bundle, checkingFacts: false, epistemicError: '', giveBack: null };
+  try {
+    return await runLiveChecks(opts, progress);
+  } catch (error) {
+    try { progress.giveBack?.(); } catch { /* the claim record itself is what broke; the crash below still holds */ }
+    if (opts.signal?.aborted) return { bundle: progress.bundle, epistemicError: '', factError: '' };
+    const message = error?.message || 'Live checks did not finish.';
+    console.error('[liveChecks] The run stopped on an unexpected error.', error);
+    reportStatus(opts.onStatus, { epistemicRunning: false, factCheckRunning: false, error: message });
+    return {
+      bundle: progress.bundle,
+      epistemicError: progress.checkingFacts ? progress.epistemicError : message,
+      factError: progress.checkingFacts ? message : '',
+      crashed: true,
+    };
+  }
+}
+
+// A status display that throws is not a failed check: say so and carry on, so the results stay true.
+function reportStatus(onStatus, status) {
+  try { onStatus?.(status); } catch (error) { console.warn('[liveChecks] The status callback failed; the checks continue.', error); }
+}
+
+async function runLiveChecks({
   source,
   bundle,
   routes,
@@ -49,17 +154,19 @@ export async function runParallelLiveChecks({
   maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
   onBundle,
   onStatus,
-} = {}) {
+  onEpistemicDone,
+}, progress) {
   if (!bundle || !Array.isArray(routes) || !routes.length || (!checkFallacies && !checkFacts)) {
     return { bundle, epistemicError: '', factError: '' };
   }
   let current = bundle;
   let epistemicError = '';
   let factError = '';
+  const report = status => reportStatus(onStatus, status);
 
   const needsEpistemic = checkFallacies || (checkFacts && !current.epistemic?.factual_claims?.length);
   if (needsEpistemic && !signal?.aborted) {
-    onStatus?.({ epistemicRunning: true, factCheckRunning: false, error: '' });
+    report({ epistemicRunning: true, factCheckRunning: false, error: '' });
     try {
       const res = await runEpistemic({ source, bundle: current, routes, signal });
       if (!signal?.aborted && res?.bundle) {
@@ -77,20 +184,33 @@ export async function runParallelLiveChecks({
           ...res.bundle,
           epistemic: { ...res.bundle.epistemic, factual_claims: mergedClaims },
         };
+        progress.bundle = current;
+        onEpistemicDone?.();
         onBundle?.(current);
+      } else if (!signal?.aborted) {
+        // Neither a result nor an error: count it as a failure, or the page (which decides again whenever a run
+        // settles) would start the same paid analysis again.
+        epistemicError = 'Live fallacy check returned no result.';
       }
     } catch (error) {
       if (!signal?.aborted) epistemicError = error?.message || 'Live fallacy check did not finish.';
     } finally {
-      if (!signal?.aborted) onStatus?.({ epistemicRunning: false, factCheckRunning: false, error: epistemicError });
+      if (!signal?.aborted) report({ epistemicRunning: false, factCheckRunning: false, error: epistemicError });
     }
   }
 
   if (checkFacts && !signal?.aborted) {
+    Object.assign(progress, { checkingFacts: true, epistemicError });
     const claims = Array.isArray(current.epistemic?.factual_claims) ? current.epistemic.factual_claims : [];
     const pending = [];
+    const settled = new Set();
+    // Claims are marked as checked before they are sent. A run that stops early gives back the ones it never finished,
+    // so a later run can verify them.
+    const giveBack = () => { for (const item of pending) if (!settled.has(item.key)) checkedClaims.delete(item.key); };
+    progress.giveBack = giveBack;
     for (let index = 0; index < claims.length; index += 1) {
-      if (checkedClaims.size + pending.length >= maxSessionFacts) break;
+      // Pending claims are added to checkedClaims as they are picked, so the set alone is the count.
+      if (checkedClaims.size >= maxSessionFacts) break;
       const claim = claims[index];
       const text = claimTextOf(claim);
       const key = normalizeClaimKey(text);
@@ -100,15 +220,17 @@ export async function runParallelLiveChecks({
     }
 
     if (pending.length) {
-      onStatus?.({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
+      report({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
       let cursor = 0;
       const worker = async () => {
         while (cursor < pending.length && !signal?.aborted) {
           const item = pending[cursor];
           cursor += 1;
           try {
-            const res = await verifyClaim(item.text, signal, routes);
+            // The conversation id only labels the local cost-ledger entry; the request still carries the claim alone.
+            const res = await verifyClaim(item.text, signal, routes, { conversationId: source?.recordingId });
             if (signal?.aborted) return;
+            settled.add(item.key);
             const verification = {
               ...res.factCheck,
               checked_at: new Date().toISOString(),
@@ -122,16 +244,24 @@ export async function runParallelLiveChecks({
               ...current,
               epistemic: { ...current.epistemic, factual_claims: nextClaims },
             };
+            progress.bundle = current;
             onBundle?.(current);
           } catch (error) {
-            if (!signal?.aborted) factError = error?.message || 'Live fact-check did not finish.';
+            if (!signal?.aborted) {
+              settled.add(item.key);
+              factError = error?.message || 'Live fact-check did not finish.';
+            }
           }
         }
       };
       const poolSize = Math.max(1, Math.min(maxConcurrentFacts, pending.length));
-      await Promise.all(Array.from({ length: poolSize }, () => worker()));
+      // Wait for every worker even if one breaks: a claim still being checked must not be given back and paid for twice.
+      const workers = await Promise.allSettled(Array.from({ length: poolSize }, () => worker()));
+      const broken = workers.find(outcome => outcome.status === 'rejected');
+      if (broken) throw broken.reason;
+      if (signal?.aborted) giveBack();
       if (!signal?.aborted) {
-        onStatus?.({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
+        report({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
       }
     }
   }

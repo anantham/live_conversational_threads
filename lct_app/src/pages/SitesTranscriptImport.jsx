@@ -1,26 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { Link, useNavigate } from 'react-router-dom';
-import { Download, ExternalLink, FileText, FolderOpen, HardDrive, House, Layers, Mail, Settings, Users } from 'lucide-react';
+import { Download, ExternalLink, FileText, HardDrive, Layers, Mail, Users } from 'lucide-react';
+import PageHeader, { pageLinkClass } from '../components/PageHeader.jsx';
 import RecordingConversationMap from '../components/recording/RecordingConversationMap.jsx';
 import LiveConversationGraph from '../components/recording/LiveConversationGraph.jsx';
-import TooltipButton from '../components/TooltipButton.jsx';
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
-import { configuredMapRoutes, getOrderedMapStatus, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
+import { configuredMapRoutes, getOrderedMapStatus, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetRefusal, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { driveTimestampUrl, formatClock } from '../services/cloud/geminiNotesParser.js';
 import { readTranscriptFile } from '../services/cloud/pdfTranscriptReader.js';
 import { splitSourceIntoWindows } from '../services/cloud/longTranscriptPipeline.js';
 import { runGlanceDetailPipeline } from '../services/cloud/glanceDetailPipeline.js';
 import { runEpistemicAnalysis } from '../services/cloud/epistemicPipeline.js';
+import { withAuditSignals, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { clearBoundaryCorrections, formatBoundaryPreferencesForPrompt, loadBoundaryCorrections } from '../services/cloud/boundaryLearningStore.js';
 import { MAP_GUIDANCE_LIMIT } from '../services/cloud/sitesProviderPreferences.js';
 import { stageGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
 import MapAuditPanel from '../components/audit/MapAuditPanel.jsx';
 import PublishLinkPanel from '../components/publish/PublishLinkPanel.jsx';
 import { rememberThreadsArtifact } from '../services/threadsLibraryStore.js';
+import { recordQualitySnapshot } from '../services/cloud/qualityLedgerStore.js';
 
-const navIcon = 'inline-flex size-12 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-600 transition-colors hover:border-slate-400 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-slate-700';
 const button = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -67,11 +68,18 @@ function buildLiveCanvasBundle(completedBundle, liveNodes, parsed) {
   };
 }
 
-function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
+export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
   const runtime = useSitesRuntime();
   const navigate = useNavigate();
   const routes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
+  // What the order contains. The routes array is rebuilt whenever saved keys are read again (any Settings tab
+  // refreshing them), so a run in progress may end under a newer array holding the same order. Only a route
+  // on the visitor's own key names a model, so the model also tells such a route from one on the Site's key.
+  const routesKey = useMemo(() => routes.map(route => [route.backend, route.model || '', route.provider || ''].join(':')).join('|'), [routes]);
   const [readiness, setReadiness] = useState(null);
+  // "Check again" reads setup once more; `checking` says so while the reply is on its way.
+  const [readinessChecks, setReadinessChecks] = useState(0);
+  const [checking, setChecking] = useState(false);
   const [consentRoutes, setConsentRoutes] = useState(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(null);
@@ -80,19 +88,43 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
   const [eventLog, setEventLog] = useState([]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pipelineError, setPipelineError] = useState('');
+  // How the last run ended. The alert above can be dismissed ("Check again" clears it); this cannot, so it is
+  // what decides whether the map on the page is a whole one.
+  const [runStopped, setRunStopped] = useState(false);
   const [served, setServed] = useState('');
   const [completedBundle, setCompletedBundle] = useState(null);
   const [showLiveCanvas, setShowLiveCanvas] = useState(true);
   const [detail, setDetail] = useState('all');
   const [learnedCorrections, setLearnedCorrections] = useState(() => loadBoundaryCorrections());
+  // The exact preference text appended to the guidance, so the page shows what the provider will receive.
+  const baseGuidance = runtime?.preferences?.guidance || '';
+  const learnedNote = useMemo(
+    () => formatBoundaryPreferencesForPrompt(learnedCorrections, Math.max(0, MAP_GUIDANCE_LIMIT - baseGuidance.length - 4)),
+    [learnedCorrections, baseGuidance],
+  );
+  const learnedLineCount = learnedNote ? (learnedNote.match(/^- /gm) || []).length : 0;
   const liveCanvasBundle = useMemo(
     () => buildLiveCanvasBundle(completedBundle, liveNodes, parsed),
     [completedBundle, liveNodes, parsed],
   );
   const abortRef = useRef(null);
+  // The background epistemic pass outlives its run, so it gets its own controller and run number:
+  // a newer run or leaving the page cancels it, and a stale result never replaces a newer map.
+  const epistemicRef = useRef(null);
+  const runIdRef = useRef(0);
   const startedAtRef = useRef(0);
+  // The latest map, so a background pass (epistemic lenses, the audit) merges its own field onto it
+  // rather than replacing it with the map it started from.
+  const latestBundleRef = useRef(null);
+  function publishBundle(bundle) {
+    latestBundleRef.current = bundle;
+    setCompletedBundle(bundle);
+    onBundleReady(bundle);
+  }
   const status = readiness?.routes === routes ? readiness.status : null;
   const statusError = readiness?.routes === routes ? readiness.error : '';
+  // Why a set-up route cannot be used: the Site's shared budget, or capacity. The panel says which.
+  const unavailable = mapUnavailableReason(status);
   const consent = consentRoutes === routes;
 
   const recipients = [...new Set(routes.map(({ backend }) => MAP_PROVIDERS[backend].recipient))].join(', ');
@@ -101,11 +133,13 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
   useEffect(() => {
     if (!routes.length) return undefined;
     const controller = new AbortController();
+    setChecking(true);
     getOrderedMapStatus(controller.signal, routes)
-      .then(status => { if (!controller.signal.aborted) setReadiness({ routes, status }); })
-      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, error: 'Could not check provider readiness.' }); });
+      .then(status => { if (!controller.signal.aborted) setReadiness({ routes, key: routesKey, status }); })
+      .catch(() => { if (!controller.signal.aborted) setReadiness({ routes, key: routesKey, error: 'Could not check provider readiness.' }); })
+      .finally(() => { if (!controller.signal.aborted) setChecking(false); });
     return () => controller.abort();
-  }, [routes]);
+  }, [routes, routesKey, readinessChecks]);
 
   useEffect(() => {
     onBusyChange?.(running);
@@ -120,7 +154,7 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
     return () => window.clearInterval(timer);
   }, [running]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => { abortRef.current?.abort(); epistemicRef.current?.abort(); }, []);
 
   function appendLog(text) {
     const stamp = formatElapsed(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)));
@@ -131,6 +165,9 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
     if (!consent || !status?.available || abortRef.current) return;
     const controller = new AbortController();
     abortRef.current = controller;
+    epistemicRef.current?.abort();
+    epistemicRef.current = null;
+    const runId = ++runIdRef.current;
     startedAtRef.current = Date.now();
     setElapsedSec(0);
     setStreamStats(null);
@@ -138,10 +175,9 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
     setEventLog([{ id: 'start', stamp: '0:00', text: 'Starting overview → detail pipeline…' }]);
     setRunning(true);
     setPipelineError('');
+    setRunStopped(false);
     setProgress({ phase: 'starting' });
     try {
-      const baseGuidance = runtime?.preferences?.guidance || '';
-      const learnedNote = formatBoundaryPreferencesForPrompt(learnedCorrections, Math.max(0, MAP_GUIDANCE_LIMIT - baseGuidance.length - 4));
       const combinedGuidance = [baseGuidance, learnedNote].filter(Boolean).join('\n\n').slice(0, MAP_GUIDANCE_LIMIT);
       const result = await runGlanceDetailPipeline({
         detail,
@@ -197,31 +233,33 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
             appendLog(`✓ Map complete (${count} validated nodes).`);
             setStreamStats(null);
           }
-          if (event.partialBundle) {
-            setCompletedBundle(event.partialBundle);
-            onBundleReady(event.partialBundle);
-          }
+          if (event.partialBundle) publishBundle(event.partialBundle);
         },
       });
-      setCompletedBundle(result.bundle);
-      onBundleReady(result.bundle);
+      publishBundle(result.bundle);
       if (result.backend && result.model) setServed(`${MAP_PROVIDERS[result.backend].name} · ${result.model}`);
       // Quiet background epistemic pass (non-blocking): populates Cruxes, Claims, and Normative lenses.
       if (detail !== 'none' && !controller.signal.aborted) {
         appendLog('Running quiet background epistemic pass (cruxes, claims, normative assumptions)…');
-        void runEpistemicAnalysis({ source: parsed.source, bundle: result.bundle, routes, signal: controller.signal })
+        const epistemicController = new AbortController();
+        epistemicRef.current = epistemicController;
+        const current = () => runIdRef.current === runId && !epistemicController.signal.aborted;
+        void runEpistemicAnalysis({ source: parsed.source, bundle: result.bundle, routes, signal: epistemicController.signal })
           .then(enriched => {
-            setCompletedBundle(enriched.bundle);
-            onBundleReady(enriched.bundle);
+            if (!current()) return;
             const { cruxes, factual_claims: claims, normative_assumptions: normative } = enriched.epistemic;
+            // Merge onto the latest map: an audit run meanwhile keeps its signals.
+            publishBundle(withEpistemic(latestBundleRef.current || result.bundle, enriched.epistemic));
             appendLog(`✓ Epistemic lenses ready: ${cruxes.length} cruxes · ${claims.length} claims · ${normative.length} normative.`);
           })
           .catch(() => {
-            appendLog('Background epistemic pass skipped (map is complete and unaffected).');
-          });
+            if (current()) appendLog('Background epistemic pass skipped (map is complete and unaffected).');
+          })
+          .finally(() => { if (epistemicRef.current === epistemicController) epistemicRef.current = null; });
       }
     } catch (cause) {
       setProgress(current => ({ ...current, phase: 'stopped' }));
+      setRunStopped(true);
       setStreamStats(null);
       if (cause?.name === 'AbortError') {
         appendLog('Cancelled by user.');
@@ -229,6 +267,13 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
       } else {
         appendLog(`Stopped: ${cause?.message || 'error'}`);
         setPipelineError(cause?.message || 'Multi-tier pipeline did not finish.');
+        // Setup can say yes for a run the shared budget then refuses (a long transcript reserves more than
+        // the check tests). Stop inviting the same run until "Check again". A refusal that clears by itself
+        // (other requests holding the budget) does not do this. The refused order is matched by what it
+        // contains, so a re-read of saved keys during the run does not lose this.
+        if (isSharedBudgetRefusal(cause)) {
+          setReadiness(current => current?.key === routesKey && current.status ? { ...current, status: afterSharedBudgetRefusal(current.status) } : current);
+        }
       }
     } finally {
       abortRef.current = null;
@@ -269,13 +314,18 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
       <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
         <p className="font-medium">{routeSummary || (runtime?.credentialsReady === false ? 'Loading saved providers…' : 'No provider configured')}</p>
         <Link className="text-xs underline underline-offset-4" to="/settings/runtime">Manage provider order, models, and keys</Link>
-        {learnedCorrections.length > 0 && (
-          <p className="mt-1.5 text-xs text-slate-500">
-            Applying {learnedCorrections.length} learned boundary preference{learnedCorrections.length === 1 ? '' : 's'} from your past edits ·{' '}
-            <button type="button" className="underline underline-offset-2 hover:text-slate-800" onClick={() => { clearBoundaryCorrections(); setLearnedCorrections([]); }}>
-              Clear
-            </button>
-          </p>
+        {learnedLineCount > 0 && (
+          <details className="mt-1.5 text-xs text-slate-500">
+            <summary className="cursor-pointer">
+              Sending {learnedLineCount} learned boundary preference{learnedLineCount === 1 ? '' : 's'} from your past edits to the provider with this transcript
+            </summary>
+            <pre className="mt-1 whitespace-pre-wrap font-sans">{learnedNote}</pre>
+          </details>
+        )}
+        {learnedLineCount > 0 && (
+          <button type="button" className="mt-1 text-xs text-slate-500 underline underline-offset-2 hover:text-slate-800" onClick={() => { clearBoundaryCorrections(); setLearnedCorrections([]); }}>
+            Clear learned preferences
+          </button>
         )}
       </div>
 
@@ -285,11 +335,25 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
           Add a personal API key and select a model in <Link className="underline" to="/settings/runtime">Settings → Providers</Link> to run the pipeline.
         </p>
       )}
+      {unavailable && (
+        <p className="text-sm text-amber-800">
+          {unavailable === 'budget'
+            ? sharedBudgetNotice(status)
+            : 'Shared generation capacity is unavailable. Check again before retrying; unresolved attempts may need owner review.'}
+        </p>
+      )}
+      {/* Not during the visitor's own run: the Worker would count that run as capacity in use. */}
+      {(unavailable || statusError) && (
+        <button type="button" className="text-sm underline underline-offset-4 disabled:opacity-50" disabled={checking || running}
+          onClick={() => { setPipelineError(''); setReadinessChecks(count => count + 1); }}>
+          {checking ? 'Checking…' : 'Check again'}
+        </button>
+      )}
 
       <label className="flex flex-wrap items-center gap-2 text-sm">
         <span className="text-slate-700">Detail</span>
         <select className="rounded-md border border-slate-300 bg-white px-2 py-1" value={detail} disabled={running}
-          onChange={event => setDetail(event.target.value)}>
+          onChange={event => { setDetail(event.target.value); setConsentRoutes(null); }}>
           <option value="all">All topics</option>
           <option value="core">Core topics only</option>
           <option value="none">Overview only</option>
@@ -299,7 +363,7 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
       <label className="flex items-start gap-3 text-sm leading-6">
         <input type="checkbox" className="mt-1" checked={consent} disabled={running || !status?.enabled}
           onChange={event => setConsentRoutes(event.target.checked ? routes : null)} />
-        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript once for the overview, then the turns of each topic group for detail.
+        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript once for the overview{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}.
       </label>
 
       <div className="flex flex-wrap gap-2">
@@ -415,10 +479,12 @@ function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }) {
 
       {completedBundle && !running && (
         <MapAuditPanel source={parsed.source} bundle={completedBundle} routes={routes}
-          onBundleChange={bundle => { setCompletedBundle(bundle); onBundleReady(bundle); }} />
+          onBundleChange={bundle => publishBundle(withAuditSignals(latestBundleRef.current || bundle, bundle.audit_signals))} />
       )}
 
-      {completedBundle && !running && <PublishLinkPanel bundle={completedBundle} />}
+      {/* A run that stopped early leaves a partial map: it can be saved or downloaded, not published. This
+          follows how the run ended, never the alert, which the visitor can clear. */}
+      {completedBundle && !running && !runStopped && <PublishLinkPanel bundle={completedBundle} />}
     </section>
   );
 }
@@ -484,6 +550,7 @@ export default function SitesTranscriptImport() {
     try {
       const record = await rememberThreadsArtifact(activeBundle, { sourceName: parsed.initialFilename });
       setSavedRecordId(record.id);
+      recordQualitySnapshot(activeBundle);
       setNotice('Saved to this browser’s library under Browse → On this device.');
     } catch (cause) {
       setError(cause?.message || 'Could not save to this browser.');
@@ -495,27 +562,8 @@ export default function SitesTranscriptImport() {
   return (
     <main className="min-h-dvh bg-[linear-gradient(180deg,#fdfdfb_0%,#f4f2ee_100%)] px-4 pb-32 pt-8 font-sans text-slate-800 sm:px-8">
       <div className="mx-auto max-w-3xl space-y-6">
-        <nav aria-label="Transcript import navigation" className="flex items-center justify-between gap-4">
-          <TooltipButton as={Link} to="/" compact align="start" aria-label="Home" tooltip="Home"
-            className="inline-flex size-16 items-center justify-center rounded-full bg-slate-900 text-white transition-colors hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-slate-700">
-            <House size={30} aria-hidden="true" />
-          </TooltipButton>
-          <div className="flex items-center gap-3">
-            <TooltipButton as={Link} to="/browse" compact align="end" aria-label="Browse library" tooltip="Browse library" className={navIcon}>
-              <FolderOpen size={23} aria-hidden="true" />
-            </TooltipButton>
-            <TooltipButton as={Link} to="/settings/runtime" compact align="end" aria-label="Providers" tooltip="Providers" className={navIcon}>
-              <Settings size={23} aria-hidden="true" />
-            </TooltipButton>
-          </div>
-        </nav>
-
-        <header className="border-b border-slate-200 pb-6">
-          <h1 className="text-3xl font-semibold tracking-[-0.03em] text-slate-900">Import transcript</h1>
-          <p className="mt-2 max-w-[65ch] text-sm leading-6 text-slate-600">
-            Import a Google Meet notes PDF or a plain transcript.
-          </p>
-        </header>
+        <PageHeader title="Import transcript" description="Import a Google Meet notes PDF or a plain transcript."
+          links={<><Link to="/browse" className={pageLinkClass}>Library</Link><Link to="/settings/runtime" className={pageLinkClass}>Providers</Link></>} />
 
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <label htmlFor="transcript-file-input" className="block text-sm font-medium text-slate-900">

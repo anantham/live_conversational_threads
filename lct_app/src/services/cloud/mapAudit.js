@@ -33,7 +33,13 @@ export function planAuditSpans(bundle, { maxSegments = DEFAULT_AUDIT_SEGMENTS } 
   const gaps = topics.filter(n => n.generated_gap);
   const core = topics.filter(n => n.salience === 'core');
   const chosen = new Set([...gaps, ...(core.length ? core : topics)].map(n => n.id));
-  return planSegments(bundle, utteranceById, { topicIds: chosen }).slice(0, maxSegments);
+  const segments = planSegments(bundle, utteranceById, { topicIds: chosen });
+  // Spans holding uncovered turns take the first slots, wherever they fall in the call; the rest fill in
+  // timeline order. The chosen spans are returned in timeline order.
+  const gapTurns = new Set(gaps.flatMap(n => n.source_ref.utterance_ids));
+  const hasGap = segment => segment.utteranceIds.some(id => gapTurns.has(id));
+  const picked = new Set([...segments.filter(hasGap), ...segments.filter(s => !hasGap(s))].slice(0, maxSegments));
+  return segments.filter(s => picked.has(s));
 }
 
 /** Map nodes whose evidence touches a segment, with their evidence as local ranges. */
@@ -77,7 +83,8 @@ export async function runMapAudit({ source, bundle, route, segments = planAuditS
     if (createRecordingTranscript(segmentSrc).document.utterances.length !== segment.utteranceIds.length) {
       throw new Error(`Audit span ${segment.label} did not keep one utterance per turn; it was not sent.`);
     }
-    const result = await request(segmentSrc, signal, route, auditNodesFor(bundle, segment));
+    // The cost ledger files the call under the audited conversation, not the span (never sent).
+    const result = await request(segmentSrc, signal, route, auditNodesFor(bundle, segment), { conversationId: source.recordingId });
     const toGlobal = new Map(segment.utteranceIds.map((id, k) => [`utterance-${String(k + 1).padStart(4, '0')}`, id]));
     for (const finding of result.findings) {
       signals.push({ id: signalId(), source: 'audit', run, provider: result.backend, model: result.model, segment: segment.label,

@@ -62,6 +62,50 @@ describe('streamParser', () => {
     expect(discovered).toEqual([{ semantic_type: 'chunk', node_name: 'Intro' }]);
   });
 
+  // 2026-11-29 review (F6): the reassembled usage kept only input and output tokens, so a streamed map call
+  // that read most of its prompt from the cache reached the cost ledger as a small prompt with no cache use.
+  it('keeps the prompt-cache counts of an Anthropic stream', async () => {
+    const response = sseResponse([
+      `data: ${JSON.stringify({ type: 'message_start', message: { usage: { input_tokens: 200, cache_read_input_tokens: 800,
+        cache_creation_input_tokens: 100, output_tokens: 1 } } })}`,
+      `data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: '{}' } })}`,
+      `data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 50 } })}`,
+    ]);
+    const completion = await readProviderStream(response, { anthropic: true });
+    expect(completion.usage).toEqual({ input_tokens: 200, output_tokens: 50, cache_read_input_tokens: 800, cache_creation_input_tokens: 100 });
+  });
+
+  it('takes the running totals a later Anthropic message_delta reports over the message_start counts', async () => {
+    const response = sseResponse([
+      `data: ${JSON.stringify({ type: 'message_start', message: { usage: { input_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } })}`,
+      `data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: '{}' } })}`,
+      `data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' },
+        usage: { input_tokens: 210, cache_read_input_tokens: 800, cache_creation_input_tokens: 100, output_tokens: 50 } })}`,
+    ]);
+    const completion = await readProviderStream(response, { anthropic: true });
+    expect(completion.usage).toEqual({ input_tokens: 210, output_tokens: 50, cache_read_input_tokens: 800, cache_creation_input_tokens: 100 });
+  });
+
+  it('takes the output count only from message_delta, never message_start\'s count from before any output', async () => {
+    const response = sseResponse([
+      `data: ${JSON.stringify({ type: 'message_start', message: { usage: { input_tokens: 200, output_tokens: 1 } } })}`,
+      `data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: '{}' } })}`,
+    ]);
+    const completion = await readProviderStream(response, { anthropic: true });
+    expect(completion.usage).toEqual({ input_tokens: 200 });
+  });
+
+  it('keeps the cached prompt tokens of an OpenAI-format stream', async () => {
+    const response = sseResponse([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '{}' } }] })}`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 200 } } })}`,
+      'data: [DONE]',
+    ]);
+    const completion = await readProviderStream(response, { anthropic: false });
+    expect(completion.usage).toEqual({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 200 } });
+  });
+
   it('scans nodes split across chunk boundaries without duplicates', () => {
     const found = [];
     const scan = createNodeScanner(node => found.push(node));

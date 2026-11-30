@@ -38,6 +38,15 @@ describe("Sites privacy disclosure", () => {
     expect(container.querySelector('a[href="mailto:aditya@repub.live"]')).not.toBeNull();
   });
 
+  // 2026-11-29 review (ORA-2): the page named Soniox and OpenAI as the only places audio goes. Audio imported
+  // through OpenRouter reaches OpenRouter and Google, which runs the model.
+  it("says audio imported through OpenRouter is passed on to Google, and what its routing setting does not promise", async () => {
+    await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
+    expect(container.textContent).toContain("OpenRouter receives the audio and passes it on to Google, which runs the Gemini 2.5 Flash model");
+    expect(container.textContent).toContain("not a promise of zero retention");
+    expect(container.textContent).toContain("Updated 29 November 2026");
+  });
+
   it("routes a direct /privacy visit in Sites mode without a session provider", async () => {
     vi.stubEnv("VITE_SITES_MODE", "true");
     await act(async () => root.render(<MemoryRouter initialEntries={["/privacy"]}><AppRoutes /></MemoryRouter>));
