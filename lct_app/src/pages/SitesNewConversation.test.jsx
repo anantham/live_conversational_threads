@@ -1379,7 +1379,7 @@ describe('Sites recording page: browser Back and Forward', () => {
   const countPop = () => { pops += 1; };
   beforeEach(() => window.addEventListener('popstate', countPop, true));
   afterEach(() => window.removeEventListener('popstate', countPop, true));
-  async function open(entries = ['/home-a', '/home-b'], forward = null, runtime = undefined) {
+  async function open(entries = ['/home-a', '/home-b'], forward = null, runtime = null) {
     window.history.replaceState(null, '', entries[0]);
     await act(async () => root.render(<BrowserRouter><Routes>
       <Route path="/new" element={<SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><RouterMoves /></SitesRuntimeContext.Provider>} />

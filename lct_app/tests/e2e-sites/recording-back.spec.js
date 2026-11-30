@@ -142,9 +142,11 @@ test('an M5 live recording: declining Back keeps the microphone and every slice;
   // Paused: the microphone is off, and the recording is still only in this tab.
   await page.getByRole('button', { name: 'Pause recording' }).click();
   await expect(page.getByRole('button', { name: 'Resume recording' })).toBeVisible();
+  expect(await microphones(page)).toEqual(['ended']);
   await page.evaluate(() => history.back());
   await expect.poll(() => asked.length).toBe(3);
   await expect(page).toHaveURL(/\/new$/);
+  expect(await microphones(page)).toEqual(['ended']); // declining did not open it
   await page.getByRole('button', { name: 'Resume recording' }).click();
   await expect(page.getByText('Recording with live M5 Tailnet transcription.')).toHaveCount(1);
   await page.waitForTimeout(1500);
