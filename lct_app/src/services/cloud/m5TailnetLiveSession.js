@@ -27,10 +27,10 @@
 //   silently: it is retried at Stop, and stays a gap if it is still empty. The diarization is the
 //   only evidence of speech in a reply, so with speaker labels off an empty slice cannot be told from
 //   a quiet one and is not reported.
-// - A sliver (Stop or Pause just after a cut) that the server refuses as too short to transcribe is an
-//   answered slice without words: no retry, no message, no gap, and its audio is kept. It is still uploaded,
-//   because the server's live-text engine can return a word from it. Any other error, or that refusal for a
-//   slice of a second or more, is a failure as before.
+// - A sliver (Stop or Pause just after a cut) that the server refuses as too short, or as holding no audio,
+//   is an answered slice without words: no retry, no message, no gap, and its audio is kept. It is still
+//   uploaded, because the server's live-text engine can return a word from it. Any other error, or those
+//   refusals for a slice of half a second or more, is a failure as before.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
@@ -52,14 +52,18 @@ const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
 // in the slice. Below it, a cough or a one-word reply would be reported as a gap.
 const UNTRANSCRIBED_SPEECH_SECONDS = 2;
 
-// FluidAudio refuses audio under 300 ms. The recorder's clock runs a little longer than the audio it
-// produces, so a slice counts as a sliver below this, not below 300 ms. A longer slice refused as too short
-// is audio that did not survive, which is a loss.
-const SLIVER_MS = 1000;
+// FluidAudio refuses audio under 300 ms. In Chromium the time from start to the stop request was 0 to 60 ms
+// longer than the audio recorded, so a slice counts as a sliver below this, not below 300 ms. A longer slice
+// refused the same way is audio that did not survive, which is a loss.
+const SLIVER_MS = 500;
 
-/** True when an error reply only says that a slice which really was short is too short to transcribe. */
+/**
+ * True when an error reply only says that a slice which really was short holds too little to transcribe:
+ * under 300 ms, or (stopped within about 50 ms, Chromium writes a file header and no sound) nothing to decode.
+ */
 async function refusedAsTooShort(response, slice) {
-  if (!(slice.durationMs < SLIVER_MS)) return false;
+  if (!(slice.recordedMs < SLIVER_MS)) return false;
+  if (response.status === 415) return true;
   const reply = await response.json().catch(() => null);
   return /must be at least \d+ ?ms/i.test(String(reply?.error ?? ''));
 }
@@ -131,6 +135,7 @@ export class M5TailnetLiveSession {
     this.trackingEpochs = new Map();
     this.stream = null;
     this.recorder = null;
+    this.stopRecorder = null;
     this.sliceTimer = null;
     this.slicePending = null;
     this.sliceNumber = 0;
@@ -210,6 +215,9 @@ export class M5TailnetLiveSession {
     const number = ++this.sliceNumber;
     const chunks = [];
     let chunkIndex = 0, recorder, finish;
+    // Set by Stop and Pause only; a slice the timer cut is full length. Up to the stop request: the stop event
+    // can come much later, and no sound is recorded meanwhile.
+    let recordedMs;
     const offsetMs = this.elapsedOffsetMs, startedAt = Date.now();
     this.slicePending = new Promise(resolve => { finish = resolve; });
     try {
@@ -232,11 +240,10 @@ export class M5TailnetLiveSession {
       finish();
       // Late: the recording already finished without it. Nothing more may change.
       if (this.state === 'stopped' || this.state === 'error') return;
-      const durationMs = Math.max(0, Date.now() - startedAt);
-      this.elapsedOffsetMs += durationMs;
+      this.elapsedOffsetMs += Math.max(0, Date.now() - startedAt);
       if (chunks.length) {
         const blob = new Blob(chunks, { type: mimeType() });
-        const slice = { number, blob, mimeType: mimeType(), offsetMs, durationMs };
+        const slice = { number, blob, mimeType: mimeType(), offsetMs, recordedMs };
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
         this.emitAudio(false);
         if (!this.controller.signal.aborted) {
@@ -248,6 +255,10 @@ export class M5TailnetLiveSession {
       if (this.state === 'recording' && this.sliceNumber === number) this.beginSlice();
     };
     this.recorder = recorder;
+    this.stopRecorder = () => {
+      recordedMs = Math.max(0, Date.now() - startedAt);
+      recorder.stop();
+    };
     try {
       recorder.start();
     } catch {
@@ -269,7 +280,7 @@ export class M5TailnetLiveSession {
     this.sliceTimer = null;
     const pending = this.slicePending;
     if (this.recorder?.state === 'recording') {
-      try { this.recorder.stop(); } catch { /* already stopping */ }
+      try { this.stopRecorder(); } catch { /* already stopping */ }
     }
     if (pending) await Promise.race([pending, new Promise(resolve => setTimeout(resolve, RECORDER_STOP_MS))]);
   }
