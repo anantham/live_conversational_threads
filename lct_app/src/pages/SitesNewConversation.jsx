@@ -2,7 +2,7 @@ import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { decideLiveChecks, nextLiveChecksFailure, shouldStopLiveChecksRun, standingLiveChecksFailure, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
-import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
+import { withCarriedFindings, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
@@ -118,7 +118,7 @@ export default function SitesNewConversation() {
   const [liveContradictions, setLiveContradictions] = useState(false), [liveAssumptions, setLiveAssumptions] = useState(false), [liveFactCheck, setLiveFactCheck] = useState(false);
   const [liveChecksStatus, setLiveChecksStatus] = useState({ epistemicRunning: false, factCheckRunning: false, error: '' });
   const [thoughtPins, setThoughtPins] = useState([]);
-  const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), lastCheckedTranscriptLen = useRef(-1);
+  const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), verifiedClaims = useRef(new Map()), lastCheckedTranscriptLen = useRef(-1);
   // The live-checks run in flight (its controller, transcript length and what it checks), the length whose
   // analysis last failed, and the latest map, which a run's results are merged onto.
   const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
@@ -134,7 +134,7 @@ export default function SitesNewConversation() {
     showAssumptions: liveAssumptions,
     showFactChecks: liveFactCheck,
   }), [liveContradictions, liveAssumptions, liveFactCheck]);
-  const mapReady = useCallback(bundle => { const named = withSpeakerNames(bundle, speakerNamesNow.current); setMap(named); archive.update({ map: named }); setNotice(''); }, [archive.update]);
+  const mapReady = useCallback(bundle => { const named = withCarriedFindings(latestMap.current, withSpeakerNames(bundle, speakerNamesNow.current)); latestMap.current = named; setMap(named); archive.update({ map: named }); setNotice(''); }, [archive.update]);
   const renameSpeaker = useCallback((speakerId, name) => {
     speakerNamesNow.current = { ...speakerNamesNow.current, [speakerId]: name };
     setSpeakerNames(speakerNamesNow.current);
@@ -277,7 +277,7 @@ export default function SitesNewConversation() {
     if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
     session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
-    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
+    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); verifiedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
@@ -538,6 +538,7 @@ export default function SitesNewConversation() {
       checkFallacies: decision.checkFallacies,
       checkFacts: decision.checkFacts,
       checkedClaims: checkedClaims.current,
+      verifications: verifiedClaims.current,
       signal: controller.signal,
       onBundle: enriched => {
         if (!alive.current || controller.signal.aborted) return;
