@@ -3723,3 +3723,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** when the track ends (unplugged, permission withdrawn) the browser stops the recorder itself, so `recordedMs` is never set. If that slice is under 300 ms and the server refuses it, it is retried and counted as a gap, as before #304. Found by Grok, read in the code, not run.
 - **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
 - **Next step:** if it bothers anyone, take the time in the `ended` handler.
+
+## 2026-11-30 — Consent sentence about the next provider: reworded (owner; answers the entry of 2026-11-30 from PR #281)
+
+- **Done:** it now says the same content "may go to another model or to the next provider listed". This answers that entry and the "Refuses" and "next one listed" points of 2026-11-29.
+- **Still not exact (2026-11-29 entry):** it undercounts detail re-asks and halves, does not mention the guidance from Settings, and the page does not list the models behind the Site's own OpenRouter key.
+- **Next step:** none unless the owner wants those said too.

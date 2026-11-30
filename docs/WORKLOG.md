@@ -12023,3 +12023,10 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 - Tests: six in `SitesNewConversation.test.jsx`, two in `tests/e2e-sites/recording-back.spec.js` (fake microphone, audio only). 9 of 9 mutations caught. The two Explore tests now hold their save pending (proven with a 600 ms delay), and a new test covers the saved case.
 - Limits: Chromium only; Safari, Firefox and swipe gestures not tested. The `main.jsx` import is not needed while the page is in the main bundle, so no test fails without it today. Other pages are unchanged.
 - Review: NOT DONE. Google models refused (429, quota resets in about 101 h from 2026-11-29 16:55 IST) and Grok refused (402, balance exhausted). Packet sha256 `efad1438…` is ready; the PR stays a draft until a non-Claude review runs.
+
+## 2026-11-30 — The import consent line says content may go on, not that it does (branch fix/consent-next-provider)
+
+- Owner approved the wording: "If a provider refuses a request, the same content may go to another model or to the next provider listed." Replaced in `SitesTranscriptImport.jsx`; nothing about what is sent changes.
+- Checked against `sites/openRouter.js`: the Worker moves on for 401, 403, 404 and 429, and for a model with no route also to another model of the same provider; any other refusal ends the request.
+- Tests: the full-sentence test of the three detail choices in `SitesTranscriptImport.overviewReask.test.jsx`. With the old sentence back on the page, all three cases fail. ADR-073 third addendum, intent doc and `ISSUES.md` updated.
+- Held uncommitted until the owner answered "Yes, commit it": a commit starts the owner's review hook, which runs Codex with its normal settings. Grok refused before that (402, balance exhausted), and Gemini is out of quota until 3 December.

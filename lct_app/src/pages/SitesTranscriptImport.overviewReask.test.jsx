@@ -445,7 +445,7 @@ it('keeps the view chosen on the canvas while names stream when the first overvi
 
 // The consent sentence, in full: what a run may send, before it can be started.
 const SENTENCE = 'I have permission to send these 3 transcript turns to Anthropic: the whole transcript for the overview, and again if the first reply is rejected or leaves turns out';
-const FALLBACK = ' If a provider refuses a request, the same content goes to the next one listed.';
+const FALLBACK = ' If a provider refuses a request, the same content may go to another model or to the next provider listed.';
 const DETAIL_SENTENCE = `${SENTENCE}, then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses.${FALLBACK}`;
 const consentText = () => host.querySelector('input[type="checkbox"]').closest('label').textContent.trim().replace(/\s+/g, ' ');
 const choose = value => act(async () => {

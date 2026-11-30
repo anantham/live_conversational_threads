@@ -384,7 +384,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
       <label className="flex items-start gap-3 text-sm leading-6">
         <input type="checkbox" className="mt-1" checked={consent} disabled={running || !status?.enabled}
           onChange={event => setConsentRoutes(event.target.checked ? routes : null)} />
-        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript for the overview, and again if the first reply is rejected or leaves turns out{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}. If a provider refuses a request, the same content goes to the next one listed.
+        I have permission to send these {parsed.turns.length} transcript turns to {recipients}: the whole transcript for the overview, and again if the first reply is rejected or leaves turns out{detail !== 'none' ? ', then the turns of each topic group for detail, then the whole transcript once more with the finished map for the cruxes, claims and assumptions lenses' : ''}. If a provider refuses a request, the same content may go to another model or to the next provider listed.
       </label>
 
       <div className="flex flex-wrap gap-2">
