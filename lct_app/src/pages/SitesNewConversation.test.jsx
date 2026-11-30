@@ -271,7 +271,8 @@ describe('Sites recording page', () => {
     await mount(); await click('Start session');
     const dialog = container.querySelector('dialog');
     expect(dialog.querySelector('#recording-consent-destination').textContent).toBe('Audio stays in this browser. Nothing is sent for transcription.');
-    expect(dialog.getAttribute('aria-describedby')).toBe('recording-consent-destination');
+    expect(dialog.getAttribute('aria-describedby')).toBe('recording-consent-destination recording-consent-limit');
+    expect(dialog.querySelector('#recording-consent-limit').textContent).toBe('The recording stops by itself after 5 minutes.');
     expect(dialog.querySelectorAll('input[type=checkbox]')).toHaveLength(1);
     expect(dialog.querySelector('label').textContent).toBe('I will only record people who have agreed to this.');
     expect(dialog.textContent).toContain('You are asked once in this browser, and again if the destination changes.');
@@ -281,7 +282,7 @@ describe('Sites recording page', () => {
     expect(details.querySelector('summary').textContent).toBe('Limits and storage');
     expect(details.textContent).toContain('5 minutes or 2 MiB');
     expect(details.textContent).toContain('save automatically in this browser');
-    expect([...dialog.querySelectorAll('p')].filter(node => !details.contains(node))).toHaveLength(2);
+    expect([...dialog.querySelectorAll('p')].filter(node => !details.contains(node))).toHaveLength(3);
     expect(dialog.querySelector('a[href="/privacy"]').textContent).toBe('Privacy and data use');
   });
 

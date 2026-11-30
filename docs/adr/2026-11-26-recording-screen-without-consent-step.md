@@ -1,7 +1,7 @@
 # Recording starts directly, and the recording screen stays clean
 
 - **Date:** 2026-11-26
-- **Status:** Proposed; amended 2026-11-29 (the consent dialog stays, see the amendment at the end); second amendment proposed 2026-11-29 (the dialog is asked once per destination; accepted when its PR merges)
+- **Status:** Proposed; amended 2026-11-29 (the consent dialog stays, see the amendment at the end); second amendment proposed 2026-11-29 (the dialog is asked once per destination; accepted when its PR merges); third amendment proposed 2026-12-01 (a recording that has a limit shows it)
 - **Group:** presentation
 
 ## Issue
@@ -115,3 +115,24 @@ Positions considered: ask before every recording (the state before this; the own
 remember one yes for everything (rejected: a silent switch from the owner's own server to a third party
 is the case the dialog exists for); ask again on every change, including a change back to a destination
 already agreed to (stricter, more prompts; the owner can choose it by storing only the last answer).
+
+## Amendment 2026-12-01 (third, proposed): a recording that has a limit shows it
+
+Written 2026-12-01 02:44 IST. Accepted if the owner merges the PR that carries it.
+
+Through Soniox and for audio only a recording ends by itself (the Site's session limit, 300 s on the live Site; 300 s;
+or 2 MiB a stretch). The limit stood only in the closed "Limits and storage", in a dialog that is shown once, and at the
+end the page said "Recording complete." Almost every conversation is longer, and the rest cannot be recorded again.
+
+- **The time left is shown by the controls while recording and paused.** The second decision above removed the elapsed
+  timer. This is not that timer: it is there only when there is a limit, it is one small grey line, and it counts down.
+  In the last minute it is amber and says that recording then stops.
+- **The dialog has one more sentence**, the limit, above the checkbox. No one is asked again for it: what the checkbox
+  says is unchanged. The lines that offer audio only, and the notice that Soniox takes over, say the limit as well.
+- **A stop at the limit says so**, in amber, and that nothing after it was recorded. "Recording complete." is now said only
+  of a recording that a person ended.
+- **The limits themselves are unchanged.** On the M5 there is none, and nothing is shown.
+
+Positions considered: raise the limit or go on in a new stretch by itself (the owner's decision: spending, session
+counts and file sizes depend on it); show the limit only in the last minute (a person planning an hour learns it too
+late); a dialog at the warning (takes the screen from someone who is talking).

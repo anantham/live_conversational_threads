@@ -17,6 +17,7 @@ import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
 import { recordRecordingTiming } from '../services/cloud/recordingTiming.js';
+import { AUDIO_ONLY_SECONDS, durationText } from '../services/cloud/recordingLimits.js';
 import { readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import RecordingTranscriptFiles from '../components/recording/RecordingTranscriptFiles.jsx';
 import RecordingAudioFiles from '../components/recording/RecordingAudioFiles.jsx';
@@ -26,6 +27,7 @@ import RecordingConversationMap from '../components/recording/RecordingConversat
 import { createRecordingTranscript } from '../services/cloud/recordingTranscript.js';
 import RecordingConsentDialog from '../components/recording/RecordingConsentDialog.jsx';
 import ConversationTranscriptionSetting from '../components/recording/ConversationTranscriptionSetting.jsx';
+import RecordingTimeLeft from '../components/recording/RecordingTimeLeft.jsx';
 import CloudRecordingToolbar from '../components/recording/CloudRecordingToolbar.jsx';
 import ConversationNavigation, { CloseConversationTools } from '../components/recording/ConversationNavigation.jsx';
 import ConversationServiceStatus from '../components/recording/ConversationServiceStatus.jsx';
@@ -307,7 +309,7 @@ export default function SitesNewConversation() {
     }); return cloud; };
     const startCloud = cloud => {
       const key = runtime?.keys.soniox;
-      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : 300,
+      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : AUDIO_ONLY_SECONDS,
         ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
     };
     const next = useM5Live ? createM5() : createCloud();
@@ -320,7 +322,7 @@ export default function SitesNewConversation() {
       // The M5 server could not be reached before anything was recorded. Settings lists the speech
       // providers in order, so carry on with Soniox when it is set up (the consent dialog named it).
       if (useM5Live && failure?.canTryNext && sonioxFallback && sonioxLive) {
-        setError(''); setNotice(`${failure.message} Using Soniox instead.`);
+        setError(''); setNotice(`${failure.message} Using Soniox instead. It stops by itself after ${durationText(capabilities.transcription.max_session_seconds)} at most.`);
         // Nothing from the M5 attempt may describe the Soniox session.
         setVoiceHealth(null); setVoiceMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
         const cloud = createCloud();
@@ -589,6 +591,9 @@ export default function SitesNewConversation() {
     navigate('/view', { state: { generatedMapId: stageGeneratedMap(map, { audio: recording?.source !== 'youtube-import' }), remember: false } });
   }
   const settled = !active && activity?.stage !== 'paused';
+  const audioOnly = `You can still record audio. Audio only stops by itself after ${durationText(AUDIO_ONLY_SECONDS)}.`;
+  // Null on the M5, which has no limit. Read with each tick of the clock.
+  const leftMs = activity?.stage === 'recording' || activity?.stage === 'paused' ? session.current?.remainingMs?.() ?? null : null;
   // While a recording runs or is paused, the indicator describes the provider transcribing it. Once it has
   // ended or failed to start, the indicator describes the provider the next Start would use, so a failed
   // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
@@ -602,8 +607,8 @@ export default function SitesNewConversation() {
         {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={archive.preference} onRetry={archive.retry} />}
         {restoring && <p role="status">Opening saved conversation…</p>}
         {!supported && <p className="text-rose-800">This browser needs HTTPS, microphone access and audio-recording support.</p>}
-        {(slowSetup || activity || saving) && <><p role="status" className={recordingNow && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
-        {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voicePaused ? 'Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.' : voiceLimited ? 'Live transcription is closed for now. It has reached its shared limit. You can still record audio.' : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : 'Live transcription is not available yet. Local recording uses no transcription credits.'}</p>}
+        {(slowSetup || activity || saving) && <><p role="status" className={recordingNow && !saving ? 'sr-only' : activity?.limit && !saving ? 'font-medium text-amber-800' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
+        {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voicePaused ? `Live transcription is closed for now. Shared transcription is paused on this Site. ${audioOnly}` : voiceLimited ? `Live transcription is closed for now. It has reached its shared limit. ${audioOnly}` : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : `Live transcription is not available yet. Local recording uses no transcription credits. It stops by itself after ${durationText(AUDIO_ONLY_SECONDS)}.`}</p>}
         {active && micSilent && <p role="status" className="text-amber-800">No sound is reaching the microphone. Check which input your browser is using.</p>}
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
@@ -664,6 +669,7 @@ export default function SitesNewConversation() {
       </aside>
     </section>
     <footer className="relative shrink-0 border-t border-gray-100 bg-white/80 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:px-4">
+      {leftMs != null && <RecordingTimeLeft ms={leftMs} />}
       <div className={active || activity?.stage === 'paused' ? "flex w-full items-center justify-between gap-2 max-[380px]:flex-col-reverse max-[380px]:items-stretch" : "grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2"}>
         <ConversationServiceStatus
           backend={backend}

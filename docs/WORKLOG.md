@@ -1,3 +1,13 @@
+## 2026-12-01 02:44 IST — A recording that has a limit says so before, during and after (Claude Code)
+
+Branch `fix/recording-says-its-limit` from `main` `3ab35055`, a draft PR. From a documentation audit: on the Site, recordings through Soniox and audio-only recordings stop by themselves (300 s, or 2 MiB a stretch), and the page then said "Recording complete." Verified on `main` first. The limits are unchanged. Nothing merged or published. Intent: `lct_app/tests/intent/recording-says-its-limit.md`. Decision: third amendment of `docs/adr/2026-11-26-recording-screen-without-consent-step.md`.
+
+- **The session knows its limits** (`recordingSession.js`): `remainingMs()` is the time left, or less when the audio would reach 2 MiB first; it stands still once the recording stops, so a paused conversation shows what is left. A stop at the limit is reported as `limit: 'time' | 'size'` with its own sentence. A person's stop is not.
+- **The page shows it** (`RecordingTimeLeft.jsx`, `SitesNewConversation.jsx`): one small line above the controls, amber in the last minute, said aloud at one minute and at fifteen seconds. After a stop at the limit the status is amber.
+- **Said before**: in the recording dialog (it was only under "Limits and storage", which is closed), in the lines that offer audio only, and when Soniox takes over from the M5.
+- **Overlap:** draft #310 changes `SitesNewConversation.jsx` and `cloudConversationSession.js` too. Its "paused at the limit" state keeps its own message; `limit` travels with it.
+- **Not covered:** a saved recording opened later does not say that it ended at a limit.
+
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
 
 Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.

@@ -6,6 +6,12 @@ const MAX_AUDIO_BYTES = 2097152;
 const MIC_WAIT_MS = 15000;
 const SESSION_WAIT_MS = 10000;
 const RECORDER_STOP_MS = 3000;
+// How long audio must have arrived before its rate says when the size limit will be reached.
+const RATE_KNOWN_MS = 5000;
+const STOPPED_AT = {
+  time: 'Recording stopped at its time limit. Nothing after that was recorded.',
+  size: 'Recording stopped at its size limit of 2 MiB. Nothing after that was recorded.',
+};
 const TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
 const error = (message) => new Error(`Recording ${message}`);
 
@@ -58,12 +64,20 @@ export class RecordingSession {
     this.generation = 0;
   }
 
-  stage(stage, message) {
+  /** How long this recording may still run, as far as is known; null before it runs. It stands still once it stops. */
+  remainingMs() {
+    if (this.state !== 'recording') return this.leftMs ?? null;
+    const now = Date.now(), recorded = now - this.recordingFrom;
+    const bySize = this.bytes && recorded >= RATE_KNOWN_MS ? (MAX_AUDIO_BYTES - this.bytes) * recorded / this.bytes : Infinity;
+    return Math.max(0, Math.round(Math.min(this.endsAt - now, bySize)));
+  }
+
+  stage(stage, message, extra) {
     const now = Date.now();
     if (['microphone', 'authorizing', 'connecting', 'recording', 'finalizing'].includes(this.state)) recordRecordingTiming(this.state, this.mode, this.phaseStartedAt, stage === 'error' ? message.includes('timed out') ? 'timeout' : 'error' : stage === 'cancelled' ? 'cancelled' : 'success');
     this.phaseStartedAt = now;
     this.state = stage;
-    try { this.onStage?.({ stage, startedAt: now, message }); } catch { /* caller owns callback */ }
+    try { this.onStage?.({ stage, startedAt: now, message, ...extra }); } catch { /* caller owns callback */ }
   }
 
   async start({ transcribe = false, maxSessionSeconds = 300 } = {}) {
@@ -81,6 +95,8 @@ export class RecordingSession {
     this.providerFailed = false;
     this.failureEmitted = false;
     this.stopPromise = null;
+    this.limit = null;
+    this.leftMs = null;
     this.stream = null;
     this.recorder = null;
     this.mediaStream = null;
@@ -143,11 +159,13 @@ export class RecordingSession {
       recorder.addEventListener('error', onError);
       this.detachRecorder = () => { recorder.removeEventListener('dataavailable', onData); recorder.removeEventListener('error', onError); };
       this.recorder.start(250);
-      this.stage('recording', transcribe ? 'Recording and transcribing.' : 'Recording locally.');
       const providerDeadline = providerCap == null ? Infinity : providerConnectedAt + providerCap * 1000 - 5000;
       const requestedDeadline = Date.now() + maxSessionSeconds * 1000 - (transcribe ? 5000 : 0);
-      this.cutTimer = setTimeout(() => { if (this.generation === generation && this.state === 'recording') void this.stop(); },
-        Math.max(0, Math.min(providerDeadline, requestedDeadline) - Date.now()));
+      this.recordingFrom = Date.now();
+      this.endsAt = Math.min(providerDeadline, requestedDeadline);
+      this.cutTimer = setTimeout(() => { if (this.generation === generation) this.stopAt('time'); },
+        Math.max(0, this.endsAt - Date.now()));
+      this.stage('recording', transcribe ? 'Recording and transcribing.' : 'Recording locally.');
     } catch (cause) {
       if (this.generation !== generation || this.state === 'cancelled') throw error('was canceled.');
       const safe = cause instanceof Error && cause.message.startsWith('Recording ') ? cause : error('could not start.');
@@ -160,7 +178,7 @@ export class RecordingSession {
     if (!['recording', 'finalizing'].includes(this.state) || !blob || !Number.isFinite(blob.size) || blob.size <= 0) return;
     if (this.bytes + blob.size > MAX_AUDIO_BYTES) {
       this.incomplete = true;
-      if (this.state === 'recording') void this.stop();
+      this.stopAt('size');
       return;
     }
     this.chunks.push(blob);
@@ -186,6 +204,12 @@ export class RecordingSession {
     try { this.onFailure?.(cause); } catch { /* caller owns callback */ }
   }
 
+  stopAt(limit) {
+    if (this.state !== 'recording') return;
+    this.limit = limit;
+    void this.stop();
+  }
+
   stop() {
     if (this.stopPromise) return this.stopPromise;
     if (['microphone', 'authorizing', 'connecting'].includes(this.state)) { this.cancel(); return Promise.resolve(); }
@@ -195,7 +219,8 @@ export class RecordingSession {
     const mediaStream = this.mediaStream;
     const stream = this.stream;
     const signal = this.abort.signal;
-    this.stage('finalizing', 'Finalizing recording.');
+    this.leftMs = this.remainingMs();
+    this.stage('finalizing', this.limit ? 'Recording limit reached. Finalizing.' : 'Finalizing recording.');
     clearTimeout(this.cutTimer);
     this.stopPromise = (async () => {
       let recorderStopped = false;
@@ -237,7 +262,9 @@ export class RecordingSession {
       if (this.generation !== generation) return;
       this.emitAudio(!this.incomplete);
       if (this.generation === generation && this.state !== 'cancelled') this.stage(this.providerFailed ? 'error' : 'stopped',
-        this.providerFailed ? 'Live transcription ended; local audio is available.' : this.incomplete ? 'Recording stopped; partial audio is available.' : 'Recording complete.');
+        this.limit ? `${STOPPED_AT[this.limit]}${this.providerFailed ? ' Live transcription ended before its last words; local audio is available.' : ''}`
+          : this.providerFailed ? 'Live transcription ended; local audio is available.' : this.incomplete ? 'Recording stopped; partial audio is available.' : 'Recording complete.',
+        this.limit ? { limit: this.limit } : undefined);
     })();
     return this.stopPromise;
   }

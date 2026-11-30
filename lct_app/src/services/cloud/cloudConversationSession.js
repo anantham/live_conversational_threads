@@ -28,7 +28,7 @@ export class CloudConversationSession {
   async beginSegment() {
     const remaining = Math.floor(this.options.maxSessionSeconds - this.usedMs / 1000);
     if (remaining < (this.options.transcribe ? 15 : 1)) {
-      this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation duration limit reached. Download or save your conversation.' });
+      this.stage({ stage: 'stopped', startedAt: Date.now(), limit: 'time', message: 'This recording had reached its time limit, so it was not resumed. Nothing more was recorded.' });
       return;
     }
     const epoch = ++this.epoch, number = ++this.segmentNumber;
@@ -76,6 +76,8 @@ export class CloudConversationSession {
     this.current = next;
     await next.start({ ...options, maxSessionSeconds: remaining });
   }
+  /** How long the conversation may still be recorded; null before it is. */
+  remainingMs() { return this.current?.remainingMs?.() ?? null; }
   emitAudio() {
     if (!this.segments.length) return;
     this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments] });
