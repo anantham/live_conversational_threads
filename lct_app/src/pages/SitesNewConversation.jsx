@@ -594,7 +594,9 @@ export default function SitesNewConversation() {
   // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
   const shownVoiceProvider = !settled && activeVoiceProvider ? activeVoiceProvider : liveVoiceProvider;
   return <main onClickCapture={guardNavigation} className="grid h-[100dvh] w-full grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden bg-[#fdfdfb] font-sans text-slate-800">
-    <ConversationNavigation panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError} />
+    <ConversationNavigation panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError}>
+      {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
+    </ConversationNavigation>
     <section aria-label="Conversation canvas" tabIndex={0} className="relative flex min-h-0 flex-col overflow-hidden focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-slate-400">
       <div className="mx-auto w-full max-w-3xl shrink-0 px-5 py-2 text-xs leading-5 text-slate-600">
         {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={archive.preference} onRetry={archive.retry} />}
@@ -606,9 +608,7 @@ export default function SitesNewConversation() {
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
-      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet>
-        {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
-      </LiveConversationGraph>
+      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet />
       {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         tools={<LiveChecksBar
           available={personalMapRoutes.length > 0}

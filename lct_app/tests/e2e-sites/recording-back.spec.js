@@ -72,7 +72,7 @@ test('Back asks after Stop when the recording is not being saved', async ({ page
 
 // A stand-in for the M5 speech server, with the fake microphone. Each 6 s slice is answered with its own words,
 // so a lost, repeated or reordered slice shows in the transcript.
-async function recordOnM5(page, answer) {
+async function recordOnM5(page, answer, { refuse = null } = {}) {
   // The map panel asks this once there are words. No shared map making: this test is about the recording.
   const site = await mockSiteApi(page, { '/api/cloud/map/status': { body: { enabled: false, available: false } } });
   const slices = [];
@@ -86,12 +86,21 @@ async function recordOnM5(page, answer) {
     if (request.method() !== 'POST' || pathname !== '/v1/audio/transcriptions') return route.fallback();
     const number = Number(/filename="slice-(\d+)\./.exec(request.postDataBuffer().toString('latin1'))[1]);
     slices.push(number);
+    // FluidAudio's own words for a slice under 300 ms, whatever its real length: what the page does with them is the test.
+    if (number === refuse) {
+      return route.fulfill({ status: 500, headers: cors, contentType: 'application/json', body: JSON.stringify({ error: 'transcription failed: Invalid audio data provided. Must be at least 300ms of 16kHz audio.' }) });
+    }
     return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 5, text: `Words of slice ${number}.`, speaker: 'SPEAKER_00' }] }) });
   });
   await page.addInitScript(() => {
     localStorage.setItem('lct.conversation_retention.v1', 'ephemeral');
     const devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices);
     window.__tracks = [];
+    // window.__when[n] runs when slice n starts recording: a press timed from a test would be too late or too early.
+    window.__when = {};
+    let started = 0;
+    const start = MediaRecorder.prototype.start;
+    MediaRecorder.prototype.start = function (...given) { start.apply(this, given); started += 1; window.__when[started]?.(); };
     devices.getUserMedia = async wanted => { const stream = await open(wanted); window.__tracks.push(...stream.getTracks()); return stream; };
   });
   const asked = [];
@@ -189,5 +198,75 @@ test('a link out of an M5 live recording asks once', async ({ page }) => {
   await page.waitForTimeout(500);
   expect(asked).toEqual(['confirm', 'confirm']); // one for each click, none from history or beforeunload
   await expect.poll(() => microphones(page)).toEqual(['ended']);
+  await site.expectClean();
+});
+
+// Stop or Pause just after a cut leaves a sliver, which the server may refuse as too short (#304). The browser's
+// own question stops this page's timers, so a Back that is declined moves the cut. Neither may lose a slice, hide a
+// real loss, or report one that did not happen.
+const whenSlice = (page, number, afterMs, what) => page.evaluate(([n, ms, name]) => {
+  const act = name === 'back' ? () => history.back() : () => document.querySelector(`button[aria-label="${name}"]`).click();
+  const later = () => setTimeout(act, ms);
+  if (n === 1) later(); else window.__when[n] = later; // the first slice is already recording
+}, [number, afterMs, what]);
+const gapAlert = page => page.getByText(/could not be transcribed/);
+const finished = page => expect(page.getByRole('button', { name: 'Start session' })).toBeVisible({ timeout: 25_000 });
+
+test('Stop just after a cut: the refused sliver is no gap, and Back still asks', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { site, asked, slices } = await recordOnM5(page, () => false, { refuse: 2 });
+  await whenSlice(page, 2, 100, 'Stop recording');
+  await finished(page);
+  expect(slices).toEqual([1, 2]); // sent once, not again
+  expect(await sliceWords(page)).toEqual([1]);
+  await expect(gapAlert(page)).toHaveCount(0);
+  await page.evaluate(() => history.back());
+  await expect.poll(() => asked).toEqual(['confirm']);
+  await expect(page).toHaveURL(/\/new$/);
+  expect(await sliceWords(page)).toEqual([1]);
+  await site.expectClean();
+});
+
+test('Pause just after a cut: the refused sliver is no gap, and the recording goes on', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { site, asked, slices } = await recordOnM5(page, () => false, { refuse: 2 });
+  await whenSlice(page, 2, 100, 'Pause recording');
+  const resume = page.getByRole('button', { name: 'Resume recording' });
+  await expect(resume).toBeVisible({ timeout: 15_000 });
+  await page.evaluate(() => history.back());
+  await expect.poll(() => asked).toEqual(['confirm']);
+  await resume.click();
+  await page.waitForTimeout(1500);
+  await stop(page).click();
+  await finished(page);
+  expect(slices).toEqual([1, 2, 3]);
+  expect(await sliceWords(page)).toEqual([1, 3]);
+  await expect(gapAlert(page)).toHaveCount(0);
+  await site.expectClean();
+});
+
+test('a Back declined across the cut: the late slice keeps its words, and the sliver after it is no gap', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { site, asked, slices } = await recordOnM5(page, () => false, { refuse: 2 });
+  await whenSlice(page, 2, 100, 'Stop recording');
+  await whenSlice(page, 1, 5000, 'back'); // open for 1.5 s, so the cut due at 6 s happens after the answer
+  await expect.poll(() => asked, { timeout: 15_000 }).toEqual(['confirm']);
+  await finished(page);
+  expect(slices).toEqual([1, 2]);
+  expect(await sliceWords(page)).toEqual([1]);
+  await expect(gapAlert(page)).toHaveCount(0);
+  await site.expectClean();
+});
+
+test('a slice that recorded on while Back was being declined is no sliver: refused, it is reported', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { site, asked, slices } = await recordOnM5(page, () => false, { refuse: 2 });
+  await whenSlice(page, 2, 100, 'back');
+  await expect.poll(() => asked, { timeout: 15_000 }).toEqual(['confirm']);
+  await stop(page).click({ timeout: 4000 });
+  await finished(page);
+  expect(slices).toEqual([1, 2, 2]); // sent again at Stop
+  expect(await sliceWords(page)).toEqual([1]);
+  await expect(gapAlert(page)).toBeVisible();
   await site.expectClean();
 });

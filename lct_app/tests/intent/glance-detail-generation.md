@@ -24,7 +24,7 @@
 - An overview that arrives after the cancel (owner, 2026-11-30): with detail on it is kept as the stopped run's partial map
   (one skeleton event, then an AbortError that carries it) and nothing is sent on it, not even a coverage re-ask. With
   `detail: 'none'` it is not used, or the run would end as if it had not been stopped. A coverage re-ask answered after the
-  cancel is never used: the first overview is kept. A map that arrives after the panel is gone is not given to the page.
+  cancel is never used: the first overview is kept. No map, the finished one included, is given to the page after the panel is gone.
   No call starts for a cancelled run. A cancelled pacing or admission wait ends at once. "Overview done in" times the whole step: waits, refused calls, re-ask.
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,

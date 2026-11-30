@@ -22,6 +22,9 @@ every unit test. These tests load the real `build:sites` bundle in Chromium.
 - The same for an M5 live recording, against a stand-in speech server that answers each 6 s slice with
   its own words: declining Back while recording, paused and stopped keeps the one microphone open (or
   off, when paused) and every slice, in order; accepting closes the microphone. A link out of it asks once.
+- A sliver the M5 refuses as too short (Stop or Pause 0.1 s after a cut, also when a declined Back moved the
+  cut) is sent once and is no gap. A slice that recorded on while Back was being declined is not a sliver: the
+  same refusal of it is retried and reported.
 
 Boundaries: the Worker is not run. `tests/e2e-sites/siteApi.js` answers same-origin `/api` paths
 (GET unless stated) with recorded shapes. It fails a test on any `/api` path or method it does not
