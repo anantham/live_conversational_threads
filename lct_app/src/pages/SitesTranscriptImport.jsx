@@ -19,7 +19,7 @@ import { MAP_GUIDANCE_LIMIT } from '../services/cloud/sitesProviderPreferences.j
 import { stageGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
 import MapAuditPanel from '../components/audit/MapAuditPanel.jsx';
 import PublishLinkPanel from '../components/publish/PublishLinkPanel.jsx';
-import { openThreadsArtifact, replaceSavedArtifact } from '../services/threadsLibraryStore.js';
+import { saveImportedMap } from '../services/saveImportedMap.js';
 import { recordQualitySnapshot } from '../services/cloud/qualityLedgerStore.js';
 
 const button = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
@@ -569,14 +569,8 @@ export default function SitesTranscriptImport() {
     setError('');
     setNotice('');
     try {
-      const source = { sourceName: parsed.initialFilename };
-      const opened = await openThreadsArtifact(activeBundle, source);
-      let { record } = opened;
-      if (opened.outcome === 'different' || opened.outcome === 'kept') {
-        // Saving again replaces the map this page saved. A copy that was changed since is not replaced without asking.
-        if (opened.edited && !window.confirm('The copy in your library was changed since you saved it. Replace it with this map? Your changes in it will be lost.')) { setNotice('Not saved. The copy in your library is unchanged.'); return; }
-        record = await replaceSavedArtifact(activeBundle, { ...source, recordId: record.id });
-      }
+      const record = await saveImportedMap(activeBundle, { sourceName: parsed.initialFilename });
+      if (!record) { setNotice('Not saved. The copy in your library is unchanged.'); return; }
       setSavedRecordId(record.id);
       recordQualitySnapshot(activeBundle);
       setNotice('Saved to this browser’s library under Browse → On this device.');

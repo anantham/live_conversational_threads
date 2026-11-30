@@ -140,18 +140,28 @@ export function threadsArtifactId(bundle) {
   return `local-${stableTextHash(identityPayload)}`;
 }
 
+// Where the map came from: what this save gives, else what is stored. Only when nothing is stored: `fallbackSource`
+// (an edit's own memory of where its map was opened from). Never mixed into a stored copy: that came from elsewhere.
 export function buildThreadsLibraryRecord(bundle, options = {}) {
   const validated = validateThreadsArtifact(bundle);
   const now = options.now || new Date().toISOString();
-  const sourceName = String(options.sourceName || options.existing?.sourceName || "").trim();
-  const driveFileId = String(options.driveFileId || options.existing?.driveFileId || "").trim();
+  const kept = options.existing || options.fallbackSource;
+  const sourceName = String(options.sourceName || kept?.sourceName || "").trim();
+  const driveFileId = String(options.driveFileId || kept?.driveFileId || "").trim();
 
+  // What this copy is, kept through every save. Only while it is not stored (it was removed in another tab): `of`, what
+  // the page that saves knows of it.
+  const known = options.existing || options.of;
   // A second copy of a conversation has its own id; an edit of it must not land on the first.
   const id = options.recordId || threadsArtifactId(validated);
-  const baseId = options.existing?.baseId || options.baseId || id;
-  const copy = options.existing?.copy || options.copy || 0;
-  // The versions of the file this copy stands for: the one it was opened from, and those that were declined.
-  const versions = [...new Set([...(options.existing?.versions || []), ...(options.versions || [])])];
+  const baseId = known?.baseId || options.baseId || id;
+  const copy = known?.copy || options.copy || 0;
+  // The versions of the file that open this copy without a question: the one it was opened from, and those declined.
+  const versions = [...new Set([...(known?.versions || []), ...(options.versions || [])])];
+  // The content it was opened with. Other content now means that it was changed since.
+  const opened = options.opened || known?.opened;
+  // Which copy this is, when another is stored under the same id later (after a removal, or a replacement).
+  const instance = options.instance || known?.instance;
   const title = String(validated.conversation_title || validated.conversation_name || "").trim() || fallbackTitle(sourceName);
 
   return {
@@ -159,10 +169,12 @@ export function buildThreadsLibraryRecord(bundle, options = {}) {
     ...(baseId !== id ? { baseId } : {}),
     ...(copy ? { copy } : {}),
     ...(versions.length ? { versions } : {}),
+    ...(opened ? { opened } : {}),
+    ...(instance ? { instance } : {}),
     title: copy ? `${title} (copy ${copy})` : title,
     sourceName,
     nodeCount: flattenThreadsGraph(validated.graph_data).length,
-    firstOpenedAt: options.existing?.firstOpenedAt || now,
+    firstOpenedAt: known?.firstOpenedAt || now,
     lastOpenedAt: now,
     ...(driveFileId ? { driveFileId } : {}),
     bundle: validated,

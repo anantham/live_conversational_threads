@@ -1,7 +1,9 @@
 // Test intent: tests/intent/library-save-order.md
+import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { test, expect } from '@playwright/test';
+import { mockSiteApi } from './siteApi.js';
 
 const entry = fileURLToPath(new URL('../../src/services/threadsLibraryStore.js', import.meta.url));
 let script;
@@ -216,4 +218,87 @@ test('a stored copy that cannot be read is refused, not overwritten', async ({ c
   });
   expect(outcome).toBe('This file is not a .threads artifact.');
   expect(await raw()).toBe('unreadable');
+});
+
+test('an edit keeps the file name and Drive link another tab stored, and gives its own back only when nothing is', async ({ context, baseURL }) => {
+  const [first, second] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  const save = (page, edit, options) => page.evaluate(([e, o]) => window.library.rememberThreadsArtifact(window.map(e), o).then(() => {}), [edit, options]);
+  const origin = async () => { const record = await stored(first); return [record.bundle.edit, record.sourceName, record.driveFileId]; };
+  const opened = { sourceName: 'first.threads', driveFileId: 'first-file' };
+  await save(first, 'opened', opened);
+  await save(second, 'opened again', { sourceName: 'second.threads', driveFileId: 'second-file' });
+  await save(first, 'edited', { fallbackSource: opened });
+  expect(await origin()).toEqual(['edited', 'second.threads', 'second-file']);
+  await second.evaluate(() => window.library.removeThreadsLibraryRecord('map-1'));
+  await save(first, 'edited again', { fallbackSource: opened });
+  expect(await origin()).toEqual(['edited again', 'first.threads', 'first-file']);
+});
+
+// Otherwise a visit to the Drive link would open the local file's copy as if it were the Drive one.
+test('an edit does not put its Drive link on a local file opened in its place', async ({ context, baseURL }) => {
+  const [first, second] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  const save = (page, edit, options) => page.evaluate(([e, o]) => window.library.rememberThreadsArtifact(window.map(e), o).then(() => {}), [edit, options]);
+  const opened = { sourceName: 'drive.threads', driveFileId: 'drive-file' };
+  await save(first, 'opened', opened);
+  await second.evaluate(() => window.library.removeThreadsLibraryRecord('map-1'));
+  await save(second, 'opened', { sourceName: 'local.threads' });
+  await save(first, 'edited', { fallbackSource: opened });
+  const record = await stored(first);
+  expect([record.bundle.edit, record.sourceName, record.driveFileId]).toEqual(['edited', 'local.threads', undefined]);
+  expect(await first.evaluate(() => window.library.getThreadsLibraryRecordByDriveFileId('drive-file'))).toBeNull();
+});
+
+test('a save asks what to give when its write runs, not when it was asked for', async ({ context, baseURL }) => {
+  const [first, second] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  const writing = first.evaluate(async () => {
+    window.slowOpens([0, 800]); // the edit's write is held up, with the opening already stored
+    const source = { sourceName: 'first.threads', driveFileId: 'first-file' };
+    let kept = false;
+    const give = () => (kept ? { fallbackSource: source } : source);
+    const opening = window.library.rememberThreadsArtifact(window.map('opened'), give).then(() => { kept = true; });
+    const edit = window.library.rememberThreadsArtifact(window.map('edited'), give);
+    await opening;
+    window.openingStored = true;
+    await edit;
+  });
+  await first.waitForFunction(() => window.openingStored);
+  await second.evaluate(() => window.library.rememberThreadsArtifact(window.map('opened again'), { sourceName: 'second.threads', driveFileId: 'second-file' }).then(() => {}));
+  await writing;
+  const record = await stored(second);
+  expect([record.bundle.edit, record.sourceName, record.driveFileId]).toEqual(['edited', 'second.threads', 'second-file']);
+});
+
+// The same through the real viewer: one map open in two tabs, from two files.
+test('an edit in one tab does not put back an old file name', async ({ context }) => {
+  const threads = edit => Buffer.from(JSON.stringify({ format: 'lct.threads', format_version: 2, conversation_id: 'map-1', conversation_title: edit,
+    graph_data: [{ id: 'n1', node_name: 'Node one', summary: 'Summary' }, { id: 'n2', node_name: 'Node two', summary: 'Summary' }], utterances: [], edges: [],
+    edge_schema: { version: 1, directed: true, endpoint_space: 'graph_data.id' } }));
+  const open = async name => {
+    const page = await context.newPage();
+    await mockSiteApi(page);
+    await page.goto('/view');
+    await page.locator('input[type=file]').first().setInputFiles({ name, mimeType: 'application/json', buffer: threads('A map') });
+    await expect(page.getByText('Node one').first()).toBeVisible();
+    return page;
+  };
+  const record = page => page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('lct_threads_library');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const get = request.result.transaction('artifacts').objectStore('artifacts').get('map-1');
+      get.onsuccess = () => { request.result.close(); resolve(get.result || null); };
+      get.onerror = () => reject(get.error);
+    };
+  }));
+  const first = await open('first.threads');
+  await expect.poll(async () => (await record(first))?.sourceName).toBe('first.threads');
+  const second = await open('second.threads');
+  await expect.poll(async () => (await record(first)).sourceName).toBe('second.threads');
+  await first.bringToFront();
+  await first.getByText('Node one').first().hover();
+  await first.getByText('Adjust boundary').first().click();
+  await first.getByRole('button', { name: 'Flag misfiled' }).first().click();
+  await expect.poll(async () => (await record(first)).bundle.audit_signals?.length || 0).toBe(1);
+  expect((await record(first)).sourceName).toBe('second.threads');
+  await second.close();
 });

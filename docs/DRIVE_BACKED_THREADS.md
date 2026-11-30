@@ -16,7 +16,10 @@ the artifact plus its opaque Drive file id in the browser-local Library.
 The first open in a normal browser profile requires Google authorization. Later
 visits to the same URL on that browser reopen the validated local copy without
 contacting Google. **Refresh from Drive** is an explicit reader action that
-authorizes again and replaces the saved copy. A different device, browser,
+authorizes again. If the Drive file is the version the saved copy was made from, the saved
+copy is shown, with any changes made here. If it is another version, the page asks whether to
+keep the saved copy, keep both, or replace it; nothing is replaced without that answer
+([decision](adr/2026-12-01-reopen-keeps-edited-copy.md)). A different device, browser,
 profile, cleared site data, or private/incognito session has a separate local
 Library and therefore requires authorization on its first open.
 

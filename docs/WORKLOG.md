@@ -1,3 +1,27 @@
+## 2026-12-01 03:02 IST — Opening a map again never replaces an edited copy without asking (Claude Code)
+
+Branch `fix/reopen-keeps-edited-copy` from `main` `849e2813`, `main` `3ab35055` (#308) merged in, a draft PR. From a documentation audit: opening the same `.threads` file or `?src=` link again, and a plain reload after opening a file from the Library, replaced the edited copy in this browser while the page said "Saved on this device". Reproduced on `main` first, in Chromium. Nothing merged or published. Decision: `docs/adr/2026-12-01-reopen-keeps-edited-copy.md`. Intent: `lct_app/tests/intent/reopen-keeps-edited-copy.md`.
+
+- **The library decides, in one transaction** (`threadsLibraryStore.js` `openThreadsArtifact`), and the viewer shows a map only after its answer. The version a copy was opened from shows the copy and offers the file; another version is a question (keep mine, keep both, replace), and until the answer nothing is written.
+- **Edits go to the copy that is shown**, not to whatever has the same conversation id, and not to something another tab stored in its place.
+- **Drive refresh and the import page's save** follow the same rule (`saveImportedMap.js`).
+- **#308 kept, in a new place.** Its file name rule (an edit's own is only a fallback) holds because opening now stores the source itself. Six of its unit tests in `ThreadsViewer.claimCheck.test.jsx` were about the opening save overtaking an edit, which can no longer happen; they were replaced by tests of what is there now. Its browser tests are unchanged and pass.
+- **Review.** Gemini (agy): quota, 68 h left. Grok: empty answer. A fresh-context Claude review, not an independent family, found 4 major and 9 minor defects, most of them reproduced (among them: opening a download of a changed copy made it count as unchanged; "keep both" ids were reused after a removal). All fixed, each with a test that fails on the reviewed version.
+- **Checked.** 34 deliberate breaks, all caught (one only after a test was added).
+- **Not covered:** two tabs editing one copy from different starting points (as before).
+
+## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
+
+Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.
+
+- **Pin list.** Closing "Checks" left the pin list open for the next time; the intent says it closes too. `LiveChecksBar.jsx`: it does now.
+- **File name and Drive link.** With one map open in two tabs, an edit gave its tab's opening file name and Drive link again and so put back an old one. `ThreadsViewer.jsx`, `threadsArtifact.js`: until a save that gives them is stored, an edit's save stands in for the opening one, as before; after that they are only a fallback, used when nothing is stored. Not "give nothing after the first save", which the review suggested: a map removed in another tab and then edited here would lose its name.
+- **Test intent changed.** `ThreadsViewer.claimCheck.test.jsx` said every edit gives the source again. That was the fault; it now says until one save of it is stored.
+- **Review.** Codex (`gpt-6.1-terra`, commit hook) on `e5aa92aa`: No-Go, accepted. An edit queued behind a pending opening save decided what to give when it was asked for. `rememberThreadsArtifact` now also takes a function and asks it when the write runs; reproduced first, in a unit test and in Chromium. Grok: balance exhausted (402), Gemini: quota.
+- **Checked.** New tests fail on `main`'s code, among them a real two-tab browser test (Chromium, real storage). 15 deliberate breaks, all caught (two only after tests were added).
+- **Second review, after the owner's "Yes, merge it".** Codex on `e1a96c07`: No-Go, accepted; it had arrived after I told the owner that nobody had reviewed that commit. The fallback was chosen field by field: a Drive map removed in another tab and replaced by a local file of the same conversation got its old Drive link from the next edit here, so a visit to that link opened the local copy. A unit test of mine said so as if intended. Now used only when no record is stored. Both new tests fail on the code before. `main` `849e2813` (#306) merged in; only these logs conflict on GitHub, which does not use `merge=union`.
+- **Found, not changed** (`ISSUES.md`): flagging a card does nothing, silently, in a map whose nodes are stored in nested lists.
+
 ## 2026-11-30 21:17 IST — "Download audio" in the map view; a recording of many parts downloads as one file (Claude Code)
 
 Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The owner, with a screenshot of the published map view: "download map is there but what about download audio"; then "Yes, add it". Correction during the work, from the session that asked for it: an M5 recording is stored as one file per 6 s slice, so "one download per part" would have been about 300 links for half an hour. Nothing merged, published or installed. Intent: `lct_app/tests/intent/map-view-download-audio.md`.

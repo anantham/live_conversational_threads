@@ -17,6 +17,7 @@ import { act, StrictMode, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
+import { buildThreadsLibraryRecord } from '../services/threadsArtifact';
 
 const context = vi.hoisted(() => ({ bundle: null, params: {}, record: null }));
 const spies = vi.hoisted(() => ({ remember: null, verify: null, lenses: null }));
@@ -440,19 +441,53 @@ it('clears a refusal when the lenses are run again, and keeps it when that run f
   expect(alerts().some(text => text.includes('Nothing was sent'))).toBe(false);
 });
 
-// The opening save is the only one given the file name and Drive link. A later edit's save stands in for it,
-// so it must carry them too; another map must not inherit them.
-it('saves the source of a map again with each edit, and not with the next map', async () => {
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+// Opening stores where the map came from (tests/intent/reopen-keeps-edited-copy.md). To an edit that is only a fallback,
+// for a copy that was removed meanwhile: another tab may have stored newer ones. Another map must not inherit it.
+/** The library, with the real rules for what a record holds. `stored.record` is what is on the device. */
+function realRecords() {
+  const stored = { record: null };
+  spies.open = vi.fn(async (bundle, options) => {
+    stored.record = buildThreadsLibraryRecord(bundle, options);
+    return { outcome: 'new', edited: false, record: stored.record };
+  });
+  spies.remember = vi.fn(async (bundle, options) => {
+    stored.record = buildThreadsLibraryRecord(bundle, { ...options(), existing: stored.record });
+    return stored.record;
+  });
+  return stored;
+}
+const origin = ({ sourceName, driveFileId }) => ({ sourceName, driveFileId });
+
+it('keeps a file name and Drive link stored by another tab when the map is edited here', async () => {
+  const stored = realRecords();
+  await act(async () => root.render(<ThreadsViewer />));
+  expect(origin(stored.record)).toEqual({ sourceName: 'fixture.threads', driveFileId: undefined });
+  // Another tab opens the same map from a renamed file on Drive.
+  stored.record = { ...stored.record, sourceName: 'renamed.threads', driveFileId: 'newer-drive-file' };
+  for (const edit of ['stub react', 'stub flag', 'stub split']) {
+    await click(edit);
+    expect(origin(stored.record), edit).toEqual({ sourceName: 'renamed.threads', driveFileId: 'newer-drive-file' });
+  }
+});
+
+it('gives the file name back when an edit saves a map that was removed meanwhile', async () => {
+  const stored = realRecords();
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub react');
+  stored.record = null;
+  await click('stub react');
+  expect(stored.record.sourceName).toBe('fixture.threads');
+});
+
+it('each edit has the source of its own map as a fallback, and not the one of the map before it', async () => {
   await act(async () => root.render(<ThreadsViewer />));
   const source = spies.open.mock.calls[0][1];
   expect(source.sourceName).toBe('fixture.threads');
   await click('stub react');
-  expect(spies.remember.mock.calls.at(-1)[1]).toEqual({ ...source, recordId: 'fixture-saved' });
-  expect(alerts()).toEqual([]);
+  expect(spies.remember.mock.calls.at(-1)[1]()).toMatchObject({ fallbackSource: source, of: { id: 'fixture-saved' } });
   await openOther();
   await click('stub react');
-  expect(spies.remember.mock.calls.at(-1)[1].sourceName).toBe('other.threads');
+  expect(spies.remember.mock.calls.at(-1)[1]().fallbackSource.sourceName).toBe('other.threads');
 });
 
 it('does not give a saved map the source of the map opened before it', async () => {
@@ -464,5 +499,6 @@ it('does not give a saved map the source of the map opened before it', async () 
   await click('stub react');
   const [saved, source] = spies.remember.mock.calls.at(-1);
   expect(saved.conversation_id).toBe('fixture-saved');
-  expect(source?.sourceName).toBeUndefined();
+  expect(source().sourceName).toBeUndefined();
+  expect(source().fallbackSource?.sourceName).toBeUndefined();
 });

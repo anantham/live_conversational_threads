@@ -1,0 +1,25 @@
+// Test intent: tests/intent/reopen-keeps-edited-copy.md (saving an imported transcript's map again).
+import { expect, it, vi } from 'vitest';
+const store = vi.hoisted(() => ({ opened: null, replaced: [] }));
+vi.mock('./threadsLibraryStore.js', () => ({
+  openThreadsArtifact: async () => store.opened,
+  replaceSavedArtifact: async (bundle, options) => { store.replaced.push([bundle, options]); return { id: options.asked.id, bundle }; },
+}));
+import { saveImportedMap } from './saveImportedMap.js';
+
+const source = { sourceName: 'talk.txt' }, map = { conversation_title: 'Synthetic' };
+const save = (opened, answer) => {
+  store.opened = { record: { id: 'saved' }, edited: false, ...opened }; store.replaced = [];
+  const ask = vi.fn(() => answer);
+  return saveImportedMap(map, source, ask).then(record => ({ record, asked: ask.mock.calls.length, replaced: store.replaced }));
+};
+it.each(['new', 'same'])('%s: it is stored already, so nothing is asked or replaced', async outcome => {
+  expect(await save({ outcome })).toEqual({ record: { id: 'saved' }, asked: 0, replaced: [] });
+});
+it.each(['different', 'kept'])('%s: a copy nobody changed is replaced without a question, in its own place', async outcome => {
+  expect(await save({ outcome })).toEqual({ record: { id: 'saved', bundle: map }, asked: 0, replaced: [[map, { ...source, asked: { id: 'saved' } }]] });
+});
+it.each(['different', 'kept'])('%s: a changed copy is a question, and no writes nothing', async outcome => {
+  expect(await save({ outcome, edited: true }, false)).toEqual({ record: null, asked: 1, replaced: [] });
+  expect((await save({ outcome, edited: true }, true)).replaced).toHaveLength(1);
+});
