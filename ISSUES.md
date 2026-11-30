@@ -3548,7 +3548,7 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 
 ## 2026-11-30 — Left open by the M5 as default on the tailnet (branch `claude/m5-live-default-short-consent-394cab`)
 
-- **Saved orders that put Soniox first are kept (OPEN, owner decision).** A saved `["soniox","m5_tailnet"]` or `["soniox","openai"]` counts as chosen, so on that browser Soniox stays first on the tailnet. Before #289 ticking the M5 put it last, so the first of these may not be a preference. "Use the default order" in Settings fixes one browser. Next step: the owner says whether such orders should also become the default.
+- **Saved orders that put Soniox first (DECIDED 2026-11-30, owner: "Yes, switch them").** An order saved before this change with Soniox first gets the M5 in front of it on the tailnet. One saved since is kept. An order with another engine first, such as `["openai","soniox"]`, is kept: its live recordings stay on Soniox.
 - **Live recordings on the M5 still get Parakeet text (OPEN, not blocking).** The running `:5096` takes a live slice's text from Whisper only when the browser marks it (`live_slice=true`); PR #291 adds the mark and this branch does not have it. Impact: words missing from live transcripts, now on every tailnet device by default. Next step: land #291's browser change with or before this one.
 - **The local network prompt and other browsers are untested (OPEN).** Nobody has clicked Allow on the real Site; Safari, Firefox, iOS and Android were not run. Expected: a browser that cannot ask from a Worker stays on Soniox. Next step: open the recording page on a phone on the tailnet after the next publish.
 

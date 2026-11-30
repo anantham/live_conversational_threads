@@ -104,6 +104,22 @@ describe('recording', () => {
     expect(fetch.mock.calls.map(([path]) => String(path)).filter(path => path.includes('.ts.net'))).toEqual([]);
   });
 
+  it('uses the M5 first for an older order with Soniox first, and leaves that order as it was saved', async () => {
+    save({ ...LEGACY, speech: ['soniox', 'm5_tailnet'] }); fixture.reachable = true;
+    await open(SitesNewConversation);
+    await press('Start session');
+    expect(says()).toBe(TO_BOTH);
+    expect(saved().speech).toEqual(['soniox', 'm5_tailnet']);
+  });
+
+  it('keeps an order with Soniox first that was chosen since, and asks the tailnet nothing', async () => {
+    save({ ...LEGACY, speech: ['soniox', 'm5_tailnet'], speechChosen: true }); fixture.reachable = true;
+    await open(SitesNewConversation);
+    await press('Start session');
+    expect(says()).toBe(TO_SONIOX);
+    expect(fixture.asked).toEqual([]);
+  });
+
   it('keeps an order the person chose, and asks the tailnet nothing', async () => {
     save({ ...LEGACY, speechChosen: true }); fixture.reachable = true;
     await open(SitesNewConversation);
@@ -318,6 +334,16 @@ describe('file import', () => {
     expect(order()).toBe('Transcription M5 Tailnet STT → Soniox');
     expect(agreement()).toContain('send this audio to my M5 Tailnet speech server, Soniox for transcription');
   });
+  it('puts the M5 before an older order and keeps its other engines', async () => {
+    fixture.keys = { openai: { key: 'synthetic', revision: '1', models: [], modelsFetchedAt: 0 } };
+    save({ ...LEGACY, speech: ['soniox', 'openai'] }); fixture.reachable = true; await open(SitesAudioImport);
+    expect(order()).toBe('Transcription M5 Tailnet STT → Soniox → OpenAI');
+  });
+  it('leaves an older order as saved off the tailnet', async () => {
+    fixture.keys = { openai: { key: 'synthetic', revision: '1', models: [], modelsFetchedAt: 0 } };
+    save({ ...LEGACY, speech: ['soniox', 'openai'] }); await open(SitesAudioImport);
+    expect(order()).toBe('Transcription Soniox → OpenAI');
+  });
   it('is Soniox alone off the tailnet', async () => {
     save(LEGACY); await open(SitesAudioImport);
     expect(order()).toBe('Transcription Soniox');
@@ -400,6 +426,15 @@ describe('Settings', () => {
     await press('Use the default order');
     expect(saved()).toMatchObject({ speech: ['soniox'], speechChosen: false });
     expect(box('M5 Tailnet STT').checked).toBe(true);
+  });
+
+  it('counts putting Soniox back first, in Settings, as a choice from then on', async () => {
+    save({ ...LEGACY, speech: ['soniox', 'm5_tailnet'] }); fixture.reachable = true;
+    await open(SitesProviderSettings);
+    expect(lines().at(-1)).toContain('this device is on your tailnet');
+    await press('Move M5 Tailnet STT down');
+    expect(saved()).toMatchObject({ speech: ['soniox', 'm5_tailnet'], speechChosen: true });
+    expect(lines().at(-1)).toContain('You chose this order.');
   });
 
   it('does not turn the default into a chosen order when something else is saved', async () => {

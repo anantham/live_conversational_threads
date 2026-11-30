@@ -34,12 +34,12 @@ function normalizeOrder(value, ids, defaultId) {
   return order.length ? order : [defaultId];
 }
 
-// Whether the person chose this order. Until 2026-11-30 every save wrote an order, chosen or not, so a saved
-// Soniox alone is what normalization wrote for someone who had only picked a map model. It counts as not
-// chosen unless it says otherwise. Any other saved order came from the Settings list and counts as chosen.
+// Whether the person chose this order. Until 2026-11-30 every save wrote an order, chosen or not, and ticking the
+// M5 put it last, so an order with Soniox first from before then is not a choice of Soniox (owner's ruling,
+// 2026-11-30). It carries no mark; an order saved since does. Any other saved order came from the Settings list.
 function speechWasChosen(value, order) {
   if (!Array.isArray(value?.speech) || !value.speech.some(id => Object.hasOwn(SPEECH_PROVIDERS, id))) return false;
-  return value.speechChosen === true || !(order.length === 1 && order[0] === 'soniox');
+  return value.speechChosen === true || order[0] !== 'soniox';
 }
 
 function normalizeEntry(entry) {
@@ -93,7 +93,7 @@ export function normalizeProviderPreferences(value) {
   const order = normalizeOrder(value?.speech, Object.keys(SPEECH_PROVIDERS), 'soniox');
   const speechChosen = speechWasChosen(value, order);
   return {
-    // When nobody chose it this is Soniox alone: what the default resolves to on a device is never saved.
+    // When nobody chose it this starts with Soniox: what the default resolves to on a device is never saved.
     speech: order,
     speechChosen,
     map,
@@ -105,11 +105,12 @@ export function normalizeProviderPreferences(value) {
   };
 }
 
-// The order in force. A chosen order is used exactly as chosen. Otherwise the M5 comes first, with Soniox after
-// it, on a device its server answers (owner's ruling, 2026-11-30), and it is Soniox alone everywhere else.
+// The order in force. A chosen order is used exactly as chosen. Otherwise, on a device the M5's server answers, the
+// M5 comes first and the rest follow as saved (owner's ruling, 2026-11-30); on any other device it is as saved,
+// which for someone who saved nothing is Soniox alone.
 export function resolveSpeechOrder({ speech, speechChosen }, m5Reachable) {
   if (speechChosen) return speech;
-  return m5Reachable ? ['m5_tailnet', 'soniox'] : ['soniox'];
+  return m5Reachable ? ['m5_tailnet', ...speech.filter(id => id !== 'm5_tailnet')] : speech;
 }
 
 // Which enabled provider a live recording uses. The recording page and the sentence in Settings both

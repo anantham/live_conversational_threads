@@ -14,8 +14,9 @@ replaces "a fresh browser gets Soniox alone" from the first version of PR #289.
 
 ## Decision
 
-**The default order is the M5, then Soniox, on a device the M5 server answers, and Soniox alone everywhere
-else.** It holds for live recording and file import, on every origin. A chosen order is used as chosen.
+**On a device the M5 server answers, the M5 comes first and the rest of the order follows; everywhere else the order
+is as saved, which for someone who saved nothing is Soniox alone.** It holds for live recording and file import, on
+every origin. A chosen order is used as chosen.
 
 1. **On the tailnet means the server answers.** Its name resolves only on the tailnet (NXDOMAIN on public DNS,
    and `tailscale serve` marks the port "tailnet only"). `tailnetReach.js` sends one `GET /health` to the
@@ -33,10 +34,11 @@ else.** It holds for live recording and file import, on every origin. A chosen o
    not used: its "change" also fires for every new estimate of the link's speed.
    Start asks unless the person chose audio only. With Soniox closed the page is on audio only by itself, and the
    M5 may be what makes transcription possible; whether a recording is transcribed is decided after the answer.
-4. **A chosen order is marked** (`speechChosen` in the saved preferences). Every save used to write an order,
-   so Soniox alone on disk is what normalization wrote for anyone who had picked a map model. Without the mark
-   it counts as not chosen. Any other saved order can only have come from the Settings list and counts as
-   chosen. What the default resolves to is never saved. Saving an order in Settings, or pointing the M5 at
+4. **A chosen order is marked** (`speechChosen` in the saved preferences). Every save used to write an order, and
+   ticking the M5 put it last, so an unmarked order with Soniox first is not a choice of Soniox: on the tailnet the M5
+   goes in front of it and its other engines stay (owner's ruling, 2026-11-30, asked and answered "Yes, switch
+   them"). An order with another engine first can only have come from the Settings list and counts as chosen.
+   What the default resolves to is never saved. Saving an order in Settings, or pointing the M5 at
    another address, is choosing (a drop that moves nothing is not); "Use the default order" goes back.
 5. **Consent is unchanged and still exact.** The provider, fallback and address are fixed when Start's question
    has been answered and are what the dialog names. A later answer changes none of them. Agreement to Soniox
@@ -74,9 +76,8 @@ leaves the permission undecided, so returning to the page raises it again until 
 - **M5 first everywhere, falling back when unreachable.** Tells strangers their audio goes to "your M5 server"
   and makes each of their recordings wait for a failure.
 - **Ask from the page.** Simpler; puts a red console error in front of every visitor.
-- **Treat every saved order with Soniox first as not chosen.** Before PR #289 ticking the M5 put it last, so a
-  saved `["soniox","m5_tailnet"]` may not be a preference for Soniox. It cannot be told from one, and it is an
-  order on disk that Settings shows as such, so it is kept. The owner can overrule this.
+- **Keep every saved order but a bare Soniox.** The first version of this record. An older `["soniox","m5_tailnet"]`
+  cannot be told from a preference for Soniox, so it was kept and put to the owner, who chose to switch it.
 - **Remember the last answer in storage** to avoid the first moment on Soniox. Rejected: it would be wrong
   exactly when the device has moved, and saving it adds something to clear.
 
@@ -92,7 +93,7 @@ leaves the permission undecided, so returning to the page raises it again until 
 - A visitor's browser looks up the server's name on the three pages. The name was already in the bundle. The
   Privacy page says so.
 - A tab still running an older build drops the `speechChosen` mark if it saves settings, so "M5 switched off"
-  is forgotten by that browser. Any other order survives.
+  or "Soniox first" is forgotten by that browser. An order with another engine first survives.
 - Adding a file-only provider while off the tailnet saves an order, which is then used everywhere until "Use the
   default order" is pressed.
 - With transcription wanted, Soniox closed and the M5 not answering, Start is disabled, so it cannot ask. Returning to

@@ -2,10 +2,10 @@
 // Test intent (tests/intent/sites-provider-settings.md, "Live recording provider"):
 // - A visitor with nothing saved has Soniox alone on disk, whether or not an M5 address is stored: a tailnet
 //   address is no evidence that this browser can reach the tailnet. A saved order is returned as saved.
-// - An order nobody chose is told apart from a chosen one. Every save used to write an order, so a saved
-//   Soniox alone is not a choice unless it says so; any other saved order is. An order nobody chose is
-//   saved as Soniox alone, so what the default resolved to on one device never becomes the saved order.
-// - The default is the M5, then Soniox, on a device its server answers, and Soniox alone elsewhere. A chosen
+// - An order nobody chose is told apart from a chosen one. Every save used to write an order, and ticking the M5
+//   put it last, so a saved order with Soniox first is not a choice unless it says so; any other saved order is.
+//   What the default resolved to on one device never becomes the saved order.
+// - The default is the M5, then the saved order, on a device its server answers, and the saved order elsewhere. A chosen
 //   order is used as chosen on every device.
 // - Live recording uses the first enabled provider that can transcribe live. Only the M5 hands over to
 //   Soniox; file-only providers are never chosen; a closed Soniox is skipped.
@@ -48,7 +48,7 @@ describe('the default order', () => {
   });
 
   it('never replaces a chosen order, including Soniox alone chosen after the M5 was switched off', () => {
-    for (const value of [{ ...legacy, speechChosen: true }, { ...legacy, speech: ['soniox', 'm5_tailnet'] }, { ...legacy, speech: ['soniox', 'openai'] },
+    for (const value of [{ ...legacy, speechChosen: true }, { ...legacy, speech: ['soniox', 'm5_tailnet'], speechChosen: true }, { ...legacy, speech: ['openai', 'soniox'] },
       { ...legacy, speech: ['m5_tailnet'] }, { ...legacy, speech: ['openai'], speechChosen: false }]) {
       const preferences = stored(value);
       expect(preferences.speechChosen).toBe(true);
@@ -57,6 +57,19 @@ describe('the default order', () => {
       saveProviderPreferences(preferences);
       expect(readProviderPreferences()).toEqual(preferences);
     }
+  });
+
+  it.each([
+    [['soniox', 'm5_tailnet'], ['m5_tailnet', 'soniox']],
+    [['soniox', 'openai'], ['m5_tailnet', 'soniox', 'openai']],
+    [['soniox', 'gemini', 'm5_tailnet', 'openai'], ['m5_tailnet', 'soniox', 'gemini', 'openai']],
+  ])('puts the M5 before an older order with Soniox first, and keeps the rest of it: %j', (speech, onTailnet) => {
+    const preferences = stored({ ...legacy, speech });
+    expect(preferences.speechChosen).toBe(false);
+    expect(resolveSpeechOrder(preferences, true)).toEqual(onTailnet);
+    expect(resolveSpeechOrder(preferences, false)).toEqual(speech);
+    saveProviderPreferences({ ...preferences, guidance: 'synthetic' });
+    expect(readProviderPreferences()).toMatchObject({ speech, speechChosen: false });
   });
 
   it('is never saved as the order it resolved to', () => {
