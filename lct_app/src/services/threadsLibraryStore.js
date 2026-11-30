@@ -130,13 +130,15 @@ export async function getThreadsLibraryRecordByDriveFileId(fileId) {
   return record;
 }
 
+/** `options` may be a function: it is asked when this save's turn comes, so it knows how the saves before it ended. */
 export async function rememberThreadsArtifact(bundle, options = {}) {
   const validated = validateThreadsArtifact(bundle);
-  const provisional = buildThreadsLibraryRecord(validated, options);
+  const { id } = buildThreadsLibraryRecord(validated);
   // Read and written in one transaction, so a save in another tab is wholly before this one or wholly after.
   const record = await writeInOrder(async (store) => {
-    const existing = await readRecord(store, provisional.id);
-    const next = buildThreadsLibraryRecord(validated, { ...options, existing });
+    const existing = await readRecord(store, id);
+    const given = typeof options === "function" ? options() : options;
+    const next = buildThreadsLibraryRecord(validated, { ...given, existing });
     await requestToPromise(store.put(next));
     return next;
   });
