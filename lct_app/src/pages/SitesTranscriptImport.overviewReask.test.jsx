@@ -231,6 +231,7 @@ it('says the overview did not finish, at 0%, when a refused overview is refused 
   expect(text()).toMatch(/Stopped before the overview finished\./);
   expect(percent()).toBe('0');
   expect(text()).not.toMatch(/Streamed by second|Live nodes emerging/);
+  expect(text()).toMatch(/Overview failed again after .*refused overview/);
   expect(host.querySelector('[data-testid="spatial-landscape"]')).toBeNull();
   expect(bundles).not.toHaveBeenCalled();
 });
