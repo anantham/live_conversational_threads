@@ -1,3 +1,12 @@
+## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
+
+- **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.
+- **The check matches the server's wording (OPEN, small).** It looks for FluidAudio's "Must be at least … ms" in the error text, because the reply has no error code. If the wording changes, the false gap comes back; nothing is hidden. A code in the server's reply would be better, the next time that server is changed.
+- **The 0.5 s and 0.1 s limits were measured in Chromium only (OPEN, small).** A browser whose recorder runs further ahead of its audio would still show the false gap; one that returns almost no audio for a slice under 0.5 s would lose it without a message.
+- **An empty slice the server heard nobody in is not reported (OPEN, older).** Parakeet drops some speech without its diarizer noticing either. The live-text engine (#291) is the remedy; a page built before it still gets Parakeet's text.
+- **The canvas offers "Try again" when the attempt limit is used up (OPEN, not from this change).** "Last map did not finish · Try again" and the popover's "Map generation did not complete" read the same for a 429 that retrying cannot clear; the reason is only in the map panel. Seen on 2026-11-30 on a local preview with a lifetime cap of 30, by elimination (its counter cannot be read).
+- **Parakeet may invent a word for near-silence (OPEN, older).** Half a second of synthetic noise came back as one word, marked or not: with an empty live-text reply the server falls back to Parakeet's words.
+
 ## 2026-11-30 — Left open by imports without Soniox (branch `fix/import-without-soniox-4h`)
 
 - **OpenAI, Gemini and OpenRouter refuse long files instead of splitting them (OPEN, second change).** Speaker labels restart in each piece, so joined pieces must say "not identified" rather than reuse a number, and a missing piece must not pass for a whole transcript.
@@ -33,7 +42,7 @@ Confirmed by the second fresh Claude review (it read `eb2e63d4`; reported by the
 Found while fixing that review's findings, left as it is:
 
 - A run stopped before any overview (by an error or a cancel in the first call, or while a refused overview is asked again) keeps the names that call streamed in "Live nodes emerging" and on the draft canvas, beside "Stopped before the overview finished" (checked by reading; the first-call case is already on `main`). A test pins the first-call case as it is. **Narrowed 2026-11-30:** an overview that is refused twice no longer leaves its names. A re-ask of a refused overview that ends in a provider error, a cut-off reply or a cancel still does; tests pin those as they are.
-- **A finished map can reach the page after the panel is gone, in a window of 4 microtasks (OPEN, owner decision; reproduced; already on `main`).** `publishBundle(result.bundle)` in `SitesTranscriptImport.jsx` is not behind the run-id check that the partial maps have. Unmounting at microtask 0 to 60 after the last detail reply published the finished map at 4 of 61 timings (3 to 6); with `if (runIdRef.current === runId)` before it, at none. Unmounting by a timer, as a click is, gave 0 of 40. Found by free OpenRouter models (`nemotron-3.5-lightning`, `particle-1`), confirmed with a probe.
+- **Fixed 2026-11-30 (owner: "Yes, fix it"): a finished map could reach the page after the panel was gone, in a window of 4 microtasks (reproduced; already on `main`).** Kept as found: `publishBundle(result.bundle)` in `SitesTranscriptImport.jsx` is not behind the run-id check that the partial maps have. Unmounting at microtask 0 to 60 after the last detail reply published the finished map at 4 of 61 timings (3 to 6); with `if (runIdRef.current === runId)` before it, at none. Unmounting by a timer, as a click is, gave 0 of 40. Found by free OpenRouter models (`nemotron-3.5-lightning`, `particle-1`), confirmed with a probe.
 
 Reported by the first reviewer, not checked for this entry:
 
@@ -3699,3 +3708,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** "If a provider refuses a request, the same content goes to the next one listed." The Worker does that only for HTTP 401, 403, 404 and 429 (`providerFallback`, `sites/openRouter.js`), passes over routes that share a refused key, and on the Site's key may try another model of the same provider, which the sentence does not name. Reported by Codex (commit hook), read in the code here, not run.
 - **Impact:** a person agrees to something close to, but not exactly, what happens. `main` said nothing about it before. Not a blocker.
 - **Next step:** owner's wording. The sentence could say "may go to another listed provider or model".
+
+## 2026-11-30 — A sliver left by a microphone that ends by itself is still reported as a gap (review of PR #304; OPEN, minor)
+
+- **What:** when the track ends (unplugged, permission withdrawn) the browser stops the recorder itself, so `recordedMs` is never set. If that slice is under 300 ms and the server refuses it, it is retried and counted as a gap, as before #304. Found by Grok, read in the code, not run.
+- **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
+- **Next step:** if it bothers anyone, take the time in the `ended` handler.

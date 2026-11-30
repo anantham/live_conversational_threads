@@ -386,6 +386,48 @@ it('gives the page no map for an overview that arrives after the panel is gone',
   expect(bundles).not.toHaveBeenCalled();
 });
 
+// A whole run: the first overview covers every turn, and its one detail call is answered by the returned function.
+const detailText = (src, topics) => JSON.stringify({ hierarchy_format: 'detail-ranges-v1', edges: [], boundary_notes: [], nodes: [
+  ...topics.map(t => ({ id: `${t.id}-idea`, semantic_level: 2, semantic_type: 'idea', node_name: t.node_name, summary: '', source_range: null,
+    parent_id: { semantic_level: 3, id: t.id }, secondary_parent_ids: [] })),
+  ...src.finalTokens.map((_, i) => ({ id: `c${i}`, semantic_level: 1, semantic_type: 'chunk', node_name: `Chunk ${i}`, summary: '', source_range: { from: u(i + 1), to: u(i + 1) },
+    parent_id: { semantic_level: 2, id: `${topics[Math.min(i, topics.length - 1)].id}-idea` }, secondary_parent_ids: [] }))] });
+async function wholeRun() {
+  let answer;
+  const overviewCall = generate.getMockImplementation();
+  generate.mockImplementation((src, signal, r, guidance, context) => (context.task !== 'detail' ? overviewCall(src, signal, r, guidance, context)
+    : new Promise(resolve => { answer = () => resolve({ ...recordingThreadsFromGeneratedText(src, detailText(src, context.topics), context), backend: 'anthropic', model: 'claude-synthetic' }); })));
+  firstOutcome = () => reply(COVERING);
+  await begin();
+  await reask();
+  bundles.mockClear();
+  return async () => { await act(async () => answer()); await tick(0); };
+}
+const detailed = bundle => bundle.graph_data.some(n => n.semantic_level === 1);
+
+it('gives the page the finished map: with the last detail, when done, and as the result', async () => {
+  const answer = await wholeRun();
+  await answer();
+  expect(bundles.mock.calls.map(([bundle]) => detailed(bundle))).toEqual([true, true, true]);
+  expect(epistemic).toHaveBeenCalledTimes(1);
+});
+
+// The panel can go between any two of those three. Nothing may reach the page after that, the result included.
+it.each([1, 2])('gives the page nothing more when the panel goes as map %i of 3 arrives', async when => {
+  const answer = await wholeRun();
+  bundles.mockImplementation(() => { if (bundles.mock.calls.length === when) root.unmount(); });
+  await answer();
+  expect(bundles).toHaveBeenCalledTimes(when);
+  expect(epistemic).not.toHaveBeenCalled();
+});
+
+it('gives the page no finished map when the last detail is answered after the panel is gone', async () => {
+  const answer = await wholeRun();
+  act(() => root.render(null));
+  await answer();
+  expect(bundles).not.toHaveBeenCalled();
+});
+
 // Only a replacement starts the canvas afresh. The first overview takes over the canvas that streamed names opened.
 it('keeps the view chosen on the canvas while names stream when the first overview arrives', async () => {
   let answer;
