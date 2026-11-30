@@ -1,3 +1,8 @@
+## 2026-11-30 07:56 IST — #292 brought up to date with `main` (Claude Code)
+
+- Owner: "Yes, update them". Merge `037df519` (main `82c00b73`). `main` had replaced Swifter's connection loop with its own and hard-coded background priority in it, so taking `main`'s side would have dropped this fix without a conflict left to see. The accept thread and the request queue are now user-initiated.
+- Evidence [instrument]: stack samples of two loopback copies serving two callers: `main` unchanged, background-qos; this branch, user-initiated-qos. check_upload_safety 42/42. No independent review.
+
 ## 2026-11-29 19:03 IST — Consolidation: `codex/anthropic-sites` `bcba7a5d` merged; seventh review and the fixes it led to
 
 - **Merged at the owner's word ("Yes, merge them"), `d42edcb4`:** `22cc8b2d` (shared USD budget, audio import through a personal OpenRouter key) and `bcba7a5d` (live speaker tracking and an opt-in voice-vector export in the M5 speech server). Conflicts in `sites/openRouter.js`, `hooks/useAudioImport.js` and `cloud/m5TailnetLiveSession.js` were resolved by hand. Two defects would have stopped a publish from `main`: `sites/sharedBudget.js` was missing from the list of files the release export copies, and migration 0021 had been written by hand with a snapshot that did not follow the previous one, so the next generated migration would have dropped its table. It is regenerated from `db/schema.ts` (`effbb76d`) and packaging now refuses a snapshot chain that does not link up.
