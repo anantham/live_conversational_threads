@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /*
  * Test intent: transcribing a saved conversation again replaces it for good, so
  * - the control says what it does in words, not only as an icon;
- * - pressing it asks first, and the question names what is lost and that there is no undo;
+ * - pressing it asks first, and the question names what is lost, that there is no undo, and that an export is no full copy;
  * - approving a revision asks the same, before anything is sent, and says the revised text is not applied;
  * - without a yes nothing is sent, whether by the first press or a later one, and the revision stays;
  * - with a yes the same calls go out as before, once;
@@ -106,6 +106,12 @@ describe("ViewConversation: transcribing again", () => {
     expect(asked).toHaveLength(2);
     expect(sent()).toEqual([0, 0, 0]);
     expect(container.textContent).toContain("Revised transcript pending review");
+  });
+
+  it.each([["Re-transcribe"], ["Approve"]])("%s does not offer an export as a full copy", async (label) => {
+    await press(label);
+    expect(asked[0]).toContain("An export keeps the words and the map only");
+    expect(asked[0]).toContain("Only a database backup keeps everything");
   });
 
   it("says that the revised text is not applied", async () => {

@@ -41,8 +41,8 @@ Deprecated compatibility endpoint; returns HTTP `410` with guidance to use `/ws/
 
 ## Calls That Overwrite
 
-These replace or remove what is stored, at once. None takes a snapshot and none can be undone: export the conversation
-or back up the database first. "Map" is the nodes and the links between them. Removing the map also removes the analyses
+These replace or remove what is stored, at once. None takes a snapshot and none can be undone. Only a database backup
+keeps everything: the `.threads` export holds the words and the map, without the analyses, participants or edit history. "Map" is the nodes and the links between them. Removing the map also removes the analyses
 tied to its nodes, unless the table says otherwise.
 
 | Call | Replaced or removed | Kept |

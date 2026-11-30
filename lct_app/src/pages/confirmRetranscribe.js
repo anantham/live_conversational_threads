@@ -8,7 +8,7 @@ const LOST = [
 ].join("\n");
 
 const ask = (intro) =>
-  window.confirm(`${intro}\n\n${LOST}\n\nThere is no undo. The recording is kept. For a copy, cancel and export first.`);
+  window.confirm(`${intro}\n\n${LOST}\n\nThere is no undo. The recording is kept. An export keeps the words and the map only. Only a database backup keeps everything.`);
 
 export const confirmRetranscribe = () =>
   ask("Transcribe this conversation again from its recording? This replaces, for good:");
