@@ -1,8 +1,9 @@
 // Test intent: lct_app/tests/intent/glance-detail-generation.md. All source is synthetic.
 import { describe, expect, it, vi } from 'vitest';
 import { recordingThreadsFromGeneratedText } from './openRouterGeneration.js';
-import { detailPacing, expandTopicDetail, retryGuidance, runGlanceDetailPipeline } from './glanceDetailPipeline.js';
+import { coverageGuidance, detailPacing, expandTopicDetail, retryGuidance, runGlanceDetailPipeline } from './glanceDetailPipeline.js';
 import { generateOrderedRecordingMap } from './openRouterClient.js';
+import { invalidCompletionDetails } from '../../../sites/openRouter.js';
 import { readSitesCostEntries, summarizeSitesCosts } from './sitesCostStore.js';
 
 const texts = ['Welcome to the show.', 'I grew up by the sea.', 'Tell me more.', 'Boats every morning.',
@@ -643,4 +644,621 @@ it('files the overview and every detail call of one conversation under that conv
     expect(detailIds.length).toBeGreaterThan(1);
     expect(detailIds.every(id => /^synthetic-glance-s\d+$/.test(id))).toBe(true);
   } finally { vi.unstubAllGlobals(); }
+});
+
+// The glance step re-asks once: a refused overview with the rule named, an accepted overview that leaves
+// turns in no topic with those turns named (finer-maps study 2026-11-27: 3 of 10 valid glances left the
+// introduction out; 2 of 17 glance calls were refused at hierarchy and failed the whole map).
+describe('glance re-ask', () => {
+  const refusal = () => Object.assign(new Error('refused overview'), { code: 'invalid_completion', validationStage: 'hierarchy', validationRule: 'parent_missing' });
+  // The overview without its introduction topic: turn 1 is in no topic.
+  const noIntro = () => {
+    const reply = JSON.parse(skeletonReply());
+    reply.nodes = reply.nodes.filter(n => n.id !== 'intro');
+    return JSON.stringify(reply);
+  };
+  // Answers each overview call with the next scripted step (a reply builder, or an error to throw).
+  const scriptedGlance = steps => {
+    let n = 0;
+    const replies = [];
+    const inner = fakeModel({ skeleton: () => replies.at(-1)() });
+    return vi.fn(async (...args) => {
+      if (args[4].task === 'skeleton') {
+        const step = steps[n++];
+        if (step instanceof Error || typeof step === 'object') throw step;
+        replies.push(step);
+      }
+      return inner(...args);
+    });
+  };
+  const tasks = generate => generate.mock.calls.map(c => c[4].task);
+  const gapTopic = bundle => bundle.graph_data.find(n => n.semantic_level === 3 && n.generated_gap);
+  // A cancelled wait rejects at once. One that is still waiting gives an assertion to fail on, not the test's own timeout.
+  const promptly = promise => Promise.race([promise, new Promise(resolve => setTimeout(resolve, 1_000, 'still waiting after 1 s'))]);
+
+  it('re-asks an overview that leaves turns in no topic, naming them, and keeps the covering reply', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([noIntro, skeletonReply]);
+    const progress = [];
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, guidance: 'Owner note.', onProgress: e => progress.push(e) });
+    expect(tasks(generate)).toEqual(['skeleton', 'skeleton', 'detail']);
+    expect(generate.mock.calls[0][3]).toBe('Owner note.');
+    expect(generate.mock.calls[1][3]).toMatch(/^Owner note\.\nYour previous overview left 1 utterance in no topic: utterance-0001\. /);
+    expect(gapTopic(bundle)).toBeUndefined();
+    expect(evidence(bundle, '3:intro')).toEqual([u(1)]);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+    expect(progress.some(e => e.phase === 'log' && /left 1 turn in no topic \(utterance-0001\); asking once more/.test(e.entry.text))).toBe(true);
+  });
+
+  it('keeps the placeholder topic when the re-ask still leaves the turns out, and asks only once', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([noIntro, noIntro]);
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0 });
+    expect(tasks(generate)).toEqual(['skeleton', 'skeleton', 'detail']);
+    expect(gapTopic(bundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+  });
+
+  it('keeps the first overview, placeholder and all, when the coverage re-ask fails', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([noIntro, new Error('provider down')]);
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0 });
+    expect(tasks(generate)).toEqual(['skeleton', 'skeleton', 'detail']);
+    expect(gapTopic(bundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+  });
+
+  it('re-asks a refused overview once, naming the rule, and builds the map', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([refusal(), skeletonReply]);
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0 });
+    expect(tasks(generate)).toEqual(['skeleton', 'skeleton', 'detail']);
+    expect(generate.mock.calls[1][3]).toMatch(/^Your previous overview was refused at hierarchy\/parent_missing\. Fix exactly that: every parent_id/);
+    expect(evidence(bundle, '3:sea')).toEqual([u(2), u(3), u(4), u(7), u(8)]);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+  });
+
+  it('fails the map when the re-asked overview is refused again, and never re-asks a provider failure', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const twice = scriptedGlance([refusal(), refusal()]);
+    await expect(runGlanceDetailPipeline({ source, routes: [], generate: twice, intervalMs: 0 })).rejects.toThrow('refused overview');
+    expect(tasks(twice)).toEqual(['skeleton', 'skeleton']);
+    const provider = scriptedGlance([new Error('provider down')]);
+    await expect(runGlanceDetailPipeline({ source, routes: [], generate: provider, intervalMs: 0 })).rejects.toThrow('provider down');
+    expect(tasks(provider)).toEqual(['skeleton']);
+    const truncated = scriptedGlance([Object.assign(refusal(), { stopReason: 'max_tokens' })]);
+    await expect(runGlanceDetailPipeline({ source, routes: [], generate: truncated, intervalMs: 0 })).rejects.toThrow('refused overview');
+    expect(tasks(truncated)).toEqual(['skeleton']);
+  });
+
+  it('spends one re-ask per overview: a re-asked overview that leaves turns out is not asked a third time', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([refusal(), noIntro]);
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0 });
+    expect(tasks(generate)).toEqual(['skeleton', 'skeleton', 'detail']);
+    expect(gapTopic(bundle).source_ref.utterance_ids).toEqual([u(1)]);
+  });
+
+  it('starts a re-ask, and its retry after an admission refusal, no sooner than the pacing interval after the previous call', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const admission = Object.assign(new Error('limit'), { status: 429 });
+    const generate = scriptedGlance([refusal(), admission, skeletonReply]);
+    const starts = [];
+    const timed = vi.fn(async (...args) => { if (args[4].task === 'skeleton') starts.push(Date.now()); return generate(...args); });
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate: timed, intervalMs: 60, admissionRetryMs: 1, admissionBudgetMs: 5 });
+    expect(starts).toHaveLength(3);
+    // Timer jitter allowance of a few milliseconds below the 60 ms interval.
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(55);
+    expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(55);
+    // The admission retry still carries the re-ask note: nothing was spent on the refused admission.
+    expect(timed.mock.calls[2][3]).toMatch(/refused at hierarchy\/parent_missing/);
+    expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+  });
+
+  // Overviews that leave out different turns: intro + turn 7, turn 7 alone, or the budget topic (turns 5-6).
+  const withoutSeven = build => () => build().replace('{"from":"utterance-0007","to":"utterance-0008"}', '{"from":"utterance-0008","to":"utterance-0008"}');
+  const noBudget = () => {
+    const reply = JSON.parse(skeletonReply());
+    reply.nodes = reply.nodes.filter(n => n.id !== 'money' && n.id !== 'work');
+    return JSON.stringify(reply);
+  };
+
+  it('keeps a re-ask that leaves fewer turns out, with the rest under the placeholder', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([withoutSeven(noIntro), withoutSeven(skeletonReply)]);
+    expect(withoutSeven(skeletonReply)()).not.toBe(skeletonReply());
+    // The kept overview itself (detail would refile turn 7 under its neighbouring topic).
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, detail: 'none' });
+    expect(generate.mock.calls[1][3]).toMatch(/left 2 utterances in no topic: utterance-0001, utterance-0007\. /);
+    expect(gapTopic(bundle).source_ref.utterance_ids).toEqual([u(7)]);
+    expect(evidence(bundle, '3:intro')).toEqual([u(1)]);
+  });
+
+  it('keeps the first overview when the re-ask leaves as many turns out (other turns) or more', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const tie = scriptedGlance([noIntro, withoutSeven(skeletonReply)]);
+    expect(gapTopic((await runGlanceDetailPipeline({ source, routes: [], generate: tie, intervalMs: 0 })).bundle).source_ref.utterance_ids).toEqual([u(1)]);
+    const worse = scriptedGlance([noIntro, noBudget]);
+    const progress = [];
+    const { bundle } = await runGlanceDetailPipeline({ source, routes: [], generate: worse, intervalMs: 0, onProgress: e => progress.push(e) });
+    expect(gapTopic(bundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(progress.some(e => e.phase === 'log' && /second overview left 2 turns in no topic \(1 before\); keeping the first, with 1 turn under/.test(e.entry.text))).toBe(true);
+  });
+
+  it('waits the admission backoff before retrying a glance refused at admission, and gives up after the budget', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const admission = () => Object.assign(new Error('limit'), { status: 429 });
+    const starts = [];
+    const generate = scriptedGlance([admission(), skeletonReply]);
+    const timed = vi.fn(async (...args) => { if (args[4].task === 'skeleton') starts.push(Date.now()); return generate(...args); });
+    await runGlanceDetailPipeline({ source, routes: [], generate: timed, intervalMs: 0, admissionRetryMs: 50, admissionBudgetMs: 50 });
+    expect(starts).toHaveLength(2);
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(45);
+    // Budget of 3 ms with 1 ms steps: retries at 1, 2 ms, then the third refusal fails the map.
+    const always = scriptedGlance([admission(), admission(), admission(), admission()]);
+    await expect(runGlanceDetailPipeline({ source, routes: [], generate: always, intervalMs: 0, admissionRetryMs: 1, admissionBudgetMs: 3 })).rejects.toThrow('limit');
+    expect(tasks(always)).toEqual(['skeleton', 'skeleton', 'skeleton']);
+  });
+
+  it('rejects on a cancel during the first call or a re-ask, logging no failure and starting no further call', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const cancelled = () => new DOMException('Aborted', 'AbortError');
+    for (const first of [noIntro, refusal()]) {
+      const progress = [];
+      const generate = scriptedGlance([first, cancelled()]);
+      const error = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, onProgress: e => progress.push(e) }).catch(e => e);
+      expect(error.name).toBe('AbortError');
+      expect(tasks(generate)).toEqual(['skeleton', 'skeleton']);
+      expect(progress.some(e => e.phase === 'log' && e.entry.level === 'error')).toBe(false);
+    }
+    // Cancelled during the first call: no re-ask and no failure entry either.
+    const progress = [];
+    const firstCall = scriptedGlance([cancelled()]);
+    expect((await runGlanceDetailPipeline({ source, routes: [], generate: firstCall, intervalMs: 0, onProgress: e => progress.push(e) }).catch(e => e)).name).toBe('AbortError');
+    expect(tasks(firstCall)).toEqual(['skeleton']);
+    expect(progress.some(e => e.phase === 'log' && e.entry.level === 'error')).toBe(false);
+    // Cancelled while waiting out the pacing gap before the re-ask: no second call is made.
+    const controller = new AbortController();
+    const waiting = scriptedGlance([refusal(), skeletonReply]);
+    const run = runGlanceDetailPipeline({ source, routes: [], generate: waiting, intervalMs: 60_000, signal: controller.signal }).catch(e => e);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    controller.abort();
+    expect(await promptly(run)).toMatchObject({ name: 'AbortError' });
+    expect(tasks(waiting)).toEqual(['skeleton']);
+    // Cancelled while waiting out an admission backoff: no further call is made.
+    const backoff = new AbortController();
+    const refusedAdmission = scriptedGlance([Object.assign(new Error('limit'), { status: 429 }), skeletonReply]);
+    const held = runGlanceDetailPipeline({ source, routes: [], generate: refusedAdmission, intervalMs: 0, admissionRetryMs: 60_000, signal: backoff.signal }).catch(e => e);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    backoff.abort();
+    expect(await promptly(held)).toMatchObject({ name: 'AbortError' });
+    expect(tasks(refusedAdmission)).toEqual(['skeleton']);
+  });
+
+  it('paces a coverage re-ask from the previous call\'s start, as detail calls are paced', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const generate = scriptedGlance([noIntro, skeletonReply]);
+    const starts = [];
+    // Each overview call takes 80 ms: paced from its start the re-ask begins ~100 ms later, from its end ~180 ms.
+    const slow = vi.fn(async (...args) => {
+      if (args[4].task === 'skeleton') { starts.push(Date.now()); await new Promise(resolve => setTimeout(resolve, 80)); }
+      return generate(...args);
+    });
+    await runGlanceDetailPipeline({ source, routes: [], generate: slow, intervalMs: 100 });
+    expect(starts).toHaveLength(2);
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(95);
+    expect(starts[1] - starts[0]).toBeLessThan(160);
+  });
+
+  it('rejects with an AbortError when a cancelled call rejects with something else', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const generate = vi.fn(async () => { controller.abort(); throw new TypeError('network error'); });
+    const error = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, signal: controller.signal }).catch(e => e);
+    expect(error.name).toBe('AbortError');
+  });
+
+  // The first accepted overview reaches the page before its coverage re-ask, which can wait minutes.
+  const recorded = (generate, over = {}) => {
+    const events = [];
+    const run = runGlanceDetailPipeline({ source, routes: [], intervalMs: 0, title: 'Given title', mediaRefs: [{ id: 'm' }], meetingMetadata: { code: 'x' },
+      onProgress: e => events.push(e),
+      generate: async (...args) => { events.push({ phase: 'CALL', task: args[4].task, topics: (args[4].topics || []).map(t => t.id) }); return generate(...args); }, ...over });
+    return { events, run };
+  };
+  const skeletons = events => events.filter(e => e.phase === 'skeleton');
+  // Skeleton events and calls, in order: [first overview call, first skeleton, re-ask call, ...].
+  const order = events => events.filter(e => ['CALL', 'skeleton', 'overview_kept'].includes(e.phase)).map(e => (e.phase === 'CALL' ? e.task + ' call' : e.phase));
+  const topicIds = bundle => bundle.graph_data.filter(n => n.semantic_level === 3).map(n => n.id);
+
+  it('shows the first accepted overview before the coverage re-ask starts, with the usual fields', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const { events, run } = recorded(scriptedGlance([noIntro, skeletonReply]), { detail: 'none' });
+    const { bundle } = await run;
+    expect(order(events)).toEqual(['skeleton call', 'skeleton', 'skeleton call', 'skeleton']);
+    const [first, second] = skeletons(events);
+    expect(gapTopic(first.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(first).toMatchObject({ backend: 'anthropic', model: 'claude-synthetic', reasking: true,
+      partialBundle: { conversation_title: 'Given title', media_refs: [{ id: 'm' }], meeting_metadata: { code: 'x' },
+        built_by: [{ backend: 'anthropic', model: 'claude-synthetic' }], glossary: [{ canonical: 'Mirela', variants: ['Mirella', 'Mireya'] }] } });
+    expect(Object.keys(first.partialBundle).sort()).toEqual(Object.keys(second.partialBundle).sort());
+    expect(second.replaces).toBe(true);
+    // Only the re-ask's own call is marked, so the page can tell it from the first reading.
+    expect(events.filter(e => e.phase === 'glance').map(e => Boolean(e.reasking))).toEqual([false, true]);
+    expect(second.partialBundle).toBe(bundle);
+    expect(gapTopic(bundle)).toBeUndefined();
+  });
+
+  it('starts detail only after the re-ask settles, on the kept second overview, with nothing left of the first', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    // The first overview names its sea topic differently, so anything built on it would show.
+    const firstReply = () => noIntro().replaceAll('"id":"sea"', '"id":"ocean"');
+    const { events, run } = recorded(scriptedGlance([firstReply, skeletonReply]));
+    const { bundle } = await run;
+    expect(order(events)).toEqual(['skeleton call', 'skeleton', 'skeleton call', 'skeleton', 'detail call']);
+    expect(topicIds(skeletons(events)[0].partialBundle)).toContain('3:ocean');
+    expect(events.find(e => e.phase === 'CALL' && e.task === 'detail').topics).toContain('sea');
+    expect(JSON.stringify(bundle)).not.toMatch(/ocean|uncovered-turns/);
+    expect(events.filter(e => e.partialBundle).slice(1).some(e => JSON.stringify(e.partialBundle).includes('ocean'))).toBe(false);
+  });
+
+  it.each([['no better', () => noBudget], ['failed', () => new Error('provider down')]])(
+    'keeps the first overview shown, once and unchanged, when the second reply is %s', async (_what, step) => {
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+      const { events, run } = recorded(scriptedGlance([noIntro, step()]));
+      const { bundle } = await run;
+      expect(order(events)).toEqual(['skeleton call', 'skeleton', 'skeleton call', 'overview_kept', 'detail call']);
+      const shown = skeletons(events)[0].partialBundle;
+      // Until detail changes it, the page is given the very same map again, so nothing re-renders or repeats.
+      const beforeDetail = events.slice(0, events.findIndex(e => e.phase === 'CALL' && e.task === 'detail')).filter(e => e.partialBundle);
+      expect(beforeDetail.length).toBeGreaterThan(1);
+      expect(beforeDetail.every(e => e.partialBundle === shown)).toBe(true);
+      expect(gapTopic(bundle)).toBeDefined();
+      expect(events.filter(e => e.phase === 'log' && /^Overview done/.test(e.entry.text))).toHaveLength(1);
+    });
+
+  it('emits one skeleton, once, for a complete first overview and for a refused overview answered on the re-ask', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    for (const steps of [[skeletonReply], [refusal(), skeletonReply], [refusal(), noIntro]]) {
+      const { events, run } = recorded(scriptedGlance(steps), { detail: 'none' });
+      const { bundle } = await run;
+      expect(skeletons(events)).toEqual([{ phase: 'skeleton', partialBundle: bundle, backend: 'anthropic', model: 'claude-synthetic' }]);
+      expect(events.some(e => e.phase === 'overview_kept' || e.reasking || e.replaces)).toBe(false);
+    }
+  });
+
+  const admissionRefusal = () => Object.assign(new Error('limit'), { status: 429 });
+  it.each([
+    ['the pacing wait', [noIntro, skeletonReply], { intervalMs: 60_000 }, 1],
+    ['the admission backoff', [noIntro, admissionRefusal(), skeletonReply], { admissionRetryMs: 60_000 }, 2],
+    ['the call itself', [noIntro, 'hang'], {}, 2],
+    ['the call itself, when it still answers', [noIntro, 'late'], {}, 2],
+  ])('a cancel during %s keeps the first overview and rejects quietly', async (_when, steps, over, calls) => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const scripted = scriptedGlance(steps.map(s => (s === 'late' ? skeletonReply : s)));
+    let overviewCalls = 0;
+    const { events, run } = recorded(async (...args) => {
+      overviewCalls += 1;
+      const step = steps[overviewCalls - 1];
+      if (step === 'hang') return new Promise((_, reject) => args[1].addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }));
+      if (step === 'late') await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
+      return scripted(...args);
+    }, { signal: controller.signal, detail: 'none', ...over });
+    const settled = run.catch(e => e);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(overviewCalls).toBe(calls);
+    expect(skeletons(events)).toHaveLength(1);
+    controller.abort();
+    const error = await promptly(settled);
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(error.partialBundle).toBe(skeletons(events)[0].partialBundle);
+    expect(gapTopic(error.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+    expect(skeletons(events)).toHaveLength(1);
+    expect(events.some(e => e.phase === 'log' && e.entry.level === 'error')).toBe(false);
+    expect(events.some(e => e.phase === 'log' && /^Overview done|second overview/.test(e.entry.text))).toBe(false);
+    expect(events.filter(e => e.phase === 'CALL')).toHaveLength(calls);
+  });
+
+  // A reply can still arrive after the cancel. `steps` are the replies of one run's overview calls; the last one waits for it.
+  const answeredLate = async (steps, over) => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const scripted = scriptedGlance(steps.map(make => make()));
+    let calls = 0;
+    const { events, run } = recorded(async (...args) => {
+      calls += 1;
+      if (calls === steps.length) await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
+      return scripted(...args);
+    }, { signal: controller.signal, admissionRetryMs: 1, ...over });
+    const settled = run.catch(e => e);
+    await vi.waitFor(() => expect(calls).toBe(steps.length));
+    controller.abort();
+    const error = await promptly(settled);
+    expect(error).toMatchObject({ name: 'AbortError' });
+    // Nothing is sent after the cancel, and it is not reported as a failure.
+    expect(events.filter(e => e.phase === 'CALL')).toHaveLength(steps.length);
+    expect(events.some(e => ['overview_kept', 'done', 'detail'].includes(e.phase))).toBe(false);
+    expect(events.some(e => e.phase === 'log' && (e.entry.level === 'error' || /^Detail plan|in no topic/.test(e.entry.text)))).toBe(false);
+    return { events, error };
+  };
+  const full = () => skeletonReply, partly = () => noIntro;
+  const coreless = () => () => {
+    const reply = JSON.parse(skeletonReply());
+    for (const n of reply.nodes) if (n.semantic_level === 3) n.salience = 'supporting';
+    return JSON.stringify(reply);
+  };
+
+  // An overview-only run was stopped: the reply is not used, or the run would end as if it had not been cancelled.
+  it.each([
+    ['the first call', [full]], ['the first call, with turns left out', [partly]], ['the refusal re-ask', [refusal, full]],
+    ['the first call after an admission wait', [admissionRefusal, full]],
+  ])('an overview-only run does not use a reply to %s that arrives after the cancel', async (_call, steps) => {
+    const { events, error } = await answeredLate(steps, { detail: 'none' });
+    expect(error.partialBundle).toBeUndefined();
+    expect(skeletons(events)).toEqual([]);
+    expect(events.some(e => e.partialBundle || (e.phase === 'log' && /^Overview done/.test(e.entry.text)))).toBe(false);
+  });
+
+  // With detail on it is paid for and usable as a stopped run's partial map, so it is shown once and kept.
+  it.each([
+    ['the first call', 'all', [full]], ['the first call', 'core', [full]], ['the first call, with no core topic', 'core', [coreless]],
+    ['the first call, with turns left out', 'all', [partly]], ['the refusal re-ask', 'all', [refusal, full]],
+    ['the refusal re-ask, with turns left out', 'all', [refusal, partly]],
+    ['the first call after an admission wait', 'all', [admissionRefusal, full]],
+  ])('a reply to %s that arrives after the cancel is kept as the partial map (detail: %s)', async (_call, detail, steps) => {
+    const { events, error } = await answeredLate(steps, { detail, title: 'Given title' });
+    expect(skeletons(events)).toEqual([{ phase: 'skeleton', partialBundle: error.partialBundle, backend: 'anthropic', model: 'claude-synthetic' }]);
+    expect(error.partialBundle.conversation_title).toBe('Given title');
+    expect(error.partialBundle.graph_data.some(n => n.id === '3:sea')).toBe(true);
+    const gap = gapTopic(error.partialBundle);
+    if (steps.at(-1) === partly) expect(gap.source_ref.utterance_ids).toEqual([u(1)]); else expect(gap).toBeUndefined();
+    expect(events.filter(e => e.phase === 'log' && /^Overview done/.test(e.entry.text))).toHaveLength(1);
+  });
+
+  it.each(['all', 'core', 'none'])('a coverage re-ask answered after the cancel changes nothing: the first overview is kept (detail: %s)', async detail => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const scripted = scriptedGlance([noIntro, skeletonReply]);
+    let calls = 0;
+    const { events, run } = recorded(async (...args) => {
+      calls += 1;
+      if (calls === 2) await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
+      return scripted(...args);
+    }, { signal: controller.signal, detail });
+    const settled = run.catch(e => e);
+    await vi.waitFor(() => expect(calls).toBe(2));
+    controller.abort();
+    const error = await promptly(settled);
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(skeletons(events)).toHaveLength(1);
+    expect(error.partialBundle).toBe(skeletons(events)[0].partialBundle);
+    expect(gapTopic(error.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+  });
+
+  // A call is never started for a cancelled run, also by a `generate` that would not look at the signal.
+  it('starts no call when the run is cancelled before it', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const already = new AbortController();
+    already.abort();
+    const before = recorded(scriptedGlance([skeletonReply]), { signal: already.signal });
+    expect((await before.run.catch(e => e)).name).toBe('AbortError');
+    expect(before.events).toEqual([]);
+    // Cancelled by the page while it handles the event just before the re-ask, with no pacing gap to wait in.
+    for (const [first, at] of [[refusal(), 'glance_refused'], [noIntro, 'skeleton']]) {
+      const controller = new AbortController();
+      const generate = scriptedGlance([first, skeletonReply]);
+      const seen = [];
+      const error = await runGlanceDetailPipeline({ source, routes: [], generate, intervalMs: 0, signal: controller.signal,
+        onProgress: e => { seen.push(e.phase); if (e.phase === at) controller.abort(); } }).catch(e => e);
+      expect(error.name).toBe('AbortError');
+      expect(tasks(generate)).toEqual(['skeleton']);
+      expect(seen.filter(phase => phase === 'glance')).toHaveLength(1);
+    }
+  });
+
+  // The step's time is the whole step: its waits, its refused calls and its re-ask, not the last call alone.
+  it.each([
+    ['one call', [skeletonReply], 2],
+    ['a wait for admission', [admissionRefusal(), skeletonReply], 5],
+    ['a refusal and its re-ask', [refusal(), skeletonReply], 10],
+    ['a re-ask that replaced the first', [noIntro, skeletonReply], 10],
+    ['a re-ask that was no better', [noIntro, noIntro], 10],
+    ['a re-ask that failed', [noIntro, new Error('provider down')], 10],
+  ])('times the whole overview step, with %s', async (_what, steps, expected) => {
+    const done = [];
+    vi.spyOn(console, 'info').mockImplementation((name, details) => { if (/glance done$/.test(name)) done.push(details.ms); });
+    vi.useFakeTimers();
+    try {
+      const scripted = scriptedGlance(steps);
+      // Every call takes 2 s; the pacing gap is 8 s from the previous start, shortened to 3 s for the admission case.
+      const { events, run } = recorded(async (...args) => { await new Promise(resolve => setTimeout(resolve, 2_000)); return scripted(...args); },
+        { intervalMs: expected === 5 ? 3_000 : 8_000, admissionRetryMs: 1_000, detail: 'none' });
+      const settled = run.catch(e => e);
+      await vi.runAllTimersAsync();
+      await settled;
+      expect(events.filter(e => e.phase === 'log').map(e => e.entry.text.match(/^Overview done in ([\d.]+ s)/)?.[1]).filter(Boolean)).toEqual([`${expected} s`]);
+      expect(done).toEqual([expected * 1_000]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  // The coverage re-ask has its own admission budget (the first call's refusals do not use it up), and running
+  // out of it keeps the first overview: the map is built, not failed.
+  it('keeps the first overview when the coverage re-ask runs out of its own admission budget', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const begun = Date.now();
+      const starts = [];
+      const scripted = scriptedGlance([admissionRefusal(), admissionRefusal(), noIntro, ...Array.from({ length: 9 }, admissionRefusal)]);
+      // Steps of 1 s, 2 s and 4 s reach the 6 s budget: three retries, so four tries per overview call.
+      const { events, run } = recorded(async (...args) => { if (args[4].task === 'skeleton') starts.push((Date.now() - begun) / 1000); return scripted(...args); },
+        { admissionRetryMs: 1_000, admissionBudgetMs: 6_000 });
+      await vi.runAllTimersAsync();
+      const { bundle } = await run;
+      // First call: refused at 0 and 1 s, answered at 3 s. Re-ask: refused at 3, 4, 6 and 10 s, then no more.
+      expect(starts).toEqual([0, 1, 3, 3, 4, 6, 10]);
+      expect(order(events)).toEqual([...Array(3).fill('skeleton call'), 'skeleton', ...Array(4).fill('skeleton call'), 'overview_kept', 'detail call']);
+      expect(gapTopic(skeletons(events)[0].partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
+      expect(bundle.graph_data.filter(n => n.semantic_level === 1)).toHaveLength(8);
+      const entries = events.filter(e => e.phase === 'log').map(e => e.entry);
+      expect(entries.filter(e => /not admitted yet/.test(e.text)).map(e => e.text.match(/retrying in (\S+ s) \((try \d of \d)\)/).slice(1).join(', ')))
+        .toEqual(['1 s, try 1 of 3', '2 s, try 2 of 3', '1 s, try 1 of 3', '2 s, try 2 of 3', '4 s, try 3 of 3']);
+      expect(entries.some(e => /second overview failed \(limit\); keeping the first, with 1 turn under/.test(e.text))).toBe(true);
+      expect(entries.some(e => e.level === 'error')).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports and waits the rest of the pacing gap when it is longer than the admission backoff', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const begun = Date.now();
+      const starts = [];
+      const scripted = scriptedGlance([admissionRefusal(), skeletonReply]);
+      const { events, run } = recorded(async (...args) => {
+        if (args[4].task === 'skeleton') starts.push((Date.now() - begun) / 1000);
+        await new Promise(resolve => setTimeout(resolve, 2_000)); // the refusal takes 2 s of the 10 s gap
+        return scripted(...args);
+      }, { intervalMs: 10_000, admissionRetryMs: 1_000, admissionBudgetMs: 6_000, detail: 'none' });
+      await vi.runAllTimersAsync();
+      await run;
+      expect(starts).toEqual([0, 10]);
+      expect(events.some(e => e.phase === 'log' && /not admitted yet .*retrying in 8 s \(try 1 of 3\)/.test(e.entry.text))).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('announces each refused overview as it is refused, and no other outcome', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const phases = async steps => {
+      const { events, run } = recorded(scriptedGlance(steps), { detail: 'none', admissionRetryMs: 1, admissionBudgetMs: 3 });
+      await run.catch(() => {});
+      return events.filter(e => ['CALL', 'glance_refused'].includes(e.phase)).map(e => e.phase);
+    };
+    expect(await phases([refusal(), skeletonReply])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([refusal(), refusal()])).toEqual(['CALL', 'glance_refused', 'CALL', 'glance_refused']);
+    expect(await phases([refusal(), new Error('provider down')])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([refusal(), Object.assign(refusal(), { stopReason: 'max_tokens' })])).toEqual(['CALL', 'glance_refused', 'CALL']);
+    expect(await phases([noIntro, refusal()])).toEqual(['CALL', 'CALL']);
+    expect(await phases([new Error('provider down')])).toEqual(['CALL']);
+    expect(await phases([admissionRefusal(), skeletonReply])).toEqual(['CALL', 'CALL']);
+  });
+
+  // The stubs above throw hand-made errors. These run the real browser client, so the fields the pipeline reads
+  // (status, code, validationStage, validationRule, stopReason) are the ones the client really sets. A rejection is
+  // built from a real validator error by the Worker's own function; the other Worker replies are written out here.
+  describe('with the errors the real client builds', () => {
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const sse = body => new Response(`event: stage\ndata: {"stage":"admitted"}\n\nevent: error\ndata: ${JSON.stringify(body)}\n\n`,
+      { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    const rejection = (text, stopReason = 'end_turn') => {
+      let error;
+      try { recordingThreadsFromGeneratedText(source, text, { task: 'skeleton' }); } catch (e) { error = e; }
+      return { code: 'invalid_completion', error: 'No map was saved.', ...invalidCompletionDetails(error, { anthropic: true, maxTokens: 9_000,
+        completion: { stop_reason: stopReason, usage: { input_tokens: 10, output_tokens: 5 } }, response: new Response('') }) };
+    };
+    const noParent = () => skeletonReply().replace('"parent_id":{"semantic_level":4,"id":"life"}', '"parent_id":{"semantic_level":4,"id":"nowhere"}');
+    const rejected = rejection(noParent());
+    const atLimit = () => json(429, { code: 'attempt_limit', error: 'The shared generation limit is reached (the lifetime limit of 9 attempts) or another attempt is starting. Wait before retrying.' });
+    const run = async (steps, over = {}) => {
+      vi.spyOn(console, 'info').mockImplementation(() => {});
+      const requests = [], events = [];
+      vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push(body);
+        const step = steps[requests.length - 1];
+        if (step !== noIntro && step !== skeletonReply) return step();
+        const result = recordingThreadsFromGeneratedText(body.source, step(), { task: body.task });
+        return json(200, { request_id: crypto.randomUUID(), backend: 'anthropic', model: 'claude-synthetic', artifact: result.bundle });
+      }));
+      try {
+        const outcome = await runGlanceDetailPipeline({ source, routes: [{ backend: 'anthropic' }], intervalMs: 0, detail: 'none',
+          admissionRetryMs: 1, admissionBudgetMs: 3, onProgress: e => events.push(e), ...over }).catch(e => e);
+        return { outcome, requests, events, notes: requests.map(r => r.guidance || '') };
+      } finally { vi.unstubAllGlobals(); }
+    };
+
+    it.each([['a JSON reply', () => json(502, rejected)], ['a streamed error', () => sse({ status: 502, ...rejected })]])(
+      're-asks a rejected overview that arrives as %s, naming the rule', async (_how, step) => {
+        const { outcome, notes, events } = await run([step, skeletonReply]);
+        expect(noParent()).not.toBe(skeletonReply());
+        expect(notes).toHaveLength(2);
+        expect(notes[1]).toMatch(/^Your previous overview was refused at hierarchy\/parent_missing\./);
+        expect(gapTopic(outcome.bundle)).toBeUndefined();
+        expect(events.some(e => e.phase === 'glance_refused')).toBe(true);
+      });
+
+    it.each([
+      ['a reply cut off at the output limit', () => json(502, rejection(noParent(), 'max_tokens'))],
+      ['a provider that rate-limits, which is not the Site refusing admission', () => json(502, { code: 'provider_refused', error: 'x', upstream_status: 429 })],
+      ['a rejection at a stage a re-ask cannot help', () => json(502, rejection('not JSON'))],
+      ['a provider that cannot be reached', () => json(502, { code: 'provider_unreachable', error: 'x' })],
+    ])('asks once only after %s', async (_what, step) => {
+      const { outcome, requests } = await run([step, skeletonReply]);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome.status).toBe(502);
+      expect(requests).toHaveLength(1);
+    });
+
+    // Shared-budget refusals are 429s too, but the Worker names them. Waiting does not bring a used-up budget back,
+    // and a busy one is shown at once on the overview (ISSUES.md, merge of bcba7a5d).
+    const budget = (status, code) => () => json(status, { code, error: 'x' });
+    it.each([['reached', 429, 'budget_limit'], ['not set up', 503, 'budget_invalid'], ['unavailable', 503, 'budget_unavailable'], ['held by requests in progress', 429, 'budget_busy']])(
+      'fails at once, without waiting or re-asking, when the shared budget is %s', async (_what, status, code) => {
+        const { outcome, requests, events } = await run([budget(status, code), skeletonReply]);
+        expect(requests).toHaveLength(1);
+        expect(outcome).toMatchObject({ status, code });
+        expect(events.some(e => e.phase === 'glance_refused' || (e.phase === 'log' && /retrying in/.test(e.entry.text)))).toBe(false);
+      });
+
+    it.each([['for good', 'budget_limit', 'The shared budget for this Site has been reached'], ['for now', 'budget_busy', 'Other shared requests are in progress']])(
+      'keeps the first overview at once when the shared budget refuses its coverage re-ask %s', async (_how, code, why) => {
+      const { outcome, requests, events } = await run([noIntro, budget(429, code), skeletonReply]);
+      expect(requests).toHaveLength(2);
+      expect(gapTopic(outcome.bundle).source_ref.utterance_ids).toEqual([u(1)]);
+      expect(events.filter(e => e.phase === 'overview_kept')).toHaveLength(1);
+      const said = events.find(e => e.phase === 'log' && /second overview failed/.test(e.entry.text)).entry.text;
+      expect(said).toContain(`(${why}`);
+      expect(said).toMatch(/keeping the first/);
+    });
+
+    it('retries a 429 from the Site, then fails with it when the budget is used up', async () => {
+      const ok = await run([atLimit, skeletonReply]);
+      expect(ok.requests).toHaveLength(2);
+      expect(gapTopic(ok.outcome.bundle)).toBeUndefined();
+      const never = await run([atLimit, atLimit, atLimit, atLimit]);
+      expect(never.requests).toHaveLength(3);
+      expect(never.outcome).toMatchObject({ status: 429 });
+      expect(never.events.filter(e => e.phase === 'log' && /\(every slot is busy or another call was starting\); retrying in/.test(e.entry.text))).toHaveLength(2);
+      // ISSUES.md 2026-11-29: nothing the client passes on tells the attempt limit from a busy Site, so both are retried.
+      expect(never.outcome.code).toBeUndefined();
+      expect(never.outcome.message).toMatch(/limit is reached or another attempt is starting/);
+    });
+
+    it.each([['rejected', () => json(502, rejected)], ['never admitted', atLimit]])(
+      'keeps the first overview when the real client reports the coverage re-ask %s', async (_what, step) => {
+        const { outcome, events, notes } = await run([noIntro, step, step, step]);
+        expect(notes[1]).toMatch(/^Your previous overview left 1 utterance in no topic: utterance-0001\. /);
+        expect(gapTopic(outcome.bundle).source_ref.utterance_ids).toEqual([u(1)]);
+        expect(events.filter(e => e.phase === 'overview_kept')).toHaveLength(1);
+        expect(events.some(e => e.phase === 'glance_refused')).toBe(false);
+      });
+  });
+
+  it('names at most eight uncovered ranges and stays within the guidance limit', () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `utterance-${String(i + 1).padStart(4, '0')}`);
+    const odd = ids.filter((_, i) => i % 2 === 0);
+    const note = coverageGuidance('g'.repeat(5000), odd, ids);
+    expect(note.length).toBeLessThanOrEqual(3000);
+    expect(note).toMatch(/left 20 utterances in no topic: utterance-0001, utterance-0003,.*utterance-0015 and 12 more ranges\./);
+    expect(coverageGuidance('', [ids[0], ids[1], ids[2], ids[9]], ids)).toMatch(/: utterance-0001 to utterance-0003, utterance-0010\. /);
+    expect(retryGuidance('', 'threads', 'skeleton')).toMatch(/^Your previous overview was refused at threads\. Fix exactly that: every thread step/);
+    const nine = ids.filter((_, i) => i % 2 === 0).slice(0, 9);
+    expect(coverageGuidance('', nine, ids)).toMatch(/ and 1 more range\. /);
+    // Duplicates and unknown ids are neither named nor counted.
+    expect(coverageGuidance('', [ids[0], ids[0], 'not-a-turn', ids[1]], ids)).toMatch(/left 2 utterances in no topic: utterance-0001 to utterance-0002\. /);
+    // A note that fills the limit leaves no room for guidance and no stray separator.
+    expect(retryGuidance('owner', 'x'.repeat(3200))).toHaveLength(3000);
+    expect(retryGuidance('owner', 'x'.repeat(3200)).startsWith('Your previous')).toBe(true);
+  });
 });

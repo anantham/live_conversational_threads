@@ -8,6 +8,8 @@ with optional speaker diarization (pyannote segmentation + WeSpeaker).
 - Port: **5096** (the whisper server on **5095** is untouched — fully isolated).
 - Engine: `fluidaudio-parakeet`, model `parakeet-tdt-0.6b-v3`.
 - Models loaded **once at startup** (warm, persistent); never per request.
+- Requests are handled at user-initiated priority. Background priority
+  stalls requests (and `/health`) when the Mac is busy.
 - The ASR models are never downloaded at runtime (`DownloadUtils.enforceOffline
   = true` once the diarizer is loaded): a missing file fails loudly. The
   diarizer models are fetched from HuggingFace on the first run only.

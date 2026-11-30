@@ -71,3 +71,44 @@ Compare audit recall (represented / independent points) and boundary-shift rates
   before, five linear retries gave up after 30 s.
 - **Merging.** A detail result that cannot be merged fails its own segment and is left out; other
   segments' details, including calls still in flight, stay in the partial map.
+
+## Addendum — 2026-11-29: the overview is re-asked once, and a usable first overview is shown before that (PR #281)
+The text above is left as written. Where this addendum differs, it replaces it.
+- **Refused overview.** The 2026-11-27 addendum says other overview refusals still end the run, unchanged by
+  design. That no longer holds: a structural refusal is asked once more with the refused rule named. A second
+  refusal, a truncated reply or a provider failure still ends the run.
+- **Overview that leaves turns out.** When the first reply is accepted but its topics leave turns uncovered, it
+  is asked once more with those turns named. The reply that leaves fewer turns out is kept, the first on a tie;
+  what is still uncovered stays under the placeholder (decision 3). A failed second reply keeps the first.
+  There is at most one re-ask per overview, so an overview accepted after a refusal is not asked again.
+- **Early display.** The first accepted overview is sent to the page before its coverage re-ask, which can wait
+  for pacing and, when the Worker keeps refusing admission, at least 300 s. A cancel from then on rejects with an
+  AbortError carrying that overview, and the page keeps it, as it keeps a cancelled detail run's partial map.
+  Detail starts only when the re-ask has settled, on the kept overview. A second overview replaces the first
+  whole; the live canvas restarts at its top level then, because node ids of the two overviews are unrelated.
+- **Privacy.** "The glance sends the whole transcript once to the map provider" no longer holds. Each overview
+  ask sends the whole transcript: once, or twice when there is a re-ask. Within one ask the Worker may offer it
+  to the next configured route or model when a provider refuses the request (as before this addendum), so more
+  than one configured provider can receive it. A call the Worker refuses at admission (429) reaches no provider.
+  The import page's consent line now says the transcript may go a second time.
+- **Cost.** "The transcript is read about twice (glance + detail)" is now up to three times, counting the
+  re-ask, before the epistemic pass. How often a re-ask fires or helps on real models has not been measured.
+
+## Second addendum — 2026-11-29: review fixes to the overview re-ask (PR #281)
+The text above is left as written. Where this addendum differs, it replaces it.
+- **Privacy.** The import page's consent line now reads "the whole transcript for the overview, and again if the
+  first reply is rejected or leaves turns out[, then the turns of each topic group for detail, then the whole
+  transcript once more with the finished map for the cruxes, claims and assumptions lenses]. If a provider refuses a
+  request, the same content goes to the next one listed." (owner's wording; the bracketed part only when detail is
+  on). The Worker's fallback applies to the overview, detail and lens requests alike. The line is not exact in some
+  cases; `ISSUES.md` (2026-11-29) lists them.
+- **Refused overview.** The pipeline emits `glance_refused` before the refusal re-ask, so the page drops what the
+  refused reply streamed at once. It does not change status or progress. (2026-11-30: also emitted when the re-ask is
+  refused, before the run fails.)
+- **Stopping.** A stop after the overview settled and before the first detail call now says that the overview is
+  kept, at 10%. It said "before the overview finished", at 0%.
+- **Not changed: the admission wait at the shared limit.** A 429 on an overview call is still retried for about
+  300 s when the shared limit is reached, because the Worker's reply cannot be told from a busy Site (`ISSUES.md`).
+- **Shared budget.** `main` (#294) gave the shared budget its own 429 codes while this PR was open. The overview
+  retry does not wait them out: `budget_limit` and `budget_busy` end the overview at once, as on `main`, and a
+  coverage re-ask they refuse keeps the first overview. Whether `budget_busy` should wait is open (`ISSUES.md`).

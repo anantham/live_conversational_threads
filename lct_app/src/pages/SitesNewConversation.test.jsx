@@ -1,7 +1,7 @@
 // Test Intent: tests/intent/recording-consent-once.md, tests/intent/sites-soniox.md, sites-recording-transcript.md, sites-private-retention.md, sites-recording-map.md, sites-compact-recording.md and sites-recording-layout.md, sites-live-workspace.md; synthetic audio/tokens only.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Pin the build default so the default M5 address does not depend on a developer's VITE_STT_EDGE_URL.
 vi.hoisted(() => { vi.stubEnv('VITE_STT_EDGE_URL', 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions'); });
@@ -12,7 +12,7 @@ vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
   const { useEffect } = await import('react');
   return { default: function ServiceStatusStub({ onVoiceState, voiceService, watchSoniox }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" data-voice-service={voiceService} data-watch-soniox={String(Boolean(watchSoniox))} />; } };
 });
-vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => {} }));
+vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => fixture.write?.() }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
 vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: class {
   constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); this.cancelled = false; }
@@ -49,7 +49,7 @@ function generated(source) {
 }
 function LocationProbe() { return <output data-testid="location">{JSON.stringify(useLocation().state)}</output>; }
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; fixture.failStart = ''; transcribe = false; privateUploads = false; generation = false;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.restored = null; fixture.waitingForMic = false; fixture.voiceState = null; fixture.failStart = ''; fixture.write = null; transcribe = false; privateUploads = false; generation = false;
   localStorage.clear(); createURL = vi.fn(() => 'blob:synthetic-audio'); revokeURL = vi.fn();
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: vi.fn(function () { this.open = true; }) });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: vi.fn(function () { this.open = false; }) });
@@ -883,6 +883,28 @@ describe('Sites recording page', () => {
     expect(generationCalls()).toHaveLength(1);
   });
 
+  // Owner, 2026-11-30: a live map arrives every minute or so, and the line announcing it stayed for the whole recording.
+  it('adds no line above the canvas when a live map arrives', async () => {
+    transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permitMap();
+    // Outside the tools panel: the map's own panel says what it needs to, and is closed unless asked for.
+    const lines = () => [...container.querySelectorAll('p[role="status"]')].filter(line => !line.closest('[aria-label="Conversation tools"]')).map(line => line.textContent);
+    const before = lines();
+    await click('Generate conversation map');
+    expect(JSON.parse(container.querySelector('#recording-map-json').value).conversation_title).toBe('Synthetic generated recording');
+    expect(lines()).toEqual(before);
+    expect(container.textContent).not.toMatch(/map updated/i);
+  });
+
+  it('drops the notice about an unreadable saved map once a new map arrives', async () => {
+    const id = 'synthetic-restored';
+    fixture.restored = { id, version: 1, recording: { id, startedAt: 1, transcribe: true, retention: 'local' }, transcript, map: null, mapUnreadable: true, audio: null, stage: 'stopped', updatedAt: 1, segments: [] };
+    generation = true; window.history.replaceState(null, '', `/new?local=${id}`); await mount(true);
+    expect(container.textContent).toContain('This saved map could not be read');
+    await permitMap(); await click('Generate conversation map');
+    expect(container.querySelector('#recording-map-json')).toBeTruthy();
+    expect(container.textContent).not.toContain('This saved map could not be read');
+  });
+
 });
 
 it('starts a fresh ephemeral conversation after opening a saved one without restoring over the new session', async () => {
@@ -1048,6 +1070,7 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
   });
 
   it('offers Explore map beside Start once a stopped recording has a map, behind the same leave warning', async () => {
+    fixture.write = () => new Promise(() => {}); // still saving: a finished autosave would rightly end the warning
     transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permit();
     await click('Generate conversation map');
     expect(explore()).toBeNull();
@@ -1065,6 +1088,7 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
   });
 
   it('asks before the map panel\'s own Explore button leaves an unsaved recording', async () => {
+    fixture.write = () => new Promise(() => {}); // still saving: a finished autosave would rightly end the warning
     transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permit();
     await click('Generate conversation map'); await click('Stop recording');
     const panelExplore = () => [...tools().querySelectorAll('button')].find(element => element.textContent === 'Explore map');
@@ -1074,6 +1098,16 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
     await act(async () => panelExplore().click());
     expect(JSON.parse(container.querySelector('[data-testid=location]').textContent)).toMatchObject({ remember: false });
     expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops asking once the recording is saved on this device', async () => {
+    transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permit();
+    await click('Generate conversation map'); await click('Stop recording');
+    await vi.waitFor(() => expect(container.textContent).toContain('Saved on this device'), { timeout: 4000 });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await act(async () => explore().click());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(JSON.parse(container.querySelector('[data-testid=location]').textContent)).toMatchObject({ remember: false });
   });
 
   it('does not offer Explore map for a stopped recording that has no map', async () => {
@@ -1332,4 +1366,195 @@ it('learns that its Soniox fallback is closed while the M5 is the provider shown
   await act(async () => root.unmount()); root = createRoot(container);
   await mountSites({ ...sitesRuntime(['m5_tailnet', 'soniox']), keys: { soniox: 'personal-key' } });
   expect(watching()).toBe('false');
+});
+
+// The real browser router and jsdom's real history: Back has already moved by the time the page hears of it.
+describe('Sites recording page: browser Back and Forward', () => {
+  const page = () => container.querySelector('main');
+  // The router hands out a new location object whenever it is told of a move, even one back to the same place.
+  let routerLocation = null;
+  function RouterMoves() { routerLocation = useLocation(); return null; }
+  // Counted in capture, added before the page mounts: the guard hides a declined move from later listeners.
+  let pops = 0;
+  const countPop = () => { pops += 1; };
+  beforeEach(() => window.addEventListener('popstate', countPop, true));
+  afterEach(() => window.removeEventListener('popstate', countPop, true));
+  async function open(entries = ['/home-a', '/home-b'], forward = null, runtime = null) {
+    window.history.replaceState(null, '', entries[0]);
+    await act(async () => root.render(<BrowserRouter><Routes>
+      <Route path="/new" element={<SitesRuntimeContext.Provider value={runtime}><SitesNewConversation /><RouterMoves /></SitesRuntimeContext.Provider>} />
+      <Route path="*" element={<>{[...entries, '/new', forward].filter(Boolean).map(to => <Link key={to} to={to}>{to}</Link>)}<output>elsewhere</output></>} />
+    </Routes></BrowserRouter>));
+    for (const to of [...entries.slice(1), '/new']) await act(async () => [...container.querySelectorAll('a')].find(a => a.textContent === to).click());
+  }
+  async function go(delta) {
+    const seen = pops;
+    await act(async () => { window.history.go(delta); await vi.waitFor(() => expect(pops).toBeGreaterThan(seen), { timeout: 4000, interval: 5 }); });
+  }
+  const returned = idx => act(async () => { await vi.waitFor(() => { expect(window.location.pathname).toBe('/new'); expect(window.history.state.idx).toBe(idx); }, { timeout: 4000 }); });
+
+  it('asks before Back leaves a recording, and staying keeps it running on the same entry', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const before = window.location.href, main = page(), told = routerLocation, idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toBe(before);
+    expect(page()).toBe(main);
+    expect(routerLocation).toBe(told); // the router heard of neither step
+    expect(fixture.sessions.at(-1).cancelled).toBe(false);
+    expect(button('Stop recording')).toBeTruthy();
+  });
+
+  it('asks again on the next Back, and undoes a jump of several entries exactly', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), idx = window.history.state.idx;
+    await go(-2); await returned(idx);
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(fixture.sessions.at(-1).cancelled).toBe(false);
+  });
+
+  it('asks before Forward leaves a recording', async () => {
+    await open(['/home-a', '/home-b'], '/later');
+    await act(async () => { window.history.pushState({ idx: window.history.state.idx + 1, key: 'later', usr: null }, '', '/later'); });
+    await go(-1); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), idx = window.history.state.idx;
+    await go(1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(fixture.sessions.at(-1).cancelled).toBe(false);
+  });
+
+  it('leaves when the answer is yes, and can be asked again after an earlier no', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true), idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    await go(-1);
+    await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(window.location.pathname).toBe('/home-b');
+    expect(fixture.sessions.at(-1).cancelled).toBe(true);
+  });
+
+  it('asks for a stopped recording that is not saved', async () => {
+    fixture.write = () => new Promise(() => {});
+    await open(); await record(); await click('Stop recording');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask when the recording is saved or there is nothing to lose', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await open(); await go(-1);
+    await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
+    await act(async () => [...container.querySelectorAll('a')].find(a => a.textContent === '/new').click());
+    await record(); await click('Stop recording');
+    await vi.waitFor(() => expect(container.textContent).toContain('Saved on this device'), { timeout: 4000 });
+    await go(-1);
+    await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  // Every state in which the page warns (warnBeforeLeaving), for each way of recording.
+  async function backIsAskedOnce() {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false), main = page(), idx = window.history.state.idx;
+    await go(-1); await returned(idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(page()).toBe(main);
+  }
+  const WARNED = ['microphone', 'authorizing', 'connecting', 'recording', 'finalizing', 'paused', 'stopped', 'error'];
+  it.each(['Record audio locally', 'Record and transcribe'].flatMap(mode => WARNED.map(stage => [mode, stage])))('%s: asks before Back in the %s stage', async (mode, stage) => {
+    transcribe = true; fixture.write = () => new Promise(() => {}); // never saved
+    await open(); await record(mode);
+    const session = fixture.sessions.at(-1);
+    if (['paused', 'stopped', 'error'].includes(stage)) await act(async () => session.callbacks.onAudio({ blob: new Blob(['synthetic audio']), mimeType: 'audio/webm', complete: true }));
+    if (stage === 'paused') await click('Pause recording');
+    else await act(async () => session.callbacks.onStage({ stage, message: stage, startedAt: Date.now() }));
+    await backIsAskedOnce();
+    expect(session.cancelled).toBe(false);
+  });
+
+  describe('on the M5', () => {
+    let track, recorders, answerHealth, answerMicrophone;
+    class Recorder {
+      static isTypeSupported() { return true; }
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; recorders.push(this); }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(['synthetic slice']) }); this.onstop?.(); }
+    }
+    beforeEach(() => {
+      fixture.write = () => new Promise(() => {}); // never saved
+      recorders = []; track = { stop: vi.fn(), addEventListener() {} };
+      vi.stubGlobal('MediaRecorder', Recorder);
+      const base = fetch.getMockImplementation();
+      const health = new Promise(resolve => { answerHealth = () => resolve(jsonResponse({ status: 'ok' })); });
+      fetch.mockImplementation(async (path, options) => !String(path).includes('.ts.net') ? base(path, options)
+        : options?.method === 'POST' ? jsonResponse({ segments: [{ start: 0, end: 1, text: 'Synthetic words.', speaker: 'SPEAKER_00' }] }) : health);
+      navigator.mediaDevices.getUserMedia.mockImplementation(() => new Promise(resolve => { answerMicrophone = () => resolve({ getTracks: () => [track], getAudioTracks: () => [track] }); }));
+    });
+    async function until(check) { await act(async () => { await vi.waitFor(check, { timeout: 4000 }); }); }
+    async function reach(stage) {
+      await open(undefined, undefined, sitesRuntime(['m5_tailnet']));
+      await click('Start session'); await consent(); await click('Start transcription');
+      await until(() => expect(container.textContent).toContain('Checking M5 Tailnet STT.'));
+      if (stage === 'connecting') return;
+      await act(async () => answerHealth()); await until(() => expect(answerMicrophone).toBeTruthy());
+      if (stage === 'microphone') return;
+      await act(async () => answerMicrophone()); await until(() => expect(recorders).toHaveLength(1));
+      if (stage === 'recording') return;
+      if (stage === 'finalizing') { recorders[0].stop = () => {}; await act(async () => button('Stop recording').click()); await until(() => expect(container.textContent).toContain('Finishing the last M5')); return; }
+      await click(stage === 'paused' ? 'Pause recording' : 'Stop recording');
+      await until(() => expect(container.textContent).toContain(stage === 'paused' ? 'Paused. Microphone off.' : 'Recording finished (M5 Tailnet).'));
+    }
+
+    it.each(['connecting', 'microphone', 'recording', 'paused', 'finalizing', 'stopped'])('asks before Back in the %s stage', async stage => {
+      answerMicrophone = null;
+      await reach(stage);
+      await backIsAskedOnce();
+    });
+
+    it('keeps the microphone open and the slice in progress when Back is declined', async () => {
+      await reach('recording');
+      await backIsAskedOnce();
+      expect(track.stop).not.toHaveBeenCalled();
+      expect(recorders).toHaveLength(1);
+      expect(recorders[0].state).toBe('recording');
+      // The slice that was open then ends as usual: its words arrive and the next slice starts.
+      await act(async () => recorders[0].stop());
+      await until(() => expect(container.textContent).toContain('Synthetic words.'));
+      expect(recorders).toHaveLength(2);
+      expect(track.stop).not.toHaveBeenCalled();
+    });
+
+    it('closes the microphone when Back is accepted', async () => {
+      await reach('recording');
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      await go(-1);
+      await until(() => expect(page()).toBeNull());
+      expect(track.stop).toHaveBeenCalled();
+    });
+  });
+
+  it('asks once when a link leaves the recording, and Back from there does not ask', async () => {
+    await open(); await record();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true), session = fixture.sessions.at(-1);
+    await act(async () => container.querySelector('a[aria-label="Back to home"]').click());
+    expect(page()).toBeNull();
+    expect(session.cancelled).toBe(true);
+    await go(-1); await returned(window.history.state.idx);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks once when Explore map leaves an unsaved recording', async () => {
+    fixture.write = () => new Promise(() => {});
+    transcribe = true; generation = true; await open(); await record('Record and transcribe'); await deliverTranscript();
+    await act(async () => container.querySelector('[aria-label="Conversation map"] input').click());
+    await click('Generate conversation map'); await click('Stop recording');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await act(async () => button('Explore map').click());
+    expect(window.location.pathname).toBe('/view');
+    expect(page()).toBeNull();
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
 });
