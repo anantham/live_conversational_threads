@@ -1,5 +1,12 @@
 import { saveLocalConversation } from './localConversationStore.js';
 
+const writing = new Map();
+/** Resolves when the save this conversation has running in this page, with everything queued behind it, has ended. A page that is left saves its last changes in the background. */
+export const archiveSaving = id => writing.has(id);
+export async function archiveSettled(id) {
+  try { await writing.get(id); } catch { /* reported to its owner */ }
+}
+
 /** One conversation owns its write queue; retries retain every uncommitted chunk. */
 export class ConversationArchive {
   constructor(recording, { mode = 'local', write = saveLocalConversation, onStatus = () => {}, initial = null } = {}) {
@@ -52,6 +59,8 @@ export class ConversationArchive {
           } this.failed = true; this.onStatus({ state: 'error', message: error?.code === 'archive_conflict' ? error.message : 'Not saved on this device. Keep this tab open, download your files or retry browser saving.' }); }
       }
     })();
-    try { await this.running; } finally { this.running = null; }
+    const { id } = this.snapshot, running = this.running;
+    writing.set(id, running);
+    try { await running; } finally { this.running = null; if (writing.get(id) === running) writing.delete(id); }
   }
 }

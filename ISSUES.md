@@ -3671,6 +3671,15 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Candidate cause for the intermittent leave-warning test failures (OPEN, read from code, not measured).** Another session logged them the same day on `fix/release-test-timeout`; this branch saw the same two Explore tests and "confirms replacement after transcript-only failure" fail once in a loaded full run and pass when run alone. All three assert that `window.confirm` is called, and the page asks only while `archive.status.state !== 'saved'` (`warnBeforeLeaving` and `requestRecording` in `SitesNewConversation.jsx`). The tests record with the default "save in this browser" setting and a mocked store that resolves at once, so on a slow machine the archive may already be `saved` when the click lands, and no warning is due. If that is the cause the guard is not being skipped; the tests should record in ephemeral mode or wait on the status they assume. Next step: log `archive.status.state` at the click under artificial delay.
 - **An open page did not see a provider order changed in another tab (FIXED here).** Saved keys were already shared between tabs by `BroadcastChannel`; the preference order was read once when the page loaded, so a recording page left open kept using the old order until reload. `SitesRuntimeProvider.jsx` now follows the browser's `storage` event.
 
+## 2026-11-30 — Found while adding "Download audio" to the map view (branch `claude/map-view-download-audio`)
+
+- **An M5 recording can lose its last slice and still say complete (OPEN, pre-existing).** `m5TailnetLiveSession.js` drops the recorder's data when it does not arrive within 5 s of Stop, and then emits the audio as complete with stage "stopped"; the map view repeats that. Next step: a timeslice on the recorder, planned with pause and resume.
+- **A private-cloud copy still plays this device's audio (OPEN, pre-existing, product choice).** `useLocalConversationAudio` is off for public copies only; a private copy with the same conversation id plays the local recording. Downloads are off in both. Next step: decide whether private copies should.
+- **Private storage takes 2 MiB per file (OPEN, owner).** A joined recording passes that after about two minutes. It is said before anything is sent, and the separate parts still fit. Next step: raise the limit, or say "up to two minutes" on the page.
+- **Safari's MP4 parts come as a zip (OPEN).** They cannot be joined without an MP4 remuxer or decoding. Next step: only if someone records in Safari.
+- **In Files & export, the only part's player stops when a second part arrives (OPEN, minor).** The view changes from one player to one download. Next step: none planned.
+- **`SettingsLayout.test.jsx` "returns to the page the visitor came from" failed once in a loaded full run (OPEN, pre-existing).** It waits a fixed 20 ms for `popstate`; it passes alone and in the later full runs. Next step: wait for the path instead.
+
 ## 2026-11-29 — Key lines: ranking limits left as they are (PR #280; the rule is the owner's)
 
 From a fresh reviewer's read of `4167a501`, relayed by the coordinating session. None is changed in #280.
