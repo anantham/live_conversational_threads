@@ -71,6 +71,21 @@ describe('epistemicTask', () => {
     expect(parsed.malformed).toBe(0);
   });
 
+  it('gives every finding its own id, even for the same turn and node, or a node whose id looks like a suffix', () => {
+    const range = { from: 'utterance-0001', to: 'utterance-0001' };
+    const claim = (node_id, statement) => ({ node_id, statement, provenance: 'stated', range });
+    const twice = [claim('n', 'One.'), claim('n', 'Two.'), claim('n-2', 'Three.'), claim('n', 'Four.')];
+    const parsed = epistemicFromGeneratedText(utteranceIds, JSON.stringify({ format: EPISTEMIC_FORMAT,
+      cruxes: twice.map(item => ({ ...item, label: item.statement, note: item.statement })),
+      factual_claims: twice, normative_assumptions: twice }), ['n', 'n-2']);
+    for (const list of [parsed.cruxes, parsed.factual_claims, parsed.normative_assumptions]) {
+      expect(list).toHaveLength(4);
+      expect(new Set(list.map(item => item.id)).size).toBe(4);
+    }
+    // A finding with no twin keeps the id it has always had.
+    expect(parsed.factual_claims[0].id).toBe('claim-utterance-0001-n');
+  });
+
   it('preserves explicit agreement/disagreement/open crux stances and defaults disputed cruxes to disagreement', () => {
     const content = JSON.stringify({
       format: EPISTEMIC_FORMAT,

@@ -3,6 +3,11 @@ import PropTypes from "prop-types";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import ConversationTimelineView from "./ConversationTimelineView";
+import KeyLines from "./KeyLines";
+import { rankNodeEvidence } from "./rankedEvidence";
+import { useActiveCards } from "./useActiveCards";
+import { useHeldTop } from "./useHeldTop";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { MAX_CLAIM_CHARS } from "../../services/cloud/factCheckTask.js";
 import { anyVisitCoversTime } from "./playheadSyncModel";
 import {
@@ -327,6 +332,7 @@ export default function SpatialLandscapeCanvas({
   verifyingClaimId = null,
   playheadSeconds = null,
   overflowMenu = null,
+  showKeyLines = true,
 }) {
   const landscape = useMemo(
     () => buildSpatialLandscape(nodes, bundle, speakerDisplayNames),
@@ -338,6 +344,8 @@ export default function SpatialLandscapeCanvas({
   const [parentId, setParentId] = useState(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [hoveredId, setHoveredId] = useState(null);
+  const cannotHover = useMediaQuery("(hover: none)");
+  const [openKeyLines, setOpenKeyLines] = useState(() => new Set());
   const [activeLens, setActiveLens] = useState("all");
   const [epistemicPromptOpen, setEpistemicPromptOpen] = useState(false);
   const [consentedProviderLabel, setConsentedProviderLabel] = useState("");
@@ -369,6 +377,29 @@ export default function SpatialLandscapeCanvas({
     () => paginateNodes(orderedSiblingIds, pageIndex, PAGE_SIZE),
     [orderedSiblingIds, pageIndex],
   );
+
+  // Ranked only for the cards on screen: an arc can cite the whole transcript.
+  const keyLinesById = useMemo(
+    () => new Map(showKeyLines ? page.visibleIds.map((id) => [id, rankNodeEvidence(id, landscape, { speakerDisplayNames })]) : []),
+    [page.visibleIds, landscape, speakerDisplayNames, showKeyLines],
+  );
+
+  const rootRef = useRef(null);
+  const { isActive, isPassed, pick, stageHandlers, cardHandlers } = useActiveCards(rootRef, page.visibleIds, surface);
+
+  // A lone card, or one a lens picked out, shows its detail at rest.
+  const showsAtRest = (id) => page.visibleIds.length === 1 || Boolean(matchingSet && activeLensData.rolled.get(id)?.length);
+  const keyLinesOpen = (id) => (cannotHover ? openKeyLines.has(id) : isActive(id) || showsAtRest(id));
+  const toggleKeyLines = (id) => setOpenKeyLines((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  const stageRef = useRef(null);
+  const keyLinesReserved = (id) => !cannotHover && isPassed(id);
+  const openedByReader = page.visibleIds.some((id) =>
+    keyLinesById.get(id)?.length && (keyLinesOpen(id) || keyLinesReserved(id)) && (cannotHover || !showsAtRest(id)));
+  useHeldTop(stageRef, openedByReader, `${page.visibleIds.join("\n")}|${activeLens}`);
 
   const breadcrumbs = useMemo(
     () => (parentId && parentId !== "__unfiled__" ? breadcrumbTrailFor(parentId, landscape.nodesById, landscape.parentById) : []),
@@ -420,6 +451,7 @@ export default function SpatialLandscapeCanvas({
   };
 
   useEffect(() => {
+    const pickCard = (id) => { setHoveredId(id); pick(id); };
     const onKeyDown = (e) => {
       if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
       const visible = page.visibleIds;
@@ -437,22 +469,22 @@ export default function SpatialLandscapeCanvas({
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         if (currentIdx >= 0 && currentIdx < visible.length - 1) {
-          setHoveredId(visible[currentIdx + 1]);
+          pickCard(visible[currentIdx + 1]);
         } else if (page.hasNext) {
           setPageIndex((p) => Math.min(page.pageCount - 1, p + 1));
           setHoveredId(null);
         } else if (visible.length) {
-          setHoveredId(visible[0]);
+          pickCard(visible[0]);
         }
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
         if (currentIdx > 0) {
-          setHoveredId(visible[currentIdx - 1]);
+          pickCard(visible[currentIdx - 1]);
         } else if (page.hasPrev) {
           setPageIndex((p) => Math.max(0, p - 1));
           setHoveredId(null);
         } else if (visible.length) {
-          setHoveredId(visible[visible.length - 1]);
+          pickCard(visible[visible.length - 1]);
         }
       }
     };
@@ -465,6 +497,7 @@ export default function SpatialLandscapeCanvas({
 
   return (
     <div
+      ref={rootRef}
       data-testid="spatial-landscape"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[#fbfaf7] font-sans text-slate-900 select-none"
       onTouchStart={(e) => { touchStartX.current = e.touches?.[0]?.clientX ?? null; }}
@@ -653,7 +686,9 @@ export default function SpatialLandscapeCanvas({
           <p className="my-auto text-sm text-slate-500">No nodes at this level yet.</p>
         ) : (
           <div
+            ref={stageRef}
             data-testid="landscape-stage"
+            {...stageHandlers}
             className={`my-auto grid w-full gap-6 @lg:gap-12 ${
               /* exactly one max-w-* per branch: two conflicting ones resolve by CSS order, not intent */
               page.visibleIds.length === 1
@@ -670,6 +705,7 @@ export default function SpatialLandscapeCanvas({
               const children = landscape.childrenById.get(id) || [];
               const crossLinks = landscape.crossLinksById.get(id) || [];
               const isRevealed = hoveredId === id;
+              const cardActive = cardHandlers(id);
               const isPlayingIsland = anyVisitCoversTime(visits, playheadSeconds);
               const lensFindings = matchingSet ? activeLensData.rolled.get(id) || [] : null;
               const isDimmed = Boolean(matchingSet && !matchingSet.has(id));
@@ -678,7 +714,7 @@ export default function SpatialLandscapeCanvas({
               const nodeTitle = node?.node_name || node?.title || id;
               // A lone node has nothing to compete with, and touch screens cannot hover:
               // both show the detail at rest instead of hiding it behind a pointer.
-              const showDetail = isRevealed || lensFindings?.length > 0 || page.visibleIds.length === 1;
+              const showDetail = isRevealed || isActive(id) || showsAtRest(id);
               const openLabel = children.length > 0 ? `${children.length} inside` : visits.length > 0 ? "Open passage" : "";
 
               return (
@@ -686,8 +722,8 @@ export default function SpatialLandscapeCanvas({
                   key={id}
                   data-landscape-node={id}
                   data-playhead-active={isPlayingIsland ? "true" : undefined}
-                  onMouseEnter={() => setHoveredId(id)}
-                  onMouseLeave={() => setHoveredId((prev) => (prev === id ? null : prev))}
+                  onMouseEnter={() => { setHoveredId(id); cardActive.onMouseEnter(); }}
+                  onMouseLeave={() => { setHoveredId((prev) => (prev === id ? null : prev)); cardActive.onMouseLeave(); }}
                   onFocus={() => setHoveredId(id)}
                   className={`group relative flex flex-col justify-between rounded-2xl p-6 transition-all duration-200 ${
                     isDimmed
@@ -742,7 +778,7 @@ export default function SpatialLandscapeCanvas({
                       </button>
                     )}
 
-                    {/* Stable-height detail region revealed on hover/focus without shifting layout */}
+                    {/* Detail region revealed on hover/focus. Its height is reserved at rest, except the key lines. */}
                     <div className={`mt-3 space-y-3 transition-opacity duration-200 ${showDetail ? "opacity-100" : "pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"}`}>
 
                       {hairline && (
@@ -757,6 +793,16 @@ export default function SpatialLandscapeCanvas({
                           </p>
                         </div>
                       )}
+
+                      <KeyLines
+                        lines={keyLinesById.get(id)}
+                        nodeId={id}
+                        nodeTitle={nodeTitle}
+                        onOpenVisit={onOpenVisit}
+                        open={keyLinesOpen(id)}
+                        reserveSpace={keyLinesReserved(id)}
+                        onToggle={cannotHover ? () => toggleKeyLines(id) : undefined}
+                      />
 
                       <IslandVisits visits={visits} onOpenVisit={onOpenVisit} nodeId={id} />
 
@@ -878,4 +924,6 @@ SpatialLandscapeCanvas.propTypes = {
   verifyingClaimId: PropTypes.string,
   playheadSeconds: PropTypes.number,
   overflowMenu: PropTypes.node,
+  /** Off where opening a line cannot show its source (the live recording view). */
+  showKeyLines: PropTypes.bool,
 };
