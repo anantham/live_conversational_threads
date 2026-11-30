@@ -20,10 +20,10 @@ function destination({ transcribe, viaM5, sonioxFallback, m5Server }) {
 // How long it may last. Said here and not only under "Limits and storage", because a conversation that is cut off in the
 // middle cannot be recorded again. The M5 has no limit.
 function limit({ transcribe, viaM5, sonioxFallback, maxSeconds }) {
-  if (!transcribe) return `The recording stops by itself after ${durationText(AUDIO_ONLY_SECONDS)}.`;
+  if (!transcribe) return `The recording stops by itself after at most ${durationText(AUDIO_ONLY_SECONDS)} or 2 MiB of audio.`;
   if (!maxSeconds) return '';
-  if (!viaM5) return `The recording stops by itself after ${durationText(maxSeconds)} at most, pauses not counted.`;
-  return sonioxFallback ? `With Soniox the recording stops by itself after ${durationText(maxSeconds)} at most.` : '';
+  if (!viaM5) return `The recording stops by itself after at most ${durationText(maxSeconds)}, pauses not counted, or 2 MiB of audio.`;
+  return sonioxFallback ? `With Soniox the recording stops by itself after at most ${durationText(maxSeconds)}.` : '';
 }
 
 // Shown the first time a recording would send audio somewhere the person has not yet agreed to in this

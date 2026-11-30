@@ -13,7 +13,7 @@ async function record(page) {
   await page.goto('/new');
   await page.getByRole('button', { name: 'Start session' }).click();
   const dialog = page.locator('dialog');
-  await expect(dialog.locator('#recording-consent-limit')).toContainText('The recording stops by itself after 5 minutes.');
+  await expect(dialog.locator('#recording-consent-limit')).toContainText('The recording stops by itself after at most 5 minutes or 2 MiB of audio.');
   await dialog.locator('input[type=checkbox]').check();
   await dialog.getByRole('button', { name: 'Start recording' }).click();
   await expect(page.getByText(/^4:5\d left$/)).toBeVisible();
@@ -26,9 +26,10 @@ test('the time left is shown, warned about, and the end says that the rest was n
   await expect(page.getByText(/^1:\d\d left$/)).toBeVisible();
   await page.clock.runFor(60_000);
   await expect(page.getByText(/^0:[345]\d left, then recording stops$/)).toBeVisible();
-  await expect(status(page, '1 minute left. The recording then stops by itself')).toHaveCount(1);
+  await expect(status(page, '1 minute or less left. The recording then stops by itself')).toHaveCount(1);
   await page.clock.runFor(45_000);
-  await expect(status(page, 'Recording stopped at its time limit. Nothing after that was recorded.')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('footer').getByText('Recording stopped at its time limit. Nothing after that was recorded.')).toBeInViewport({ ratio: 1, timeout: 15_000 });
+  await expect(status(page, 'Recording stopped at its time limit.')).toHaveCount(1);
   await expect(page.getByText('Recording complete.')).toHaveCount(0);
   await expect(stop(page)).toHaveCount(0);
   await expect(page.getByText(/left, then recording stops/)).toHaveCount(0);

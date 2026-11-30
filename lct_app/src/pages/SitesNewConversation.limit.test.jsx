@@ -58,8 +58,8 @@ async function record() {
 
 it('audio only: the limit is said before, the time left during, and the end after', async () => {
   await mount();
-  expect(host.textContent).toContain('It stops by itself after 5 minutes.');
-  expect(await record()).toBe('The recording stops by itself after 5 minutes.');
+  expect(host.textContent).toContain('It stops by itself after 5 minutes at most.');
+  expect(await record()).toBe('The recording stops by itself after at most 5 minutes or 2 MiB of audio.');
   expect(fixture.options.maxSessionSeconds).toBe(300); // the number that was said
   expect(timeLeft()).toBe('5:00 left');
   fixture.left = 42000; await stage({ stage: 'recording', message: 'Recording.' });
@@ -67,8 +67,10 @@ it('audio only: the limit is said before, the time left during, and the end afte
   await stage({ stage: 'paused', message: 'Paused.' }); expect(timeLeft()).toBe('0:42 left, then recording stops');
   await stage({ stage: 'stopped', limit: 'time', message: 'Recording stopped at its time limit. Nothing after that was recorded.' });
   expect(timeLeft()).toBeUndefined();
-  const end = [...host.querySelectorAll('[role=status]')].find(node => node.textContent.includes('Nothing after that was recorded.'));
-  expect(end.className).toContain('amber'); expect(end.className).not.toContain('sr-only');
+  // In the footer, which neither a full-screen transcript nor the tools cover; said once to a screen reader.
+  const end = [...host.querySelectorAll('footer p')].find(node => node.textContent.includes('Nothing after that was recorded.'));
+  expect(end.className).toContain('amber'); expect(end.getAttribute('role')).toBeNull();
+  expect([...host.querySelectorAll('[role=status]')].find(node => node.textContent.includes('Nothing after')).className).toBe('sr-only');
   expect(host.textContent).not.toContain('Recording complete.');
 });
 it('a stop by a person says complete, quietly', async () => {
@@ -79,7 +81,7 @@ it('a stop by a person says complete, quietly', async () => {
 it('Soniox: the Site\'s own limit is said', async () => {
   soniox = { ...soniox, enabled: true, max_session_seconds: 630 };
   await mount(['soniox']);
-  expect(await record()).toBe('The recording stops by itself after 10 minutes 30 seconds at most, pauses not counted.');
+  expect(await record()).toBe('The recording stops by itself after at most 10 minutes 30 seconds, pauses not counted, or 2 MiB of audio.');
   expect(timeLeft()).toBe('5:00 left');
 });
 it('the M5 has no limit, and none is shown', async () => {
@@ -90,12 +92,17 @@ it('Soniox taking over from the M5 brings its limit, and says so', async () => {
   soniox = { ...soniox, enabled: true };
   fixture.refuse = Object.assign(new Error('M5 Tailnet cannot be reached.'), { canTryNext: true });
   await mount(['m5_tailnet', 'soniox']);
-  expect(await record()).toBe('With Soniox the recording stops by itself after 5 minutes at most.');
+  expect(await record()).toBe('With Soniox the recording stops by itself after at most 5 minutes.');
   expect(host.textContent).toContain('Using Soniox instead. It stops by itself after 5 minutes at most.');
   expect(timeLeft()).toBe('5:00 left');
 });
 it.each([['limited', 'It has reached its shared limit.'], ['paused', 'Shared transcription is paused on this Site.']])('when the page switches to audio only by itself (%s), it says how long that lasts', async (voice, why) => {
   fixture.voice = voice; soniox = { ...soniox, enabled: true };
   await mount(['soniox']);
-  expect(host.textContent).toContain(`${why} You can still record audio. Audio only stops by itself after 5 minutes.`);
+  expect(host.textContent).toContain(`${why} You can still record audio. Audio only stops by itself after 5 minutes at most.`);
+});
+it('a stop that Soniox\'s trouble ended says the limit in the footer too', async () => {
+  soniox = { ...soniox, enabled: true }; await mount(['soniox']); await record();
+  await stage({ stage: 'error', limit: 'time', message: 'Recording stopped at its time limit. And more.' });
+  expect(host.querySelector('footer').textContent).toContain('Recording stopped at its time limit. And more.');
 });

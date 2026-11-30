@@ -272,7 +272,7 @@ describe('Sites recording page', () => {
     const dialog = container.querySelector('dialog');
     expect(dialog.querySelector('#recording-consent-destination').textContent).toBe('Audio stays in this browser. Nothing is sent for transcription.');
     expect(dialog.getAttribute('aria-describedby')).toBe('recording-consent-destination recording-consent-limit');
-    expect(dialog.querySelector('#recording-consent-limit').textContent).toBe('The recording stops by itself after 5 minutes.');
+    expect(dialog.querySelector('#recording-consent-limit').textContent).toBe('The recording stops by itself after at most 5 minutes or 2 MiB of audio.');
     expect(dialog.querySelectorAll('input[type=checkbox]')).toHaveLength(1);
     expect(dialog.querySelector('label').textContent).toBe('I will only record people who have agreed to this.');
     expect(dialog.textContent).toContain('You are asked once in this browser, and again if the destination changes.');

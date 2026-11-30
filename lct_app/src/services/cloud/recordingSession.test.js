@@ -374,6 +374,42 @@ describe('a refused transcription session on the live page', () => {
       void session.start().catch(() => {}); await Promise.resolve();
       expect(session.remainingMs()).toBeNull(); session.cancel();
     });
+    it('the provider\'s own cut, when our timer is late, is the limit', async () => {
+      const { session, onStage } = setup();
+      await session.start({ transcribe: true, maxSessionSeconds: 60 });
+      const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 60000);
+      streams[0].callbacks.onFailure(new Error('max_duration_reached'));
+      await vi.waitFor(() => expect(last(onStage).stage).toBe('error'));
+      expect(last(onStage)).toMatchObject({ limit: 'time', message: 'Recording stopped at its time limit. Nothing after that was recorded. Live transcription ended before its last words; local audio is available.' });
+      vi.restoreAllMocks();
+    });
+    it('a microphone that goes away ends it there, and is not the limit', async () => {
+      vi.useFakeTimers();
+      const { session, onStage, onAudio } = setup();
+      await session.start({ maxSessionSeconds: 60 });
+      recorders[0].stop(); // what the browser does when the track ends
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(last(onStage)).toMatchObject({ stage: 'stopped', message: 'The microphone stopped, so the recording ended there. What was recorded until then is kept.' });
+      expect(last(onStage).limit).toBeUndefined();
+      expect(onAudio).toHaveBeenCalledOnce(); expect(onAudio.mock.lastCall[0].complete).toBe(false);
+      await session.start({ maxSessionSeconds: 60 }); await session.stop();
+      expect(last(onStage).message).toBe('Recording complete.');
+    });
+    it('a computer that sleeps does not use up the time', async () => {
+      const { session } = setup();
+      await session.start({ maxSessionSeconds: 60 });
+      const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 600000);
+      expect(session.remainingMs()).toBeGreaterThan(59000); vi.restoreAllMocks(); await session.stop();
+    });
+    it('what is left while paused is the time: the size counts anew', async () => {
+      vi.useFakeTimers();
+      const { session } = setup();
+      await session.start({ maxSessionSeconds: 300 });
+      recorders[0].emit(new Blob([new Uint8Array(2000000)]));
+      await vi.advanceTimersByTimeAsync(125000);
+      expect(session.remainingMs()).toBeLessThan(10000);
+      await session.stop(); expect(session.remainingMs()).toBe(175000);
+    });
     it('a second recording starts without the limit of the first', async () => {
       vi.useFakeTimers();
       const { session, onStage } = setup();

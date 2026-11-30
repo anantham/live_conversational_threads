@@ -206,6 +206,6 @@ describe('open microphone for the level display', () => {
     await f.session.start({ transcribe: false, maxSessionSeconds: 60 });
     await vi.advanceTimersByTimeAsync(59500); await f.session.pause(); await f.session.resume();
     expect(f.recorders).toHaveLength(1);
-    expect(f.onStage.mock.lastCall[0]).toMatchObject({ stage: 'stopped', limit: 'time', message: 'This recording had reached its time limit, so it was not resumed. Nothing more was recorded.' });
+    expect(f.onStage.mock.lastCall[0]).toMatchObject({ stage: 'stopped', limit: 'time', message: 'Too little of the time limit was left, so this recording was not resumed. Nothing more was recorded.' });
   });
 });

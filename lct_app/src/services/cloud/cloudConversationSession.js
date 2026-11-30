@@ -28,7 +28,7 @@ export class CloudConversationSession {
   async beginSegment() {
     const remaining = Math.floor(this.options.maxSessionSeconds - this.usedMs / 1000);
     if (remaining < (this.options.transcribe ? 15 : 1)) {
-      this.stage({ stage: 'stopped', startedAt: Date.now(), limit: 'time', message: 'This recording had reached its time limit, so it was not resumed. Nothing more was recorded.' });
+      this.stage({ stage: 'stopped', startedAt: Date.now(), limit: 'time', message: 'Too little of the time limit was left, so this recording was not resumed. Nothing more was recorded.' });
       return;
     }
     const epoch = ++this.epoch, number = ++this.segmentNumber;
