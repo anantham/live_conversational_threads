@@ -1,3 +1,4 @@
+import { shareLabel, sharesToShow } from "../graph/speakerContributions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
@@ -28,14 +29,13 @@ const PROVENANCE_BADGE = {
 };
 
 function speakerHairline(node, speakerDisplayNames, speakerColorMap) {
-  const speakers = node?.speaker_contributions?.speakers;
-  if (!Array.isArray(speakers) || !speakers.length) return null;
-  const total = speakers.reduce((sum, s) => sum + (Number(s.percent) || 0), 0);
-  if (total <= 0) return null;
+  const speakers = sharesToShow(node?.speaker_contributions);
+  if (!speakers.length) return null;
   return speakers.slice(0, 4).map((s) => ({
     id: s.id,
     name: speakerDisplayNames?.[s.id] || s.id,
     percent: s.percent,
+    share: shareLabel(s),
     color: speakerColorMap?.[s.id] || "#64748b",
   }));
 }
@@ -789,7 +789,7 @@ export default function SpatialLandscapeCanvas({
                             ))}
                           </div>
                           <p className="text-xs text-slate-500">
-                            {hairline.map((s) => `${s.name} ${s.percent}%`).join(" · ")}
+                            {hairline.map((s) => `${s.name} ${s.share}`).join(" · ")}
                           </p>
                         </div>
                       )}

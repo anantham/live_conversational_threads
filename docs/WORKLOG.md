@@ -11,6 +11,15 @@ Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The 
 - **Review.** Independent family: none. Gemini (Antigravity) 429 for about 74 h on two models; `grok-review -m grok-4.5` gave no output in 240 s. Two fresh-context Claude reviews (same family, an extra net). First: 2 blocking (Back after opening another file offered this conversation's audio on it; a meeting without its MP3 called complete) and 7 others. Second, of the revised version: no blocking, damage joined instead of refused, a meeting's pieces in Files & export, focus lost, joined files over private storage's 2 MiB. All fixed except what ISSUES.md lists.
 - **Not tested:** Safari and Firefox (not installed for Playwright here), phones, VLC, a real microphone, the published Site.
 - **`main` `6b20ad76` (#302, #303, #307) merged, 23:36 IST.** One conflict, the signature of `RecordingConversationMap`: both sides kept. #304 (in #307) makes a header-only last slice common, and Chrome's is 110 bytes without a Segment [instrument: real recorders stopped after 0 to 120 ms], which the joiner refused: one Stop just after a cut would have turned the whole recording into a zip. Exactly that shape now counts as nothing recorded.
+## 2026-12-01 03:13 IST — The map shows a speaker only when the app knows who it is (Claude Code)
+
+Branch `fix/map-shows-known-speakers`, built on #313 and `main` `849e2813`, a draft PR. Owner, with a screenshot of 18 "segment-N:1" speakers: "Why are these segments not named in a natural language way?", then "Yes, do that" to the rule in `tests/intent/map-speakers.md`.
+
+- **What.** `services/mapSpeakers.js` decides who is shown; the map page, live map, phone cards and source panels draw from its reading copy. Saves, downloads, publishing and requests use the stored map. `renameArtifactSpeaker` now matches every spelling of an id (1 and "1") and accepts id 0.
+- **Why on #313.** Passages and lens quotes were mixed up on maps with unusual ids; naming voices makes such maps more common.
+- **Evidence [instrument].** Independent agents wrote the tests and a second implementation of the rules from the text alone; three reviewers and three skeptics reported 23 defects, all confirmed, some found twice. Fixed, except: text inside the full transcript (and Find results over it) keeps its source labels, because replacing them can alter spoken words.
+- **Legacy browser tests.** 34 of the 51 self-hosted viewer Playwright tests fail, the same 34 before and after this change (one spec here, `viewer-color-only`, got new expectations that could therefore not be run). Not fixed here.
+- **Not tested:** real recordings, Safari, Firefox, phones.
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 
 Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.
