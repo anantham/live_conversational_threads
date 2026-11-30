@@ -34,6 +34,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import math
 import os
+import subprocess
 import tempfile
 import time
 import uuid
@@ -244,28 +245,125 @@ def _assign_speakers(segments, diarization):
     return segments, sorted({t[2] for t in turns})
 
 
+# ---------------------------------------------------------------------------
+# Reading an upload. ffmpeg runs on an upload in exactly ONE place, _decode_samples, and
+# the models get the samples it returns. Never hand an upload's path to anything else:
+# mlx_whisper, torchaudio and friends run a decoder of their own on a path, without the
+# limits below.
+# ---------------------------------------------------------------------------
+SAMPLE_RATE = 16000
+# The containers ffmpeg may read an upload as: those the callers send, and their close
+# kin. ffmpeg also understands playlists and scripts that name OTHER files, and recognises
+# some of them by content whatever the file is called; an upload must never be read as
+# one. Never add a format that refers to other files. (mov can, too, but ffmpeg follows
+# that only with -enable_drefs, which is off by default: never turn it on.)
+UPLOAD_DEMUXERS = ("aac", "aiff", "amr", "caf", "flac", "matroska", "mov", "mp3", "mpeg", "ogg", "wav")
+# The uploader's extension only helps ffmpeg recognise a damaged recording, so it is kept
+# when it belongs to one of those containers and dropped otherwise.
+UPLOAD_SUFFIXES = frozenset({
+    ".3gp", ".aac", ".aif", ".aiff", ".amr", ".caf", ".flac", ".m2a", ".m4a", ".mka", ".mkv", ".mov",
+    ".mp2", ".mp3", ".mp4", ".mpa", ".mpeg", ".mpg", ".mpga", ".oga", ".ogg", ".opus", ".wav", ".webm",
+})
+# How long ffmpeg may run on one decode. Generous, because a decode that runs out of time
+# fails a good recording, and this machine has been seen at load 200: 14 hours of 16 kbps
+# Opus need about 140 s of processor time and get 1000 s. It bounds ffmpeg only, not the
+# work that a small file with many hours of audio causes afterwards: there is deliberately
+# no limit on length, because recordings of nearly 14 hours come through here.
+DECODE_BASE_SECONDS = 120.0
+DECODE_SECONDS_PER_MB = 10.0
+MAX_DECODE_SECONDS = 1800.0
+
+
+class UndecodableUpload(RuntimeError):
+    """The upload is not audio this server reads. Retrying cannot help.
+
+    Callers recognise this by its words: TemporalCoordination's reprocessing worker takes
+    a 500 that says "failed to load audio" and "ffmpeg" as a fact about the file (no
+    retry) and, as a rule, other 500s as this server's problem (retry later). Keep both
+    phrases at the start of the message (it reads 200 characters), and keep "failed to
+    load audio" and "no such file" out of DecoderUnavailable's.
+    """
+
+
+class DecoderUnavailable(RuntimeError):
+    """This server could not run its decoder to the end. It does not show whether the
+    upload is good, so callers may try again."""
+
+
+def _upload_suffix(filename: str | None) -> str:
+    suffix = Path(filename or "audio.wav").suffix.lower() or ".wav"
+    return suffix if suffix in UPLOAD_SUFFIXES else ".audio"
+
+
+def _decode_budget(size_bytes: int) -> float:
+    """Seconds ffmpeg may spend on an upload of this size."""
+    return min(DECODE_BASE_SECONDS + DECODE_SECONDS_PER_MB * size_bytes / (1024 * 1024), MAX_DECODE_SECONDS)
+
+
+def _decode_samples(path: str, sample_format: str):
+    """The upload's audio, 16 kHz mono, as a 1-D numpy array.
+
+    Each consumer asks for the format it has always used, because they are not the same
+    audio: "s16le" (Whisper, embeddings) is mixed down to stay within full scale, "f32le"
+    (VAD, diarization) is not, so stereo comes out 3 dB louder. Feeding one to the other
+    moves what the speech gate hears.
+
+    ffmpeg's own words never go into a reply, they can name local files. Its last ones
+    (-v fatal) go to the log; at -v error a 10 kB upload can make it write 400 MB.
+    """
+    import numpy as np
+
+    dtype = {"s16le": "<i2", "f32le": "<f4"}[sample_format]
+    try:
+        budget = _decode_budget(os.path.getsize(path))
+        decoded = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "fatal",
+             "-protocol_whitelist", "file", "-format_whitelist", ",".join(UPLOAD_DEMUXERS), "-i", path,
+             "-f", sample_format, "-acodec", "pcm_" + sample_format, "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=budget,
+        )
+    except subprocess.TimeoutExpired:
+        raise DecoderUnavailable(f"decoding the upload did not finish within {budget:.0f}s") from None
+    except OSError as exc:  # not installed, or the machine cannot start a process
+        raise DecoderUnavailable(f"the decoder could not be started (errno {exc.errno})") from None
+    if decoded.returncode != 0:
+        log.warning("ffmpeg ended with %d: %r", decoded.returncode, decoded.stderr[-200:].decode(errors="replace"))
+    # 255: ffmpeg caught SIGTERM or SIGINT (a shutdown, a pkill) and left by itself, or the
+    # system refused it something (EPERM). A few crafted files end like that, too: retried,
+    # because a good recording must not be written off. A signal in the few milliseconds of
+    # opening can still look like a bad or an empty file.
+    if decoded.returncode < 0 or decoded.returncode == 255:
+        raise DecoderUnavailable(f"the decoder was stopped before it was done ({decoded.returncode})")
+    if decoded.returncode != 0:
+        raise UndecodableUpload(
+            f"Failed to load audio: ffmpeg exit {decoded.returncode}; the upload could not be read as audio: it is "
+            f"damaged, has no sound, or is none of {', '.join(UPLOAD_DEMUXERS)}"
+        )
+    return np.frombuffer(decoded.stdout, dtype=dtype)
+
+
 def _decode_audio_for_model(path: str) -> dict:
-    """Decode with the service's FFmpeg CLI for in-memory model inputs.
+    """Decode for the in-memory model inputs (f32le).
 
     Pyannote accepts ``{"waveform", "sample_rate"}``; Silero VAD accepts the
     waveform tensor. Keeping both on this boundary avoids TorchCodec's file
     decoder and its FFmpeg shared-library ABI, while retaining explicit decode
     errors when service FFmpeg is unavailable or the input is unreadable.
     """
-    import subprocess
-    import numpy as np
     import torch
 
-    decoded = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", path,
-         "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", "16000", "pipe:1"],
-        check=True,
-        capture_output=True,
-    )
-    samples = np.frombuffer(decoded.stdout, dtype=np.float32)
+    samples = _decode_samples(path, "f32le")
     if samples.size == 0:
         raise ValueError("FFmpeg decoded no audio samples for diarization")
-    return {"waveform": torch.from_numpy(samples.copy()).unsqueeze(0), "sample_rate": 16000}
+    return {"waveform": torch.from_numpy(samples.copy()).unsqueeze(0), "sample_rate": SAMPLE_RATE}
+
+
+def _whisper_audio(path: str):
+    """What mlx_whisper.load_audio(path) returned, decoded here instead. Call it in the
+    thread that transcribes: MLX aborts the process when another one reads the array."""
+    import mlx.core as mx
+
+    return mx.array(_decode_samples(path, "s16le")).astype(mx.float32) / 32768.0
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +459,7 @@ def _vad_analyze(path: str):
     absolute threshold: what counts as silence in a loud room is not what counts
     in a quiet one.
 
-    Audio is decoded by the service FFmpeg CLI (_decode_audio_for_model), not
+    Audio is decoded by the service FFmpeg CLI (_decode_samples), not
     silero's read_audio, which goes through TorchCodec and broke under FFmpeg 9.
     """
     m = _get_vad()
@@ -455,32 +553,27 @@ def _embed_segments(audio_path, segments):
     m = _get_ecapa()
     if m is None:
         return segments, None, None
-    import torch, torchaudio, subprocess
-    wpath = str(audio_path) + ".ecapa16k.wav"           # ffmpeg → 16 kHz mono (robust for wav/m4a)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(audio_path),
-                    "-ar", "16000", "-ac", "1", wpath], check=True)
-    try:
-        wav, sr = torchaudio.load(wpath)                # [1, N] @ 16 kHz
-        spk_vecs, dim = {}, None
-        for seg in segments:
-            s = int(max(0.0, float(seg.get("start") or 0.0)) * sr)
-            e = int(float(seg.get("end") or 0.0) * sr)
-            if e - s < int(0.2 * sr):                   # too short to embed reliably
-                seg["embedding"] = None
-                continue
-            with torch.no_grad():
-                vec = m.encode_batch(wav[:, s:e]).reshape(-1).detach().cpu().tolist()
-            seg["embedding"] = vec
-            dim = dim or len(vec)
-            spk = seg.get("speaker")
-            if spk is not None:
-                spk_vecs.setdefault(spk, []).append(vec)
-        speaker_embeddings = ({spk: [sum(c) / len(c) for c in zip(*vs)] for spk, vs in spk_vecs.items()}
-                              if spk_vecs else None)
-        return segments, speaker_embeddings, dim
-    finally:
-        try: os.unlink(wpath)
-        except OSError: pass
+    import numpy as np
+    import torch
+    samples = _decode_samples(audio_path, "s16le")
+    spk_vecs, dim = {}, None
+    for seg in segments:
+        s = int(max(0.0, float(seg.get("start") or 0.0)) * SAMPLE_RATE)
+        e = int(float(seg.get("end") or 0.0) * SAMPLE_RATE)
+        if e - s < int(0.2 * SAMPLE_RATE):          # too short to embed reliably
+            seg["embedding"] = None
+            continue
+        clip = torch.from_numpy(samples[s:e].astype(np.float32) / 32768.0).unsqueeze(0)
+        with torch.no_grad():
+            vec = m.encode_batch(clip).reshape(-1).detach().cpu().tolist()
+        seg["embedding"] = vec
+        dim = dim or len(vec)
+        spk = seg.get("speaker")
+        if spk is not None:
+            spk_vecs.setdefault(spk, []).append(vec)
+    speaker_embeddings = ({spk: [sum(c) / len(c) for c in zip(*vs)] for spk, vs in spk_vecs.items()}
+                          if spk_vecs else None)
+    return segments, speaker_embeddings, dim
 
 
 @app.post("/v1/audio/transcriptions")
@@ -546,7 +639,7 @@ async def transcribe(
         # itself blocking and therefore belongs in the worker pool.
         mlx_whisper = await run_in_threadpool(importlib.import_module, "mlx_whisper")
         _state["requests"] += 1
-        suffix = Path(file.filename or "audio.wav").suffix or ".wav"
+        suffix = _upload_suffix(file.filename)
         payload = await file.read()
         log.info(
             "transcribe request: file=%s bytes=%d model=%s language=%s format=%s",
@@ -558,9 +651,19 @@ async def transcribe(
             return JSONResponse(status_code=400, content={"error": "empty audio payload"})
 
         def _write_temp_audio() -> str:
-            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-                tmp.write(payload)
-                return tmp.name
+            stored = None
+            try:
+                with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                    stored = tmp.name
+                    tmp.write(payload)
+                return stored
+            except OSError as exc:  # its own text names a local path and can read "no such file"
+                if stored:  # a full disk must not keep half of every attempt
+                    try:
+                        os.unlink(stored)
+                    except OSError:
+                        pass
+                raise DecoderUnavailable(f"the upload could not be stored (errno {exc.errno})") from exc
 
         tmp_path = await run_in_threadpool(_write_temp_audio)
 
@@ -600,7 +703,7 @@ async def transcribe(
         t0 = time.perf_counter()
         # BLOCKING (seconds-to-minutes of Metal/ANE compute) -> must not run on the loop
         result = await run_in_threadpool(
-            lambda: mlx_whisper.transcribe(tmp_path, **kwargs)
+            lambda: mlx_whisper.transcribe(_whisper_audio(tmp_path), **kwargs)
         )
         elapsed = time.perf_counter() - t0
 

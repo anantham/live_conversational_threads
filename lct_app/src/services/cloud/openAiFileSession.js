@@ -1,4 +1,5 @@
 import { importFileType, importWait } from './audioImportFile.js';
+import { engineRefusal, IMPORT_ENGINES, lengthText } from './importEngines.js';
 import { transcribeAudio } from '../serverless/sttClient.js';
 
 export class OpenAIFileSession {
@@ -15,6 +16,8 @@ export class OpenAIFileSession {
       segments: [{ number: 1, blob: upload, mimeType, complete: true }] });
     this.onStage({ stage: 'transcribing', message: 'Transcribing your audio with OpenAI.', startedAt: Date.now() });
     try {
+      const refusal = engineRefusal('openai', { bytes: upload.size });
+      if (refusal) throw Object.assign(new Error(`OpenAI ${refusal}, so it was not sent. Your original audio is preserved.`), { reason: 'too_large', canTryNext: true });
       const response = await importWait(transcribeAudio(this.key, upload, { signal, redactErrors: true }), signal, 125_000);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       const finalTokens = response.segments.filter(row => row.text && Number.isFinite(row.start) && Number.isFinite(row.end)
@@ -28,6 +31,12 @@ export class OpenAIFileSession {
       this.onStage({ stage: 'stopped', message: 'Transcript ready.', startedAt: Date.now() });
       return transcript;
     } catch (error) {
+      // A refusal of this file, not an uncertain outcome: most often it is longer than OpenAI takes, when its
+      // length could not be read here. The next engine in the order may take it.
+      if ([400, 413].includes(error?.status)) {
+        error.message += ` OpenAI takes files up to ${IMPORT_ENGINES.openai.bytesText} and about ${lengthText(IMPORT_ENGINES.openai.maxSeconds)} of audio.`;
+        Object.assign(error, { reason: 'http', canTryNext: true });
+      }
       if (!signal.aborted) this.onStage({ stage: 'error', message: error.message, startedAt: Date.now() });
       throw error;
     } finally {

@@ -22,13 +22,14 @@
 //   (data_collection: 'deny'), the setting a personal OpenRouter key gets on the text path.
 
 import { importFileType, importWait } from './audioImportFile.js';
+import { IMPORT_ENGINES } from './importEngines.js';
 import { OPENROUTER_SPEECH_MODEL } from './sitesProviderPreferences.js';
 
 // OpenRouter passes the recording on to whoever runs this model. The words that tell the user so (import consent,
 // Settings, Privacy) are written from the same OPENROUTER_SPEECH_MODEL, next to its host.
 export const DEFAULT_OPENROUTER_STT_MODEL = OPENROUTER_SPEECH_MODEL.id;
 export const OPENROUTER_AUDIO_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const MAX_INLINE_BYTES = 20 * 1024 * 1024;
+const MAX_INLINE_BYTES = IMPORT_ENGINES.openrouter.maxBytes;
 // For the whole exchange: sending the audio, the model's work, and reading the reply.
 const REQUEST_MS = 180_000;
 const NEXT_PROVIDER = 'The next provider in your order will be tried, if there is one. Your original audio is preserved.';
@@ -176,9 +177,7 @@ export class OpenRouterFileSession {
     try {
       if (!this.key) throw openRouterFailure('no_key', 'No OpenRouter API key is configured for audio transcription.');
       if (upload.size > MAX_INLINE_BYTES) {
-        const err = new Error('Audio file exceeds the 20 MB OpenRouter inline audio limit.');
-        err.canTryNext = true;
-        throw err;
+        throw openRouterFailure('too_large', `This file is over the 20 MiB OpenRouter takes inside a request, so it was not sent. ${NEXT_PROVIDER}`);
       }
 
       this.onStage?.({

@@ -12,13 +12,14 @@
 //   is a result for this provider ("no usable speaker passages", not canTryNext).
 
 import { importFileType, importWait } from './audioImportFile.js';
+import { IMPORT_ENGINES } from './importEngines.js';
 
 export const DEFAULT_GEMINI_STT_MODEL = 'gemini-2.5-flash';
 const GEMINI_ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 // Gemini caps an inline generateContent request at 20 MB, and base64 makes the audio 4/3 larger:
 // 14 MiB of audio is ~19.6 MB of request body, leaving room for the prompt and schema. Larger files
 // go to the next provider instead of being encoded, sent and refused.
-const GEMINI_INLINE_MAX_BYTES = 14 * 1024 * 1024;
+const GEMINI_INLINE_MAX_BYTES = IMPORT_ENGINES.gemini.maxBytes;
 const GEMINI_REPLY_READ_MS = 30_000;
 const NEXT_PROVIDER = 'The next provider in your order will be tried, if there is one. Your original audio is preserved.';
 const STOP_DETAIL = {

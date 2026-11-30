@@ -55,6 +55,14 @@ at the remote whisper orchestrator. Same menu, different choice.
   `language` (`auto`/empty = detect; a code like `ml` forces it), `response_format`.
   Returns `{ "text", "segments": [{id,start,end,text}], "language" }` —
   exactly what `services/stt_response_parsers.py` expects.
+- An upload is read only as its own audio, in one of these containers: WAV, MP3/MP2, M4A/MP4/MOV/3GP,
+  FLAC, Ogg/Opus, WebM/Matroska, AAC (ADTS), AIFF, CAF, AMR, MPEG-PS. What counts is the content, not the
+  extension. Anything else (WMA, AVI, MPEG-TS, FLV, WavPack, AC-3, a playlist, …) gets a 500 whose
+  `error` normally starts `UndecodableUpload: Failed to load audio: ffmpeg …`; convert or repair it first. Other
+  500s are usually the server's own trouble: retry (an unsupported `language` is the exception).
+- There is no limit on length. One decode may take 120 s plus 10 s per MB, at most 30 minutes. Beyond that
+  the transcription gets a retryable 500 (`DecoderUnavailable: …`); if only an optional step runs out of
+  time, the reply is a 200 with the error in `diarization` or `embeddings`, or with the speech gate skipped.
 - `GET /health` → `{status, engine, model, backend}`.
 
 ## Scope

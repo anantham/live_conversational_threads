@@ -12,3 +12,42 @@ it('waits for a committed transaction acknowledgement when a deadline cannot abo
   await vi.advanceTimersByTimeAsync(5001); expect(outcome).toBe('pending'); expect(saved.revision).toBeTypeOf('string');
   tx.oncomplete(); expect(await pending).toBe(saved.revision); expect(outcome).toBe('saved');
 });
+
+// 2026-11-30: an imported original can be half a gigabyte (docs/adr/2026-11-30-file-imports-without-soniox.md).
+function store() {
+  const held = {};
+  const records = { get() { const request = { result: undefined }; Promise.resolve().then(() => request.onsuccess()); return request; }, put() {} };
+  const audio = { put(chunk) { held.chunk = chunk; } };
+  vi.stubGlobal('indexedDB', { open() { const request = { result: { close() {}, transaction() {
+    held.tx = { objectStore: name => (name === 'chunks' ? audio : records), abort: vi.fn() }; return held.tx; } } };
+  Promise.resolve().then(() => request.onsuccess()); return request; } });
+  return held;
+}
+const savedWith = size => {
+  const blob = new Blob(['synthetic']); Object.defineProperty(blob, 'size', { value: size });
+  const pending = saveLocalConversation({ id: 'synthetic', recording: { id: 'synthetic' } }, [{ recordingId: 'synthetic', segment: 1, index: 0, blob }]);
+  return pending.then(() => ({ saved: true }), error => ({ code: error.code, message: error.message }));
+};
+it('gives a large original time to be written, and reports a write that ran out of it', async () => {
+  vi.useFakeTimers(); const held = store();
+  let outcome; void savedWith(512 * 1024 * 1024).then(value => { outcome = value; });
+  await vi.advanceTimersByTimeAsync(68_000); expect(outcome).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(outcome).toMatchObject({ code: 'archive_timeout' }); expect(held.tx.abort).toHaveBeenCalled();
+});
+it('keeps the five-second limit for small writes', async () => {
+  vi.useFakeTimers(); store();
+  let outcome; void savedWith(0.5).then(value => { outcome = value; });
+  await vi.advanceTimersByTimeAsync(6001);
+  expect(outcome).toMatchObject({ code: 'archive_timeout' });
+});
+it.each([['the transaction', tx => { tx.error = { name: 'QuotaExceededError' }; tx.onabort({}); }], ['the request', tx => tx.onerror({ target: { error: { name: 'QuotaExceededError' } } })]])('says the browser is full when %s does', async (_, fail) => {
+  const held = store(); const pending = savedWith(10); await new Promise(resolve => setTimeout(resolve, 5));
+  fail(held.tx);
+  expect(await pending).toMatchObject({ code: 'archive_quota' });
+});
+it('does not call any other failure a full browser', async () => {
+  const held = store(); const pending = savedWith(10); await new Promise(resolve => setTimeout(resolve, 5));
+  held.tx.error = { name: 'UnknownError' }; held.tx.onabort({});
+  expect((await pending).code).toBeUndefined();
+});
