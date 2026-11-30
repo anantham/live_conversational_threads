@@ -49,6 +49,7 @@ import {
 import ColorModeToggle from "./graph/ColorModeToggle";
 import ModeLegend from "./graph/ModeLegend";
 import MinimalGraphHud from "./graph/MinimalGraphHud";
+import { noLinksMessage } from "./graph/noLinksMessage";
 import MinimalGraphPanels from "./graph/MinimalGraphPanels";
 import GraphReadingControls from "./graph/GraphReadingControls";
 import { mglog } from "./graph/minimalGraphDebug";
@@ -104,6 +105,7 @@ function frameNodesFromTopLeft(
 function MinimalGraphInner({
   graphData,
   semanticEdges,
+  argumentTopology,
   selectedNode,
   setSelectedNode,
   focusNode,
@@ -981,6 +983,9 @@ function MinimalGraphInner({
       type: tierSpec?.type || "node",
       nodes: repackSubset(filteredNodes, filteredEdges),
       edges: filteredEdges,
+      structuralEdges: (tierView?.structuralEdges || []).filter(
+        (e) => allowed.has(e.source) && allowed.has(e.target)
+      ),
     };
   }, [drilldownPath, normalizedChunk, authoredViews]);
 
@@ -1013,8 +1018,9 @@ function MinimalGraphInner({
     if (!nodes.length) return null;
     const allow = new Set(nodes.map((n) => n.id));
     const edges = (tv.edges || []).filter((e) => allow.has(e.source) && allow.has(e.target));
+    const structuralEdges = (tv.structuralEdges || []).filter((e) => allow.has(e.source) && allow.has(e.target));
     const spec = AUTHORED_LEVELS.find((s) => s.level === lockedLevel);
-    return { level: lockedLevel, label: spec?.label || `level ${lockedLevel}`, type: spec?.type || "node", nodes: repackSubset(nodes, edges), edges, scoped: true };
+    return { level: lockedLevel, label: spec?.label || `level ${lockedLevel}`, type: spec?.type || "node", nodes: repackSubset(nodes, edges), edges, structuralEdges, scoped: true };
   }, [drilldownPath, lockedLevel, normalizedChunk, authoredViews]);
 
   // Multi-scale clustering (recomputes when graph changes)
@@ -1269,6 +1275,13 @@ function MinimalGraphInner({
     ),
     [baseDisplayNodes, compactViewer, neighborhoodFocusId, structuralDisplayEdges],
   );
+  // An opened card shows part of a tier. Links that leave that part are not drawn, but they exist.
+  const outsideNeighborCount = useMemo(() => {
+    if (!neighborhoodView || !(scopedTierView || drilledView)) return 0;
+    const tier = authoredViews[effectiveView.level];
+    const whole = buildFocusedNeighborhood(tier?.nodes, tier?.structuralEdges, neighborhoodFocusId);
+    return Math.max(0, (whole?.directNeighborCount || 0) - neighborhoodView.directNeighborCount);
+  }, [authoredViews, drilledView, effectiveView?.level, neighborhoodFocusId, neighborhoodView, scopedTierView]);
   const focusedBaseNodes = neighborhoodView?.nodes || baseDisplayNodes;
   const focusedDisplayEdges = useMemo(
     () => neighborhoodView
@@ -2117,6 +2130,12 @@ function MinimalGraphInner({
       neighborhoodFocus={neighborhoodView ? {
         title: neighborhoodView.focusNode?.data?.title || "Untitled",
         directNeighborCount: neighborhoodView.directNeighborCount,
+        outsideNeighborCount,
+        emptyMessage: neighborhoodView.directNeighborCount > 0 ? null : noLinksMessage({
+          semanticEdges,
+          argumentTopology,
+          projectionLimited: Boolean(authoredViews[effectiveView?.level]?.projectionStats?.projectionLimited),
+        }),
       } : null}
       clearNeighborhoodFocus={clearNeighborhoodFocus}
     />
@@ -2365,6 +2384,7 @@ MinimalGraphInner.propTypes = {
   onActiveNodeChange: PropTypes.func,
   graphData: PropTypes.array,
   semanticEdges: PropTypes.array,
+  argumentTopology: PropTypes.object,
   selectedNode: PropTypes.string,
   focusNode: PropTypes.string,
   focusRequestKey: PropTypes.number,
@@ -2407,6 +2427,7 @@ MinimalGraph.propTypes = {
   onActiveNodeChange: PropTypes.func,
   graphData: PropTypes.array,
   semanticEdges: PropTypes.array,
+  argumentTopology: PropTypes.object,
   selectedNode: PropTypes.string,
   focusNode: PropTypes.string,
   focusRequestKey: PropTypes.number,

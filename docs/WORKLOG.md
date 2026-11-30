@@ -1,3 +1,14 @@
+## 2026-12-01 00:28 IST — The banner over a clicked card says what the map really has (Claude Code)
+
+Branch `fix/neighborhood-links-not-computed` from `main` `6b20ad76`, a local commit, not pushed. Owner asked what "No direct semantic links at this level" means and how links are computed, then: "Yes, fix it". Nothing merged, published or deployed.
+
+- **Wrong list inside an opened card [instrument].** `drilledView` and `scopedTierView` had no `structuralEdges`, so the focus view fell back to the raw links, which are not rolled up to topics, themes or arcs. In Chromium on `main`, a synthetic map draws one line between two topics of an opened theme, and clicking one of them says "No direct semantic links" and hides the other card. Both views now carry their own list, and links that leave the opened card are counted apart.
+- **"None" when nothing was looked for [code].** The hosted import writes no links: the overview is asked for none and drops any (`generationTasks.js`, `rangeGeneration.js`), the detail reply is given `edges: []`. The banner said the same for such a map as for a scanned map where this card has none. `graph/noLinksMessage.js` (new) words it from the links in the map and the `argument_topology` marker; the viewer, the shared page and the live map pass the marker.
+- **Links refused for size** were reported as none; the banner now says they could not be drawn.
+- **Review.** A fresh-context Claude review of the first version: no P1. Taken: links leaving the opened card, `not_run` on a map whose maker looked and found none, a `complete` marker that an edit made stale, "too many" said of one link, a failed scan that never started, unreadable entries, the phone width, the cost, and the test gaps. Left open ones are in `ISSUES.md`. **No review by another family:** Grok answers 402, Gemini is out of quota until about 3 December. The merge gate needs one.
+- **Checked.** 42 new tests. 52 deliberate breaks of my own choosing: 51 caught, the other only computes a text that is not shown. 3,201 frontend tests; one file needs a local port and passes outside the sandbox. ESLint on the changed files: 0 errors (the whole project has 114, the same on `main`). Build ok. Chromium: before and after on the viewer at 1280 px and the shared page at 360, 390 and 1280 px, synthetic maps only.
+- **Not done.** No links are added to hosted maps (owner's choice: extra AI calls). Safari, Firefox, real phones. The live map was not opened in a browser.
+
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 
 Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.

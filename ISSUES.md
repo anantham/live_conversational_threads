@@ -1,3 +1,13 @@
+## 2026-12-01 — Left open by the linked-card banner (branch `fix/neighborhood-links-not-computed`)
+
+- **On a phone the viewer's banner is off screen (OPEN, older).** In the Graph view at 390 px it starts at x=390 in the sideways-scrolling tier row, so neither the reason nor "Show all" is visible. Measured in Chromium, the same on `main` `6b20ad76`. The shared page is not affected.
+- **23 tests of four viewer specs fail on `main` (OPEN, older, not run in CI).** `threads-viewer-responsive`, `viewer-continuity`, `viewer-provenance-navigation` and `viewer-reading-flow`; the ones looked at expect a map to open in the Graph view, and it opens in the Landscape. `graph-calm` fails there too (not looked into).
+- **Hosted imports have no links at all (OPEN, owner's choice).** Adding them costs extra AI calls.
+- **The API behind `ViewConversation` does not return `argument_topology` (OPEN, small).** Without it, "not scanned" and "scanned, none found" read the same there.
+- **A scan marker can outlive its graph (OPEN, small, read not run).** `POST /reprocess` rebuilds nodes and edges and keeps the old `argument_topology` (`graph_persistence.py`), so a stale "failed" or "complete" can be shared; merging two cards in the viewer can do the same to "complete". The banner does not trust a "complete" whose links are gone; it cannot see a stale "failed".
+- **A link named like time order is hidden (OPEN, older, small).** The renderer sorts free-text relation names by substring (`preventive_of` contains "prev"), so such a link is not drawn and the banner says none, while the tier header counts it.
+- **"N direct links" counts neighbouring cards (OPEN, older, small).** Two arrows between the same two cards are one link.
+
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
 - **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.
