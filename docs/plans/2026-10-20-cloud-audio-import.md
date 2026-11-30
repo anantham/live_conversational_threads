@@ -1,5 +1,7 @@
 # Cloud audio import
 
+> **Superseded in part, 2026-11-30:** imports no longer use Soniox, and the five-minute and 20 MiB limits are gone. See `docs/adr/2026-11-30-file-imports-without-soniox.md`.
+
 Approved outcome: MP3/WAV/M4A -> timed transcript -> source-linked threads -> original audio/transcript/map in browser storage by default. Same Site, existing Soniox temporary keys, Gemini/OpenRouter choice, unchanged session and generation caps; no automatic cloud save or publication.
 
 Root is integration owner in codex/lct-inference-choice. H1 missing UI/pipeline confirmed on live Home; H2 M4A needs normalization confirmed by Soniox's supported auto formats. Decode metadata/duration and audio locally to mono16kPCM before requesting a key; transmit near real-time through the existing WebSocket flow. Preserve original bytes. One deliberate import makes one STT session and one map request, no automatic retry. Existing five-minute/20-session limits stay; file limit20MiB. Real five-second synthetic probe minted201 and returned30finaltokens, disproving the inference that model-metadata403 means transcription is unusable. No raw audio/key/token text in diagnostics.
