@@ -27,3 +27,9 @@
   shows a map (new conversation, meetings, audio import): "Updating" while a map request runs, "Needs attention"
   with a rose dot and one screen-reader announcement when a request fails, and plain "AI map" again after a
   successful retry. Updating takes precedence over an older error. Tests check this with the panel closed.
+
+- The reason a map failed (30 November, owner: the box should show the actual error): the status box gives the
+  same sentence as the AI map panel, from one value, for every failure. An attempt that was stopped or that the
+  browser gave up on is not called a failure; its sentence shows as "This session", also on a personal key, where
+  there is no Site check and so no Details. The next map that works replaces it. The box never shows transcript
+  words. As before, evidence older than two minutes leaves the box; the panel keeps the reason.
