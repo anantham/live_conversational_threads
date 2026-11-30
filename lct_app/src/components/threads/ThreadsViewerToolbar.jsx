@@ -56,8 +56,7 @@ export default function ThreadsViewerToolbar({
       <details key={viewMode} ref={moreMenu} className="group relative">
         <summary aria-label="More options" title="More options" className={`${secondaryButtonClass} flex min-h-11 w-10 cursor-pointer list-none items-center justify-center px-0`}><ChevronDown aria-hidden="true" size={16} className="transition-transform group-open:rotate-180" /><span className="sr-only">More</span></summary>
         <div className="fixed right-3 top-3 z-[70] max-h-[calc(100dvh-1.5rem)] w-[min(15rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
-          <div className="flex items-center justify-between px-3 text-xs font-medium text-slate-600">
-            <span>More tools</span>
+          <div className="flex items-center justify-end px-3 text-xs font-medium text-slate-600">
             <button type="button" onClick={() => { moreMenu.current.open = false; }} className="min-h-11 rounded px-2 hover:bg-slate-100">Close</button>
           </div>
           {actionItems.map(([label, action, Icon]) => {

@@ -1,3 +1,11 @@
+## 2026-11-30 — Graph and Discussion menu: two rows misaligned, arrows point the wrong way (branch `claude/menu-remove-more-tools`)
+
+Measured in the browser on `main` `6b20ad76`. Not blocking. Since `0e9fdc31` (2 October), whose own test intent asked to align the detail disclosures.
+
+- **Arrows (OPEN).** "Card details" and "Artifact details" are closed but their arrows point down, as if open, and do not move when opened. `group-open:rotate-90` matches any open `group` above it, and the whole menu is one. Removing the outer `group` in the page fixed both. Next step: name the outer one (`group/more`).
+- **Alignment (OPEN).** Icons start at 21, 17 and 9 px and labels at 49, 41 and 33 px (actions, Card details, Artifact details); labels are 14 px, then 12 px. Each row sets its own padding. Next step: give all rows the actions' padding, gap and size.
+- **No check can see either (OPEN).** "shows aligned, vertically readable card detail toggles" reads class names in jsdom, which has no layout. The one browser spec that opens this menu checks that Download transcript shows and clicks Close.
+
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
 - **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.

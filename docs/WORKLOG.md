@@ -23,6 +23,14 @@ Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The 
 - **Review.** Independent family: none. Gemini (Antigravity) 429 for about 74 h on two models; `grok-review -m grok-4.5` gave no output in 240 s. Two fresh-context Claude reviews (same family, an extra net). First: 2 blocking (Back after opening another file offered this conversation's audio on it; a meeting without its MP3 called complete) and 7 others. Second, of the revised version: no blocking, damage joined instead of refused, a meeting's pieces in Files & export, focus lost, joined files over private storage's 2 MiB. All fixed except what ISSUES.md lists.
 - **Not tested:** Safari and Firefox (not installed for Playwright here), phones, VLC, a real microphone, the published Site.
 - **`main` `6b20ad76` (#302, #303, #307) merged, 23:36 IST.** One conflict, the signature of `RecordingConversationMap`: both sides kept. #304 (in #307) makes a header-only last slice common, and Chrome's is 110 bytes without a Segment [instrument: real recorders stopped after 0 to 120 ms], which the joiner refused: one Stop just after a cut would have turned the whole recording into a zip. Exactly that shape now counts as nothing recorded.
+## 2026-11-30 23:42 IST — The Graph menu loses its "More tools" heading (Claude Code)
+
+Branch `claude/menu-remove-more-tools` from `main` `6b20ad76`. Owner: "Remove more tools from there".
+
+- `lct_app/src/components/threads/ThreadsViewerToolbar.jsx` (the menu's first row): heading removed, Close stays on the right.
+- Test first: `ThreadsViewerToolbar.test.jsx` fails with the heading back and with Close broken. 316 of 316 threads and viewer tests pass. Opened and closed in the browser on `macro-overview.threads`.
+- Found, not changed: the two rows below it (`ISSUES.md`, same date).
+
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 
 Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.
