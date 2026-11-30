@@ -1,0 +1,15 @@
+# Download audio from the generated-map view
+
+- A map just generated from a recording, an imported audio file or a meeting offers the audio saved in this browser beside "Download map", as one download, named as in Files & export.
+- A download needs no timeline, so it does not inherit playback's "one complete part" rule: several parts and partial audio are offered, and partial audio says so. Anything but a known end is partial. A recording ended only at stage "stopped" (an M5 recording stores a slice only when it ends, and a save that failed after a pause leaves "paused"). A meeting is whole only with its MP3 (pieces never fetched are in no list). An imported file is partial only when it is cut short.
+- No audio saved: the bar says so and has no link. A read that fails is not "no audio": it says the check failed and offers another. A map made from text (pasted or file transcript, YouTube) reads nothing and says nothing.
+- The read waits for this page's own pending save, and says so while it waits, so leaving the recording page mid-save does not read as "none" or "partial". The store is read again when the download is pressed. No object URL exists before that. URLs are released on leaving and on switching conversation; work that ends after either downloads nothing, and no render shows the previous conversation's audio.
+- Never for a public copy or a private-cloud copy, nor for a file opened later in the same page, even when it carries the same conversation id and browser Back restores the generated map's router state. Nothing is uploaded. The router state carries only the opaque map id.
+- The bar says "Map copy · kept in this view · not saved", because "not saved" is about this view's copy; whether the audio is in this browser is said separately. It fits 320 px without sideways scrolling, every control has its own name, and the control pressed stays in the page, so keyboard focus is kept whatever the answer is.
+
+## Joining
+
+- A live M5 recording is one WebM file per six-second slice, a paused one a file per stretch. Several WebM parts come out as one file: every Opus packet is copied, in order, without decoding; each part follows the audio before it; the file states its total length and can be sought. One part is in memory at a time.
+- Nothing is guessed. Other codecs, damage (also in the times), several tracks, two recordings in one part or different settings refuse the join, and then every part comes whole in one zip, with the reason said. A part that ends in the middle of a packet (a crash) is joined as far as it goes, and the person is told that some may be missing.
+- Parts that cannot be joined without decoding (Safari's MP4, a meeting's WAV pieces) come as one zip, numbered so that names sort in order. A meeting's MP3 is the whole meeting and comes alone.
+- Files & export offers the same one file, for download and for private storage (never a zip, and never more than private storage takes: that is said before anything is sent). The separate parts are there when asked for, and no player or URL is made for them before that.

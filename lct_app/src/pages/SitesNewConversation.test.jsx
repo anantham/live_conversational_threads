@@ -34,7 +34,7 @@ vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: clas
 } }));
 import SitesNewConversation from './SitesNewConversation.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
-import { readGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
+import { generatedMapHasAudio, readGeneratedMap } from '../services/cloud/generatedMapHandoff.js';
 import { MAP_CLIENT_DEADLINE_MS } from '../services/cloud/generationDeadlines.js';
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
 
@@ -711,6 +711,7 @@ describe('Sites recording page', () => {
     const handoff = JSON.parse(container.querySelector('[data-testid="location"]').textContent);
     expect(handoff).toEqual({ remember: false, generatedMapId: expect.any(String) });
     expect(readGeneratedMap(handoff.generatedMapId)).toEqual(generated(source).bundle);
+    expect(generatedMapHasAudio(handoff.generatedMapId)).toBe(true);
     expect(window.history.state.usr).toEqual(handoff);
     expect(JSON.stringify(window.history.state)).not.toContain('Hello there.');
   });
@@ -828,6 +829,9 @@ describe('Sites recording page', () => {
     expect(transcriptJSON().full_transcript).toBe('Hello there. Again. Another point.\nResumed words.');
     expect(container.querySelector('[aria-label="Rendered graph"]')).toBeTruthy();
     await click('Stop recording');
+    // Two parts, one per stretch between pauses: one download, and the parts themselves when asked for.
+    expect(button('Download audio')).toBeTruthy(); expect(container.querySelectorAll('audio')).toHaveLength(0);
+    await act(async () => { const parts = [...container.querySelectorAll('details')].find(item => item.textContent.startsWith('Separate parts (2)')); parts.open = true; parts.dispatchEvent(new Event('toggle')); });
     expect(container.querySelectorAll('audio')).toHaveLength(2);
     expect(transcriptJSON().transcription_complete).toBe(true);
     await click('Generate another map');
