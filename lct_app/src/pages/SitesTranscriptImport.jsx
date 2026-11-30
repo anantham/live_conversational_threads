@@ -248,6 +248,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
           if (event.partialBundle && runIdRef.current === runId) publishBundle(event.partialBundle);
         },
       });
+      if (runIdRef.current !== runId) return; // The panel went as the run finished: this map is for a page that has moved on.
       publishBundle(result.bundle);
       if (result.backend && result.model) setServed(`${MAP_PROVIDERS[result.backend].name} · ${result.model}`);
       // Quiet background epistemic pass (non-blocking): populates Cruxes, Claims, and Normative lenses.
