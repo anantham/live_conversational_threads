@@ -6,6 +6,7 @@ Branch `fix/recording-says-its-limit` from `main` `3ab35055`, a draft PR. From a
 - **The page shows it** (`RecordingTimeLeft.jsx`, `SitesNewConversation.jsx`): one small line above the controls, amber in the last minute, said aloud at one minute and at fifteen seconds. After a stop at the limit the same place says so in amber; the footer is the one place that nothing covers.
 - **Found on the way, fixed here:** a microphone that went away during a recording through Soniox or audio only was not noticed, so the countdown would have run on and then named the limit. The recording now ends there and says so.
 - **Said before**: in the recording dialog (it was only under "Limits and storage", which is closed), in the lines that offer audio only, and when Soniox takes over from the M5.
+- **Review.** Gemini: quota, Grok: empty answer. Two fresh-context Claude reviews, not an independent family: 3 major and 6 minor, then 2 medium and 1 low in the fixes (a connection lost after the computer slept was called the time limit; the time shown after a sleep could not be resumed). All fixed. The time used by a conversation no longer counts sleep.
 - **Overlap:** draft #310 changes `SitesNewConversation.jsx` and `cloudConversationSession.js` too. Its "paused at the limit" state keeps its own message; `limit` travels with it.
 - **Not covered:** a saved recording opened later does not say that it ended at a limit.
 

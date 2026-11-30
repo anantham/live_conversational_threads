@@ -200,6 +200,14 @@ describe('open microphone for the level display', () => {
     await vi.advanceTimersByTimeAsync(40000);
     expect(f.onStage.mock.lastCall[0]).toMatchObject({ stage: 'stopped', limit: 'time' });
   });
+  it('a sleep does not use up the time: what is shown can be resumed', async () => {
+    const f = setup();
+    await f.session.start({ transcribe: false, maxSessionSeconds: 60 });
+    const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 600000);
+    await f.session.pause(); expect(f.session.remainingMs()).toBeGreaterThan(50000);
+    await f.session.resume(); vi.restoreAllMocks();
+    expect(f.session.state).toBe('recording'); f.session.cancel();
+  });
   it('Resume with nothing left ends it and says that nothing was added', async () => {
     vi.useFakeTimers();
     const f = setup();

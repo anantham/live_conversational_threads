@@ -374,14 +374,23 @@ describe('a refused transcription session on the live page', () => {
       void session.start().catch(() => {}); await Promise.resolve();
       expect(session.remainingMs()).toBeNull(); session.cancel();
     });
-    it('the provider\'s own cut, when our timer is late, is the limit', async () => {
-      const { session, onStage } = setup();
-      await session.start({ transcribe: true, maxSessionSeconds: 60 });
-      const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 60000);
-      streams[0].callbacks.onFailure(new Error('max_duration_reached'));
+    it('the provider\'s own cut, when our timer is late, is the limit; a connection lost after a sleep is not', async () => {
+      for (const [clock, limit] of [[performance, 'time'], [Date, undefined]]) {
+        const { session, onStage } = setup();
+        await session.start({ transcribe: true, maxSessionSeconds: 60 });
+        const now = clock.now(); vi.spyOn(clock, 'now').mockReturnValue(now + 600000);
+        streams.at(-1).callbacks.onFailure(new Error('max_duration_reached')); vi.restoreAllMocks();
+        await vi.waitFor(() => expect(last(onStage).stage).toBe('error'));
+        expect(last(onStage).limit).toBe(limit);
+        expect(last(onStage).message).toBe(limit ? 'Recording stopped at its time limit. Nothing after that was recorded. Live transcription ended before its last words; local audio is available.' : 'Live transcription ended; local audio is available.');
+      }
+    });
+    it('a microphone that goes away is said beside the provider\'s trouble', async () => {
+      class Unfinished extends FakeStream { async finish() { throw new Error('x'); } }
+      const { session, onStage } = setup({ StreamClass: Unfinished });
+      await session.start({ transcribe: true, maxSessionSeconds: 60 }); recorders[0].stop();
       await vi.waitFor(() => expect(last(onStage).stage).toBe('error'));
-      expect(last(onStage)).toMatchObject({ limit: 'time', message: 'Recording stopped at its time limit. Nothing after that was recorded. Live transcription ended before its last words; local audio is available.' });
-      vi.restoreAllMocks();
+      expect(last(onStage).message).toBe('The microphone stopped, so the recording ended there. Live transcription ended; local audio is available.');
     });
     it('a microphone that goes away ends it there, and is not the limit', async () => {
       vi.useFakeTimers();

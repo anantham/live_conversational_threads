@@ -48,7 +48,7 @@ export class CloudConversationSession {
         if (epoch !== this.epoch) return;
         if (value.stage === 'recording') this.captureStarted = Date.now();
         if (value.stage !== 'recording' && this.captureStarted != null) {
-          this.usedMs += Math.max(0, Date.now() - this.captureStarted);
+          this.usedMs += next.recordedMs?.() ?? Math.max(0, Date.now() - this.captureStarted);
           this.captureStarted = null;
         }
         if (value.stage === 'stopped' && this.pauseRequested) value = { ...value, stage: 'paused', message: 'Paused. Microphone off. Resume to continue this conversation.' };
