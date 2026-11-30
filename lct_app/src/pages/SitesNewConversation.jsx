@@ -6,12 +6,15 @@ import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
+import { useTailnetDefault } from '../hooks/useTailnetDefault.js';
 import { readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { ConversationStorageSettings, ConversationStorageStatus } from '../components/recording/ConversationStorage.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CloudConversationSession } from '../services/cloud/cloudConversationSession.js';
 import { M5TailnetLiveSession } from '../services/cloud/m5TailnetLiveSession.js';
 import { privateRequest } from '../services/privateFiles.js';
+import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
+import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
 import { recordRecordingTiming } from '../services/cloud/recordingTiming.js';
 import { readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import RecordingTranscriptFiles from '../components/recording/RecordingTranscriptFiles.jsx';
@@ -67,10 +70,13 @@ export default function SitesNewConversation() {
   const [recording, setRecording] = useState(null), [saveSubject, setSaveSubject] = useState('Audio');
   const [generating, setGenerating] = useState(false);
   const runtime = useSitesRuntime();
+  const speechDefault = useTailnetDefault();
   const [chosenBackend, setBackend] = useState('openrouter'), [voiceHealth, setVoiceHealth] = useState(null), [inferenceHealth, setInferenceHealth] = useState(null);
   const [voiceState, setVoiceState] = useState(null);
   const [voiceMetrics, setVoiceMetrics] = useState(null), [mapMetrics, setMapMetrics] = useState(null);
-  // The provider actually transcribing this recording, which differs from the first choice after a fallback.
+  // The provider transcribing the current recording (or the last one), which differs from the first choice
+  // after a fallback. It describes that recording only: once it has ended, the status indicator and the next
+  // Start follow liveVoiceProvider again (see shownVoiceProvider).
   const [activeVoiceProvider, setActiveVoiceProvider] = useState(null);
   const backend = inferenceHealth?.ok && runtime?.preferences.map.includes(inferenceHealth.service)
     ? inferenceHealth.service : runtime?.preferences.map[0] || chosenBackend;
@@ -138,8 +144,10 @@ export default function SitesNewConversation() {
     const named = renameArtifactSpeaker(mapNow.current, speakerId, name);
     setMap(named); archive.update({ map: named });
   }, [archive.update]);
-  const [transcriptionChoice, setTranscriptionChoice] = useState(null);
-  const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), stopControl = useRef(null), resumeControl = useRef(null);
+  // The person's own choice of mode, and the mode Start found. They are kept apart: a mode nobody chose must not
+  // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
+  const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
+  const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
 
   useEffect(() => {
     // Route updates during Start must not reload the prior saved recording over a new session.
@@ -192,7 +200,8 @@ export default function SitesNewConversation() {
     }
   }, []);
 
-  const refreshServices = useCallback(() => { void checkCapabilities(); }, [checkCapabilities]);
+  const checkSpeechDefault = speechDefault?.check;
+  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); }, [checkCapabilities, checkSpeechDefault]);
 
   useEffect(() => {
     alive.current = true; void checkCapabilities();
@@ -207,17 +216,60 @@ export default function SitesNewConversation() {
     return () => window.clearInterval(timer);
   }, [activity, setup, saveStartedAt]);
 
+  // While the speech order is the default one, Start asks once more whether the M5 answers, so turning
+  // Tailscale on needs no reload. It asks unless the person chose audio only: with Soniox closed the page is on
+  // audio only by itself, and the M5 may be what makes transcription possible. The wait is short and bounded.
+  // The request then runs from an effect, in a render that has the answer: whether this is transcribed, what
+  // the dialog names and what is recorded are all decided there, from what is true then.
+  const [startAsked, setStartAsked] = useState(false), [askingStart, setAskingStart] = useState(false);
+  const startPressed = useRef(false);
+  async function pressStart() {
+    if (startPressed.current) return;
+    if (transcriptionChoice === false || !speechDefault?.automatic) { requestRecording(transcribe); return; }
+    startPressed.current = true; setAskingStart(true);
+    try { await speechDefault.checkForStart(); } finally { startPressed.current = false; }
+    if (alive.current) { setAskingStart(false); setStartAsked(true); }
+  }
+  const requestNow = useRef(null);
+  requestNow.current = () => requestRecording(transcribe);
+  useEffect(() => {
+    if (!startAsked) return;
+    setStartAsked(false);
+    requestNow.current();
+  }, [startAsked]);
+
   function requestRecording(transcribe) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     if ((audio || transcript.finalTokens.length) && archive.status.state !== 'saved' && !window.confirm('Start another recording? Download or save the current audio and transcript first. Starting again replaces them in this tab.')) return;
-    setTranscriptionChoice(transcribe);
-    // What the dialog names is what may happen: the Soniox fallback is offered only if it was named.
-    // The provider is frozen too, so a provider that becomes available while the dialog is open cannot
-    // receive audio the dialog never named.
-    setPendingRecording({ transcribe, voiceProvider: transcribe ? liveVoiceProvider : null, sonioxFallback: transcribe && liveVoiceProvider === 'm5_tailnet' && sonioxLive });
+    setStartMode(transcribe);
+    // What was agreed to is what may happen: the Soniox fallback is used only if it was named. The
+    // provider is frozen too, so one that becomes available while the dialog is open cannot receive
+    // audio the dialog never named.
+    // The M5 address is frozen with the rest: Settings saved in another tab reach this page while the
+    // dialog is open, and the recording must go to the server that was named, not a newer address.
+    const voiceProvider = transcribe ? liveVoiceProvider : null;
+    const sonioxFallback = transcribe && livePlan.sonioxFallback;
+    const viaM5 = voiceProvider === 'm5_tailnet';
+    const m5Url = viaM5 ? runtime?.preferences.m5TailnetUrl || '' : '';
+    // The server's token travels with its address, so a token saved for another server cannot be sent here.
+    const plan = { transcribe, voiceProvider, sonioxFallback, m5Url, m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '' };
+    const recipients = recordingRecipients(plan);
+    // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
+    if (hasRecordingConsent(recipients)) { void start(plan); return; }
+    setPendingRecording({ ...plan, recipients, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
   }
 
-  async function start(transcribe, sonioxFallback = false, consentedProvider = null) {
+  // Start can begin a recording without the dialog, so two quick presses must not start two sessions.
+  // The flag covers only the moment before the first stage arrives; after that the stage itself blocks a
+  // second start. It is cleared there as well as here, so a start that never settles (a microphone
+  // prompt left unanswered, then Stop) cannot block every later recording.
+  async function start(plan) {
+    if (starting.current) return;
+    starting.current = true;
+    try { await begin(plan); } finally { starting.current = false; }
+  }
+
+  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '', m5Token = '' }) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     setPendingRecording(null);
     const id = globalThis.crypto?.randomUUID?.();
@@ -234,8 +286,8 @@ export default function SitesNewConversation() {
     // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
-      url: runtime?.preferences.m5TailnetUrl,
-      token: runtime?.keys.m5_tailnet,
+      url: m5Url,
+      token: m5Token,
       onStage: value => { if (alive.current && session.current === m5) { setActivity(value); archive.update({ stage: value.stage }); if (value.stage === 'stopped' && recoverableError.current) { const cleared = recoverableError.current; recoverableError.current = ''; setError(current => current === cleared ? '' : current); setVoiceHealth(current => current?.ok === false && current.detail === cleared ? null : current); } } },
       onAudio: value => { if (alive.current && session.current === m5) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
       onAudioChunk: chunk => { if (alive.current && session.current === m5) archive.append(chunk); },
@@ -309,18 +361,30 @@ export default function SitesNewConversation() {
   const voicePaused = !runtime?.keys.soniox && voiceState === 'paused';
   const voiceLimited = voicePaused || (!runtime?.keys.soniox && voiceState === 'limited');
   const speechOrder = runtime?.preferences.speech || ['soniox'];
-  const sonioxLive = !voiceLimited && (!runtime || speechOrder.includes('soniox')) && Boolean(runtime?.keys.soniox
+  const sonioxAvailable = !voiceLimited && Boolean(runtime?.keys.soniox
     ? capabilities?.transcription?.personal_enabled : capabilities?.transcription?.enabled);
-  const m5Live = Boolean(runtime?.preferences.speech?.includes('m5_tailnet'));
-  const liveVoiceProvider = speechOrder.find(id => (id === 'm5_tailnet' && m5Live) || (id === 'soniox' && sonioxLive)) || 'soniox';
+  const sonioxLive = sonioxAvailable && speechOrder.includes('soniox');
+  const m5Live = speechOrder.includes('m5_tailnet');
+  // The same rule Settings describes: the first enabled provider that can transcribe live.
+  const livePlan = liveSpeechPlan(speechOrder, { sonioxAvailable });
+  const liveVoiceProvider = livePlan.provider || 'soniox';
   const live = runtime?.credentialsReady !== false && (sonioxLive || m5Live);
   // A fast check stays silent; only one that runs past two seconds says so.
   const slowSetup = Boolean(setup && elapsed >= 2);
   // At the shared limit the page records audio only; the visitor's own choice returns when it lifts.
-  const transcribe = voiceLimited && !m5Live ? false : transcriptionChoice ?? Boolean(live);
+  // A mode found by an earlier Start: transcription stays wanted if it closes since (the page then says so rather than
+  // recording audio only), while audio only lasts just as long as its dialog or recording.
+  const inUse = Boolean(pendingRecording) || active || activity?.stage === 'paused';
+  const transcribe = voiceLimited && !m5Live ? false : transcriptionChoice ?? (startMode === true || (startMode === false && inUse) ? startMode : Boolean(live));
   // If transcription closes while its consent dialog is open, Confirm would do nothing; close the
   // dialog so the page can say why and offer audio only.
-  useEffect(() => { if (pendingRecording?.transcribe && !live) setPendingRecording(null); }, [pendingRecording, live]);
+  // The same goes for a dialog that named Soniox when Soniox has closed since, even though the M5 keeps
+  // transcription available: confirming would replace the current recording and start a session that is
+  // known to be refused. Pressing Start again asks about the provider that is available now.
+  useEffect(() => {
+    if (pendingRecording?.transcribe && (!live || (pendingRecording.voiceProvider === 'soniox' && !sonioxLive))) setPendingRecording(null);
+  }, [pendingRecording, live, sonioxLive]);
+  useEffect(() => { starting.current = false; }, [activity]);
   useEffect(() => { if (active) stopControl.current?.focus(); }, [active]);
   useEffect(() => { if (activity?.stage === 'paused') resumeControl.current?.focus(); }, [activity?.stage]);
   const privateSaving = capabilities?.storage?.enabled && capabilities?.storage?.configured && !capabilities?.storage?.synthetic_only;
@@ -343,7 +407,7 @@ export default function SitesNewConversation() {
     const wpm = words >= 5 && secs >= 5 ? Math.round((words / secs) * 60) : null;
     if (!voiceMetrics && !words && !audioBytes) return null;
     return {
-      provider: voiceMetrics?.provider || liveVoiceProvider,
+      provider: voiceMetrics?.provider || activeVoiceProvider || liveVoiceProvider,
       ttftMs: voiceMetrics?.ttftMs ?? null,
       lastLatencyMs: voiceMetrics?.lastLatencyMs ?? null,
       words,
@@ -521,6 +585,10 @@ export default function SitesNewConversation() {
     navigate('/view', { state: { generatedMapId: stageGeneratedMap(map), remember: false } });
   }
   const settled = !active && activity?.stage !== 'paused';
+  // While a recording runs or is paused, the indicator describes the provider transcribing it. Once it has
+  // ended or failed to start, the indicator describes the provider the next Start would use, so a failed
+  // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
+  const shownVoiceProvider = !settled && activeVoiceProvider ? activeVoiceProvider : liveVoiceProvider;
   return <main onClickCapture={guardNavigation} className="grid h-[100dvh] w-full grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden bg-[#fdfdfb] font-sans text-slate-800">
     <ConversationNavigation panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError} />
     <section aria-label="Conversation canvas" tabIndex={0} className="relative flex min-h-0 flex-col overflow-hidden focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-slate-400">
@@ -562,7 +630,7 @@ export default function SitesNewConversation() {
         <div hidden={panel !== 'settings'}>
           <h2 className="pt-12 text-lg font-medium">Settings</h2>
           <ConversationTranscriptionSetting supported={supported} live={Boolean(live)}
-            busy={restoring || saving || generating || active || activity?.stage === 'paused' || Boolean(pendingRecording)}
+            busy={restoring || saving || generating || active || activity?.stage === 'paused' || askingStart || Boolean(pendingRecording)}
             transcribe={transcribe} onChange={setTranscriptionChoice} />
           {runtime ? <Link to="/settings/runtime" className="mt-4 inline-flex min-h-11 items-center text-sm underline underline-offset-4">Manage transcription and intelligence providers</Link> : <>
             <label htmlFor="conversation-provider" className="mt-4 block text-sm">AI provider</label>
@@ -592,19 +660,20 @@ export default function SitesNewConversation() {
       <div className={active || activity?.stage === 'paused' ? "flex w-full items-center justify-between gap-2 max-[380px]:flex-col-reverse max-[380px]:items-stretch" : "grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2"}>
         <ConversationServiceStatus
           backend={backend}
-          voiceService={activeVoiceProvider || liveVoiceProvider}
+          voiceService={shownVoiceProvider}
           voice={voiceHealth}
           inference={inferenceHealth}
-          voiceMetrics={liveVoiceMetrics}
+          voiceMetrics={liveVoiceMetrics?.provider === shownVoiceProvider ? liveVoiceMetrics : null}
           mapMetrics={liveMapMetrics}
-          personalVoice={Boolean(runtime?.keys.soniox || (activeVoiceProvider || liveVoiceProvider) === 'm5_tailnet')}
+          personalVoice={Boolean(runtime?.keys.soniox || shownVoiceProvider === 'm5_tailnet')}
           personalInference={Boolean(runtime?.keys[backend])}
           mapOwnKeyRoutes={personalMapRoutes.length ? mapRoutes : null}
           micStream={micStream}
           onMicSilentChange={setMicSilent}
           onVoiceState={setVoiceState}
+          watchSoniox={speechOrder.includes('soniox') && !runtime?.keys.soniox}
         />
-        <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => requestRecording(transcribe)} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
+        <CloudRecordingToolbar active={active} supported={supported} live={Boolean(live)} busy={restoring || saving || generating} stage={activity?.stage} stopRef={stopControl} resumeRef={resumeControl} transcribe={transcribe} onStart={() => void pressStart()} onPause={() => void session.current?.pause()} onResume={() => { setError(''); void session.current?.resume().catch(failure => setError(failure.message)); }} onStop={() => void session.current?.stop()} />
         {settled && map && <div className="flex min-w-0 justify-end">
           <button type="button" aria-label="Explore map" onClick={exploreMap} disabled={restoring || saving || generating}
             className="inline-flex min-h-11 items-center gap-2 rounded-full border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
@@ -613,6 +682,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => void start(pendingRecording.transcribe, pendingRecording.sonioxFallback, pendingRecording.voiceProvider)} />}
+    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); void start(plan); }} />}
   </main>;
 }

@@ -3,6 +3,7 @@
 Amended 2026-11-29: the owner kept the consent dialog (docs/adr/2026-11-26-recording-screen-without-consent-step.md).
 
 - Pressing Start opens the consent dialog; no session starts until the checkbox is ticked and the dialog is confirmed. Confirming twice starts one session (the dialog's own guard).
+  Amended 2026-11-29 (later the same day): the dialog is asked once per destination, then Start records directly; see `recording-consent-once.md`. Two quick presses of Start begin one session (a page-level guard, because Start can now begin a recording without the dialog).
 - While recording, exactly Pause and Stop are offered; there is no Cancel; elapsed time and status are not visible text, but the status is still announced.
 - Stop during microphone setup cancels with no audio, so leaving afterwards does not warn about unsaved work.
 - The empty-map placeholder and "Set up live map" are not drawn while recording.
