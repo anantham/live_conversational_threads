@@ -3,6 +3,8 @@
  * - Verify local recording never requests a paid session and preserves bounded audio.
  * - Verify live audio reaches the stream in order before graceful finalization.
  * - Verify timeout, cancellation, provider failure, and fresh-session isolation via public callbacks.
+ * - Verify a session refusal keeps the session client's own fixed sentence (sign-in, the shared budget), and
+ *   that any other rejection is still replaced by the general sentence, so no other text can reach the page.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RecordingSession } from './recordingSession.js';
@@ -244,4 +246,49 @@ it('emits ordered archival chunks during capture, including the final stop chunk
   await f.session.stop(); expect(chunks.map(c => c.index)).toEqual([0, 1, 2]);
   expect(await readBlob(new Blob(chunks.map(c => c.blob)))).toBe('firstsecondtail');
   expect(chunks.every(c => c.mimeType === 'audio/webm;codecs=opus')).toBe(true); expect(f.requestSession).not.toHaveBeenCalled();
+});
+
+// Test intent (review round 8, LIVE-COPY): the live recording page showed "Recording authorization failed."
+// for every refused session, because the session discarded the reason. The session client's sentences are
+// fixed copy it chose itself, so they pass through unchanged; a rejection that is not the client's own
+// sentence (a network failure, an injected error with arbitrary text) keeps the general sentence.
+describe('a refused transcription session on the live page', () => {
+  const refusal = (status, body) => vi.fn(async () => ({ ok: false, status, text: async () => JSON.stringify(body) }));
+  async function refused(fetcher) {
+    vi.stubGlobal('fetch', fetcher);
+    // The real session client: no requestSession is injected.
+    const f = setup({ requestSession: undefined });
+    const error = await f.session.start({ transcribe: true }).catch(value => value);
+    return { ...f, error };
+  }
+
+  it.each([
+    ['the shared budget is used up', 429, { code: 'budget_limit', error: 'server text' }, /shared budget for this Site has been reached\. No audio was sent for this attempt\./],
+    ['the shared budget is paused', 503, { code: 'budget_invalid', error: 'server text' }, /shared transcription is paused/],
+    ['other shared requests hold part of the budget', 429, { code: 'budget_busy', error: 'server text' }, /other shared requests in progress are holding part of the shared budget/],
+    ['sign-in is required', 401, { code: 'sign_in', error: 'server text' }, /^Recording requires sign-in for this transcription test\.$/],
+  ])('says why when %s', async (_name, status, body, sentence) => {
+    const { error, onStage, onFailure, track } = await refused(refusal(status, body));
+    expect(error.message).toMatch(sentence);
+    expect(error.message).not.toMatch(/server text/);
+    // The page shows the stage message and the failure message.
+    expect(onStage.mock.lastCall[0]).toMatchObject({ stage: 'error', message: error.message });
+    expect(onFailure.mock.lastCall[0].message).toBe(error.message);
+    expect(track.stop).toHaveBeenCalled();
+    expect(recorders).toHaveLength(0);
+  });
+
+  it('keeps the general sentence when the request itself fails', async () => {
+    const { error, onStage } = await refused(vi.fn(async () => { throw new TypeError('fetch failed: private detail'); }));
+    expect(error.message).toBe('Recording authorization failed.');
+    expect(onStage.mock.lastCall[0]).toMatchObject({ stage: 'error', message: 'Recording authorization failed.' });
+  });
+
+  it('keeps the general sentence for a rejection that is not the session client\'s own sentence', async () => {
+    for (const cause of [new Error('Recording provider leaked private words'), { fixedCopy: true, message: 'Recording looks marked but is not an error' }]) {
+      const { session, onFailure } = setup({ requestSession: vi.fn(async () => { throw cause; }) });
+      await expect(session.start({ transcribe: true })).rejects.toThrow(/^Recording authorization failed\.$/);
+      expect(onFailure.mock.lastCall[0].message).toBe('Recording authorization failed.');
+    }
+  });
 });

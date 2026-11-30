@@ -3,6 +3,14 @@ import FluidAudio
 import Swifter
 import AVFoundation
 
+// fluidaudio-stt: an HTTP speech-to-text server (Parakeet ASR, optional speaker diarization).
+//
+// There is no authentication. Whoever can open a connection to the port can use every route, and an
+// Authorization header is accepted and ignored. Unless FLUIDAUDIO_STT_BIND_ADDRESS is set it listens on every
+// interface, so what keeps others out is the network it is on (the tailnet, the machine's firewall), not this
+// program. What this program does guarantee are the limits below: an upload is only ever read as its own
+// audio, and its size, its length and the time spent converting it are bounded. See README.md, and check_upload_safety.py for the checks that prove them.
+
 // MARK: - Configuration
 
 /// Directory holding the Parakeet v3 CoreML models. FluidAudio resolves the
@@ -15,9 +23,6 @@ let modelsParent = URL(fileURLWithPath: NSHomeDirectory())
     .appendingPathComponent("Library/Application Support/FluidAudio/Models")
 let modelDir = modelsParent.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml")
 
-/// Port 5096 unless FLUIDAUDIO_STT_PORT names another (used to run a second
-/// copy beside the live service when checking a change).
-let port: UInt16 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_PORT"].flatMap { UInt16($0) } ?? 5096
 let engineName = "fluidaudio-parakeet"
 let modelName = "parakeet-tdt-0.6b-v3"
 
@@ -26,7 +31,65 @@ func log(_ msg: String) {
     FileHandle.standardError.write("[\(ts)] \(msg)\n".data(using: .utf8)!)
 }
 
-// MARK: - JSON response shapes (match the mlx-whisper server exactly)
+// MARK: - Settings (read once, before anything listens)
+
+/// Stop the server at startup. A setting that is present but cannot be used must never quietly become the
+/// default: the default port is the live service's own, and the default address is every interface.
+func refuseToStart(_ message: String) -> Never {
+    log("FATAL: \(message)")
+    exit(1)
+}
+
+let environment = ProcessInfo.processInfo.environment
+
+/// A whole number from the environment; `fallback` only when the variable is not set at all.
+func wholeNumberSetting(_ name: String, default fallback: Int, allowed: ClosedRange<Int>) -> Int {
+    guard let raw = environment[name] else { return fallback }
+    guard let value = Int(raw), allowed.contains(value) else {
+        refuseToStart("\(name)='\(raw)' is not a whole number from \(allowed.lowerBound) to \(allowed.upperBound). "
+            + "Correct it, or unset it to use \(fallback).")
+    }
+    return value
+}
+
+/// Port 5096 unless FLUIDAUDIO_STT_PORT names another (used to run a second
+/// copy beside the live service when checking a change).
+let port = UInt16(wholeNumberSetting("FLUIDAUDIO_STT_PORT", default: 5096, allowed: 1...65535))
+
+/// The IPv4 address to listen on, from FLUIDAUDIO_STT_BIND_ADDRESS. Not set means every interface (0.0.0.0),
+/// which is how other machines on the tailnet reach this service at <tailnet address>:<port>.
+/// A value must be a dotted IPv4 address. A host name, an IPv6 address or a stray space used to be taken
+/// as "every interface" without a word, while the log said localhost.
+let bindSetting = environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
+let bindAddress: in_addr = {
+    var parsed = in_addr(s_addr: INADDR_ANY)
+    if let bindSetting, inet_pton(AF_INET, bindSetting, &parsed) != 1 {
+        refuseToStart("FLUIDAUDIO_STT_BIND_ADDRESS='\(bindSetting)' is not an IPv4 address such as 127.0.0.1. "
+            + "Correct it, or unset it to listen on every interface.")
+    }
+    return parsed
+}()
+
+/// Largest request body accepted, in bytes (FLUIDAUDIO_STT_MAX_UPLOAD_MB, default 512). The body is held in
+/// memory about three times over while it is parsed and stored, so this is also what bounds that.
+/// The browser clients send at most 20 MiB; other callers upload whole recordings as 16 kHz mono WAV, about
+/// 110 MiB an hour, so the default has room for the four hours below.
+let maxUploadBytes = wholeNumberSetting("FLUIDAUDIO_STT_MAX_UPLOAD_MB", default: 512, allowed: 1...4096) * 1024 * 1024
+
+/// Longest audio transcribed, in seconds (FLUIDAUDIO_STT_MAX_AUDIO_SECONDS, default four hours). The decoded
+/// samples are held in memory (about 230 MiB an hour, more than once), and a few megabytes of compressed
+/// silence can decode to days.
+let maxAudioSeconds = wholeNumberSetting("FLUIDAUDIO_STT_MAX_AUDIO_SECONDS", default: 4 * 3600, allowed: 1...86400)
+
+/// Largest request line plus headers read before the request is refused.
+let maxRequestHeadBytes = 64 * 1024
+
+/// Where the server listens, for the log.
+let listenText = "\(bindSetting ?? "0.0.0.0"):\(port)\(bindSetting == nil ? " (every interface)" : "")"
+
+// MARK: - JSON response shapes
+// `text`, `segments` and `language` have the shape the mlx-whisper server (`local_stt/server.py`) returns.
+// `speaker_embeddings` does not: see where the reply is built.
 
 struct Segment {
     let id: Int
@@ -111,7 +174,11 @@ func assignSpeaker(to segment: Segment, from diarSegments: [TimedSpeakerSegment]
 }
 
 /// Build the segments array for the response. When diarization results are
-/// present, each segment gets a `speaker` field (e.g. "S1", "S2").
+/// present, each segment gets a `speaker` field: DiarizerManager's speaker ids
+/// ("1", "2", ...). Without a `session_id` they restart at "1" for every request.
+/// With one they continue across the requests of that recording, for as long as
+/// its tracker lives (the reply's `_session_tracking_epoch` changes when it does not).
+/// A segment no diarization interval overlaps has no `speaker`.
 func buildSegmentDicts(_ segments: [Segment], diarResult: DiarizationResult?) -> [[String: Any]] {
     let diarSegs = diarResult?.segments ?? []
     return segments.map { s in
@@ -165,6 +232,80 @@ func extractAudioSamples(from url: URL) -> [Float]? {
     return Array(UnsafeBufferPointer(start: ch, count: Int(outBuf.frameLength)))
 }
 
+// MARK: - Storing and converting an upload
+
+/// Extensions an upload's own file name may keep on disk; any other name is stored as ".bin".
+/// The name comes from the uploader and both decoders read an extension as a hint. ffmpeg treats a text file
+/// as an HLS playlist, which lists other files for it to read, only when it is called .m3u8 or .m3u.
+/// CoreAudio opens every format below by content alone, so the extension is a convenience, never a need.
+let storedExtensions: Set<String> = ["wav", "mp3", "m4a", "mp4", "flac", "ogg", "webm"]
+
+func storedExtension(forUploadNamed name: String?) -> String {
+    let given = ((name ?? "") as NSString).pathExtension.lowercased()
+    return storedExtensions.contains(given) ? given : "bin"
+}
+
+/// The only container formats ffmpeg may read an upload as: what the browsers' MediaRecorder produces
+/// (WebM/Opus, Ogg/Opus, MP4/AAC) and the file types the clients import (MP3, WAV, M4A, FLAC).
+/// Each of these holds its own audio. ffmpeg also understands playlists and scripts (hls, concat, dash, sdp, ...)
+/// that tell it to open OTHER files or addresses; with one of those an upload of a few lines of text got a
+/// private recording on this disk transcribed and returned. The list is an allowlist so that a format added
+/// to ffmpeg later is refused until someone decides about it.
+/// QuickTime/MP4 files can also point at another file (a data reference); ffmpeg skips those unless
+/// -enable_drefs is given, which it never is here.
+let transcodeFormats = "matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2,mp3,wav,flac"
+
+/// How long ffmpeg may take over one upload before it is killed.
+let transcodeTimeoutSeconds = 120
+
+/// Fixed places, never $PATH. Looked up for each use, so /health tells the truth after an install or removal.
+func ffmpegPath() -> String? {
+    ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+}
+
+enum TranscodeOutcome {
+    case converted
+    case noFFmpeg
+    case couldNotStart(Error)
+    case refused(exitStatus: Int32)
+    case timedOut
+}
+
+/// Convert an upload CoreAudio cannot open to 16 kHz mono WAV. Returns only once ffmpeg has exited.
+func transcodeToWav(from input: URL, to output: URL) -> TranscodeOutcome {
+    guard let ffmpeg = ffmpegPath() else { return .noFFmpeg }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: ffmpeg)
+    process.arguments = [
+        "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        // Input options: read plain files only, and only as one of the container formats above.
+        "-protocol_whitelist", "file", "-format_whitelist", transcodeFormats,
+        "-i", input.path,
+        // Output option: stop writing one second past the length limit. That is enough to see the upload is
+        // too long without decoding, and putting on disk, the rest of it. The limit is on bytes written
+        // (16 kHz, 16-bit, mono = 32000 a second), because -t counts timestamps, and those can start late
+        // or early: -t came out 7 ms short on WebM/Opus.
+        "-fs", "\((maxAudioSeconds + 1) * 32000)",
+        "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", output.path,
+    ]
+    let exited = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in exited.signal() }
+    do {
+        try process.run()
+    } catch {
+        return .couldNotStart(error)
+    }
+    if exited.wait(timeout: .now() + .seconds(transcodeTimeoutSeconds)) == .timedOut {
+        // SIGKILL, not SIGTERM: ffmpeg catches SIGTERM and can sit on it (seen: still running 6 s later),
+        // and a stopped process does not act on it at all. There is nothing of ffmpeg's to save.
+        kill(process.processIdentifier, SIGKILL)
+        exited.wait()
+        return .timedOut
+    }
+    return process.terminationStatus == 0 ? .converted : .refused(exitStatus: process.terminationStatus)
+}
+
 // MARK: - ASR service (warm, persistent)
 
 actor TranscriptionService {
@@ -200,12 +341,31 @@ actor DiarizerService {
         self.emptySpeakers = manager.speakerManager
     }
 
+    /// Forget trackers nobody has used for `idleLimit`. Runs before every lookup and once a minute (see
+    /// Startup), so a quiet server does not keep the last recordings' voice vectors until the next request.
+    func forgetIdleSessions() {
+        let now = ContinuousClock.now
+        let before = sessions.count
+        sessions = sessions.filter { $0.value.lastUsed.duration(to: now) < idleLimit }
+        if sessions.count < before { log("diarize: forgot \(before - sessions.count) idle speaker tracker(s)") }
+    }
+
     /// Reuse the loaded models while giving each recording its own speaker state.
     func diarize(samples: [Float], sessionId: String?, includeEmbeddings: Bool) throws
         -> (result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)
     {
-        let now = ContinuousClock.now
-        sessions = sessions.filter { $0.value.lastUsed.duration(to: now) < idleLimit }
+        forgetIdleSessions()
+        // A new session id gets a tracker only while one is free; a tracker is given up when its recording
+        // has been idle for `idleLimit`, never to make room. Session ids are free to invent (the server has
+        // no authentication), and "the newest id takes the oldest tracker" let 16 throwaway ids reset the
+        // speakers of every recording in progress. With every tracker taken the upload is diarized
+        // untracked and the reply says so (`_session_tracked: false`); the live client then labels that
+        // slice's speakers on their own, as it does for any untracked reply.
+        var sessionId = sessionId
+        if let id = sessionId, sessions[id] == nil, sessions.count >= sessionLimit {
+            log("diarize: all \(sessionLimit) speaker trackers are taken; this upload is diarized untracked")
+            sessionId = nil
+        }
         let prior = sessionId.flatMap { sessions[$0] }
         manager.speakerManager = prior?.speakers ?? emptySpeakers
         defer { manager.speakerManager = emptySpeakers }
@@ -214,10 +374,6 @@ actor DiarizerService {
         var epoch: String?
         if let sessionId {
             let currentEpoch = prior?.epoch ?? UUID().uuidString
-            if prior == nil && sessions.count >= sessionLimit,
-               let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
-                sessions.removeValue(forKey: oldest.key)
-            }
             sessions[sessionId] = Session(
                 epoch: currentEpoch, speakers: manager.speakerManager, lastUsed: .now
             )
@@ -226,6 +382,12 @@ actor DiarizerService {
 
         // Export vectors from this upload only. The tracking state can contain
         // vectors from earlier uploads that did not request embedding export.
+        // One vector per speaker: the WeSpeaker output for a single window of about 10 s, as the model gave
+        // it (not normalised, not averaged). Of a speaker's windows the one with the highest FluidAudio
+        // `qualityScore` is kept. That score is the vector's size (capped) times the frames the speaker is
+        // active in the whole window, divided by the frames of this one segment. The shorter the segment, the
+        // higher it comes out, so a fragment outscores long clean speech: it picks a vector, it does not
+        // measure how good one is.
         guard includeEmbeddings else { return (result, nil, epoch) }
         var candidates: [String: TimedSpeakerSegment] = [:]
         for segment in result.segments where
@@ -280,6 +442,7 @@ func jsonResponse(_ code: Int, _ reason: String, _ obj: Any) -> HttpResponse {
 func jsonResponse(_ code: Int, _ reason: String, data: Data) -> HttpResponse {
     let headers = [
         "Content-Type": "application/json",
+        "Cache-Control": "no-store",
         "Content-Length": "\(data.count)",
         "Connection": "close",
     ]
@@ -298,9 +461,10 @@ func jsonResponse(_ code: Int, _ reason: String, data: Data) -> HttpResponse {
 /// exact origins (scheme://host[:port]). A list that includes "*" allows any
 /// origin, as it does there. A trailing slash on an entry is ignored, since
 /// browsers never send one. An empty value allows no origin.
-/// This governs who may READ a reply. It is not access control: a page can
-/// still send a plain multipart POST that the server will run.
-let corsOriginsSetting = (ProcessInfo.processInfo.environment["LOCAL_STT_CORS_ORIGINS"] ?? "*")
+/// This governs which web pages may READ a reply. It is not access control: any
+/// page can still send a plain multipart POST that the server will run, and a
+/// caller that is not a browser is not bound by it at all.
+let corsOriginsSetting = (environment["LOCAL_STT_CORS_ORIGINS"] ?? "*")
     .trimmingCharacters(in: .whitespaces)
 let corsAllowlist = Set(
     corsOriginsSetting.split(separator: ",")
@@ -363,6 +527,8 @@ server["/health"] = withCORS { _ in
         "engine": engineName,
         "model": modelName,
         "diarization": hasDiarizer ? "ready" : "unavailable",
+        // Without ffmpeg only what CoreAudio opens can be transcribed: Chrome's WebM slices cannot.
+        "transcoder": ffmpegPath() != nil ? "ffmpeg" : "unavailable",
     ]
     return jsonResponse(ready ? 200 : 503, ready ? "OK" : "Service Unavailable", body)
 }
@@ -392,12 +558,10 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.lowercased() == "true" } ?? false
 
-    // Persist uploaded bytes preserving extension; transcode WebM/Ogg/Opus (e.g. Chrome MediaRecorder
-    // live slices) to 16 kHz mono WAV via ffmpeg when CoreAudio cannot open the upload natively.
-    let rawExt = (filePart.fileName as NSString?)?.pathExtension.lowercased() ?? ""
-    let safeExt = rawExt.isEmpty || rawExt.count > 8 ? "bin" : rawExt
+    // Store the upload, then make sure it is audio this server can read before any model sees it.
+    let uploadName = filePart.fileName ?? "?"
     let rawURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("fa-stt-raw-\(UUID().uuidString).\(safeExt)")
+        .appendingPathComponent("fa-stt-raw-\(UUID().uuidString).\(storedExtension(forUploadNamed: filePart.fileName))")
     let wavURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("fa-stt-\(UUID().uuidString).wav")
     defer {
@@ -411,29 +575,43 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         log("transcribe: failed to write temp file: \(error)")
         return jsonResponse(500, "Internal Server Error", ["error": "failed to buffer upload"])
     }
+    log("transcribe: \(uploadName) bytes=\(filePart.body.count) diarize=\(diarizeRequested) stored as \(rawURL.lastPathComponent)")
 
+    // CoreAudio first; ffmpeg only for what CoreAudio cannot open (WebM/Opus from Chrome's MediaRecorder).
+    // An upload neither can turn into audio is refused here, with the reason, instead of being handed on.
     var tmpURL = rawURL
-    if (try? AVAudioFile(forReading: rawURL)) == nil {
-        let ffmpegPaths = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
-        if let ffmpeg = ffmpegPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: ffmpeg)
-            proc.arguments = ["-y", "-hide_banner", "-loglevel", "error", "-i", rawURL.path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavURL.path]
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                if proc.terminationStatus == 0 {
-                    tmpURL = wavURL
-                } else {
-                    log("transcribe: ffmpeg exited with \(proc.terminationStatus) for \(filePart.fileName ?? "?")")
-                }
-            } catch {
-                log("transcribe: ffmpeg failed to launch: \(error)")
-            }
+    var audio = try? AVAudioFile(forReading: rawURL)
+    if audio == nil {
+        switch transcodeToWav(from: rawURL, to: wavURL) {
+        case .converted:
+            tmpURL = wavURL
+            audio = try? AVAudioFile(forReading: wavURL)
+        case .noFFmpeg:
+            log("transcribe: \(uploadName) needs converting and no ffmpeg is installed (looked in /opt/homebrew/bin, /usr/local/bin, /usr/bin)")
+            return jsonResponse(500, "Internal Server Error", ["error": "this upload needs converting and the server has no ffmpeg"])
+        case .couldNotStart(let error):
+            log("transcribe: ffmpeg failed to launch for \(uploadName): \(error)")
+            return jsonResponse(500, "Internal Server Error", ["error": "the server could not start ffmpeg to convert this upload"])
+        case .refused(let exitStatus):
+            log("transcribe: ffmpeg refused \(uploadName) (exit \(exitStatus))")  // refused below, with the rest
+        case .timedOut:
+            log("transcribe: ffmpeg did not finish \(uploadName) within \(transcodeTimeoutSeconds) s and was killed")
+            return jsonResponse(503, "Service Unavailable",
+                                ["error": "converting the upload did not finish within \(transcodeTimeoutSeconds) s and was stopped"])
         }
     }
-
-    log("transcribe: \(filePart.fileName ?? "?") bytes=\(filePart.body.count) diarize=\(diarizeRequested)")
+    // No audio: neither decoder could read the upload, or one read it and found no samples (ffmpeg exits 0
+    // with a WAV header and nothing after it for an input whose audio it would not read).
+    guard let audio, audio.length > 0 else {
+        log("transcribe: \(uploadName) is not audio this server can decode")
+        return jsonResponse(415, "Unsupported Media Type", ["error": "the upload is not audio this server can decode"])
+    }
+    let audioSeconds = Double(audio.length) / audio.processingFormat.sampleRate
+    guard audioSeconds <= Double(maxAudioSeconds) else {
+        log("transcribe: refused \(uploadName): \(Int(audioSeconds)) s of audio, over the \(maxAudioSeconds) s limit")
+        return jsonResponse(413, "Content Too Large",
+                            ["error": "the audio is longer than this server accepts", "max_audio_seconds": maxAudioSeconds])
+    }
 
     // Run ASR and (optionally) diarization concurrently.
     let asrBox = ResultBox<ASRResult>()
@@ -513,6 +691,11 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             diarizationValue = NSNull()
         }
 
+        // Not the Python server's shape, although the key is the same: that one returns a flat
+        // {speaker: vector} of ECAPA means, this one {model_id, speakers: {speaker: vector}} of raw WeSpeaker
+        // vectors. "wespeaker-256" is this server's own label (256 values from FluidAudio's wespeaker_v2);
+        // it does not name a model version, and Package.swift accepts any FluidAudio from 0.15.4 up.
+        // `include_embeddings` does nothing without `diarize=true` (the Python server turns diarization on).
         let embeddingsValue: Any
         if let emb = speakerEmbMap, !emb.isEmpty {
             embeddingsValue = [
@@ -548,22 +731,189 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     }
 }
 
+// MARK: - Connections (bounded reads)
+
+struct RequestHeadTooLarge: Error {}
+
+/// One accepted connection, read with limits.
+///
+/// Swifter's own connection loop (HttpServerIO) is not used. For every request it allocates the whole declared
+/// Content-Length before it reads a byte of the body and before any route runs (HttpParser.readBody ->
+/// Socket.read(length:)), and it reads header lines with no limit. One request head naming a huge length
+/// stopped the process: "Fatal error: failed to allocate 9000000000000000000 bytes". Swifter's parser, router
+/// and reply types are still used; the parser reads through this subclass, the one place both reads can be
+/// bounded without changing Swifter.
+final class BoundedSocket: Socket {
+    let descriptor: Int32
+    /// The Content-Length this request declared, when it is over `maxUploadBytes`. Its body is never read.
+    private(set) var refusedContentLength: Int?
+    private var headBytesRead = 0
+
+    init(descriptor: Int32) {
+        self.descriptor = descriptor
+        super.init(socketFileDescriptor: descriptor)
+    }
+
+    /// Swifter reads the request line and the headers through here, a byte at a time.
+    override func read() throws -> UInt8 {
+        headBytesRead += 1
+        guard headBytesRead <= maxRequestHeadBytes else { throw RequestHeadTooLarge() }
+        return try super.read()
+    }
+
+    /// Swifter reads the body through here, asking for the declared Content-Length in one piece.
+    override func read(length: Int) throws -> [UInt8] {
+        guard length <= maxUploadBytes else {
+            refusedContentLength = length
+            return []
+        }
+        return try super.read(length: length)
+    }
+}
+
+struct SocketBodyWriter: HttpResponseBodyWriter {
+    let socket: Socket
+    func write(_ file: String.File) throws { try socket.writeFile(file) }
+    func write(_ data: [UInt8]) throws { try socket.writeUInt8(data) }
+    func write(_ data: ArraySlice<UInt8>) throws { try socket.writeUInt8(data) }
+    func write(_ data: NSData) throws { try socket.writeData(data) }
+    func write(_ data: Data) throws { try socket.writeData(data) }
+}
+
+/// Send one reply; every connection carries one request and is then closed, as it was under Swifter (which
+/// kept a connection open only for replies with a body of known length, and this server's are all `.raw`).
+/// `requestUnread`: the request was refused without reading all of it. The client is then usually still
+/// sending, and closing on it at once turns the refusal it should read into a connection reset. So the reply
+/// is followed by a short wait that throws away what arrives: at most 10 s, or 1 s of silence.
+func reply(_ response: HttpResponse, on socket: BoundedSocket, requestUnread: Bool) {
+    var head = "HTTP/1.1 \(response.statusCode) \(response.reasonPhrase)\r\n"
+    for (name, value) in response.headers().merging(["Connection": "close"], uniquingKeysWith: { _, close in close }) {
+        head += "\(name): \(value)\r\n"
+    }
+    do {
+        try socket.writeUTF8(head + "\r\n")
+        if case .raw(_, _, _, let writeBody?) = response { try writeBody(SocketBodyWriter(socket: socket)) }
+    } catch {
+        log("could not send a \(response.statusCode) reply: \(error)")
+        return
+    }
+    guard requestUnread else { return }
+    shutdown(socket.descriptor, SHUT_WR)
+    var patience = timeval(tv_sec: 1, tv_usec: 0)
+    setsockopt(socket.descriptor, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+    let giveUp = Date().addingTimeInterval(10)
+    var discarded = [UInt8](repeating: 0, count: 64 * 1024)
+    while Date() < giveUp, Darwin.read(socket.descriptor, &discarded, discarded.count) > 0 {}
+}
+
+func serve(_ socket: BoundedSocket) {
+    defer { socket.close() }
+    let request: HttpRequest
+    do {
+        request = try HttpParser().readHttpRequest(socket)
+    } catch is RequestHeadTooLarge {
+        log("refused a request whose head is over \(maxRequestHeadBytes) bytes")
+        reply(jsonResponse(431, "Request Header Fields Too Large",
+                           ["error": "the request head is larger than this server accepts", "max_head_bytes": maxRequestHeadBytes]),
+              on: socket, requestUnread: true)
+        return
+    } catch {
+        return  // the client left, or what it sent is not HTTP: there is nobody to answer
+    }
+    if let declared = socket.refusedContentLength {
+        log("refused an upload of \(declared) bytes, over the \(maxUploadBytes)-byte limit")
+        let refusal = withCORS { _ in
+            jsonResponse(413, "Content Too Large",
+                         ["error": "the upload is larger than this server accepts", "max_upload_bytes": maxUploadBytes])
+        }
+        reply(refusal(request), on: socket, requestUnread: true)
+        return
+    }
+    let (params, handler) = server.dispatch(request)
+    request.params = params
+    reply(handler(request), on: socket, requestUnread: false)
+}
+
+/// Call `body` (bind or connect) with `address`:`port` as a socket address.
+func withSocketAddress(_ address: in_addr, _ port: UInt16, _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+    var ipv4 = sockaddr_in()
+    ipv4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    ipv4.sin_family = sa_family_t(AF_INET)
+    ipv4.sin_port = port.bigEndian
+    ipv4.sin_addr = address
+    return withUnsafePointer(to: &ipv4) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+}
+
+/// True when something accepts a TCP connection to `address`:`port` within a second.
+func somethingAnswers(at address: in_addr, port: UInt16) -> Bool {
+    let probe = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard probe >= 0 else { return false }
+    defer { close(probe) }
+    _ = fcntl(probe, F_SETFL, fcntl(probe, F_GETFL) | O_NONBLOCK)
+    if withSocketAddress(address, port, { connect(probe, $0, $1) }) == 0 { return true }
+    guard errno == EINPROGRESS else { return false }
+    var waiting = pollfd(fd: probe, events: Int16(POLLOUT), revents: 0)
+    guard poll(&waiting, 1, 1000) == 1 else { return false }
+    var failure: Int32 = 0
+    var size = socklen_t(MemoryLayout<Int32>.size)
+    return getsockopt(probe, SOL_SOCKET, SO_ERROR, &failure, &size) == 0 && failure == 0
+}
+
+/// Listen on the configured address and port, or stop: there is nothing useful to do without them.
+func openListener() -> Int32 {
+    // SO_REUSEADDR (below) has a second effect: 127.0.0.1:P can be bound while another process listens on
+    // 0.0.0.0:P, and the other way round, with no "address in use". Loopback callers, which is what
+    // Tailscale Serve is, then reach the copy bound to 127.0.0.1 instead of the service that was already
+    // there. So ask first, before this process holds the port, whether anything answers on it.
+    let loopback = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+    if somethingAnswers(at: bindSetting == nil ? loopback : bindAddress, port: port) {
+        refuseToStart("FLUIDAUDIO_STT_PORT: another process already answers on port \(port) of this machine. "
+            + "Stop it, or give this copy another port.")
+    }
+    let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard listener >= 0 else { refuseToStart("could not create the listening socket: \(String(cString: strerror(errno)))") }
+    // Lets a restart take the port back while connections of the previous run are still closing.
+    var reuse: Int32 = 1
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+    guard withSocketAddress(bindAddress, port, { bind(listener, $0, $1) }) == 0 else {
+        refuseToStart("failed to bind \(listenText): \(String(cString: strerror(errno)))")
+    }
+    guard listen(listener, SOMAXCONN) == 0 else { refuseToStart("failed to listen on \(listenText): \(String(cString: strerror(errno)))") }
+    return listener
+}
+
+/// Accept for as long as the process lives. Each connection is served at user-initiated priority, which the
+/// recognizer and diarizer tasks started for it inherit. Not `.background`, Swifter's default: macOS gives that
+/// the least CPU, so on a busy machine requests stalled and /health stopped answering. Someone is waiting on
+/// each of these replies, which is what `.userInitiated` means.
+func acceptConnections(on listener: Int32) {
+    Thread.current.qualityOfService = .userInitiated
+    while true {
+        let client = accept(listener, nil, nil)
+        guard client >= 0 else {
+            // Swifter stopped accepting for good on the first error. A connection that vanished is routine;
+            // anything else (out of file descriptors) is said, and after a pause the loop goes on.
+            if errno != EINTR && errno != ECONNABORTED {
+                log("accept failed: \(String(cString: strerror(errno)))")
+                usleep(100_000)
+            }
+            continue
+        }
+        Socket.setNoSigPipe(client)
+        DispatchQueue.global(qos: .userInitiated).async { serve(BoundedSocket(descriptor: client)) }
+    }
+}
+
 // MARK: - Startup
 
-// Start the HTTP server immediately so /health is reachable while models load.
-do {
-    server.listenAddressIPv4 = ProcessInfo.processInfo.environment["FLUIDAUDIO_STT_BIND_ADDRESS"]
-    // Swifter's default priority is `.background`, and it applies to the accept
-    // loop, to every request handler and to the recognizer and diarizer tasks the
-    // handlers start. macOS gives background work the least CPU, so on a busy
-    // machine requests stalled and /health stopped answering. Someone is waiting
-    // on each of these replies, which is what `.userInitiated` means.
-    try server.start(port, forceIPv4: true, priority: .userInitiated)
-    log("fluidaudio-stt listening on http://localhost:\(port)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
-} catch {
-    log("FATAL: failed to bind port \(port): \(error)")
-    exit(1)
-}
+// Listen immediately so /health is reachable while models load.
+let listener = openListener()
+log("fluidaudio-stt listening on http://\(listenText)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
+log("limits: upload \(maxUploadBytes / (1024 * 1024)) MiB, audio \(maxAudioSeconds) s, conversion \(transcodeTimeoutSeconds) s; "
+    + (ffmpegPath().map { "ffmpeg at \($0)" } ?? "NO ffmpeg found: WebM and anything else CoreAudio cannot open will be refused"))
+Thread.detachNewThread { acceptConnections(on: listener) }
 
 // Step 1: Load diarizer models (downloads from HuggingFace on first run,
 // uses local cache thereafter). Block main thread here so enforceOffline is
@@ -576,7 +926,14 @@ Task {
         let models = try await DiarizerModels.download()
         let manager = DiarizerManager()
         manager.initialize(models: models)
-        diarizerHolder.service = DiarizerService(manager: manager)
+        let diarizer = DiarizerService(manager: manager)
+        diarizerHolder.service = diarizer
+        Task {
+            while true {
+                try? await Task.sleep(for: .seconds(60))
+                await diarizer.forgetIdleSessions()
+            }
+        }
         log("Diarizer ready in \(String(format: "%.2f", Date().timeIntervalSince(t0)))s (pyannote + wespeaker)")
     } catch {
         log("Diarizer not available: \(error) — transcription will work without speaker labels")

@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { CloudConversationSession } from './cloudConversationSession.js';
 import { RecordingSession } from './recordingSession.js';
+import { requestTranscriptionSession } from './sonioxSessionClient.js';
 
 function setup(extra = {}) {
   const recorders = [], connections = [], tracks = [];
@@ -116,6 +117,30 @@ describe('cloud conversation continuity', () => {
     expect(f.session.transcript.finalText).toBe('Retain this.');
     expect(f.onAudio.mock.lastCall[0].segments).toHaveLength(1);
     expect(f.session.state).toBe('error'); expect(f.tracks[1].stop).toHaveBeenCalled();
+  });
+  // Test intent (review round 9): Resume asks for a new session. When the shared budget refuses it, the
+  // visitor reads the session client's own sentence on the live page. Audio from the segment before the pause
+  // was already sent, so the sentence may speak only of the refused attempt: a bare "No audio was sent."
+  // would be untrue here.
+  it.each([
+    ['used up', 429, 'budget_limit'], ['paused', 503, 'budget_invalid'], ['held by other requests', 429, 'budget_busy'],
+  ])('says only that the refused attempt sent no audio when a Resume meets a shared budget that is %s', async (_name, status, code) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'server text', code }), { status })));
+    try {
+      const f = setup(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+      const sent = vi.spyOn(f.connections[0], 'sendAudio');
+      await f.session.pause();
+      expect(sent).toHaveBeenCalled(); // The first segment's audio went to the provider.
+      // The real session client answers the Resume.
+      f.requestSession.mockImplementationOnce(({ signal }) => requestTranscriptionSession({ signal }));
+      const error = await f.session.resume().catch(value => value);
+      expect(error.message).toMatch(/shared budget for this Site/);
+      expect(error.message).toMatch(/No audio was sent for this attempt\./);
+      expect(error.message).not.toMatch(/No audio was sent\.|server text/);
+      expect(f.onFailure.mock.lastCall[0].message).toBe(error.message);
+      // True of the attempt: no connection was opened for it.
+      expect(f.connections).toHaveLength(1);
+    } finally { vi.unstubAllGlobals(); }
   });
   it('refuses Resume during finalization and retains the provider flush before opening the next segment', async () => {
     const f = setup(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });

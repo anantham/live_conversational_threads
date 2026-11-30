@@ -1,3 +1,125 @@
+## 2026-11-29 — Left open after merging `codex/anthropic-sites` `bcba7a5d` (shared budget, OpenRouter audio, live speaker tracking, M5 speech server)
+
+What was fixed is in `docs/WORKLOG.md` (2026-11-29 19:03 IST). These are not fixed. Sources: the seventh review (one Gemini round, packet `61c4415c…`, and six lenses of agents, each finding challenged by a skeptic), a second agent review of the budget fixes (three lenses), and two rounds of source mutation against the budget tests.
+
+**No outside-model review of the fixes.** Gemini through Antigravity ran out of quota (every model; resets about 3 December) and Grok returned `402 usage balance exhausted`. Everything after the seventh review's Gemini round was reviewed by fresh-context Claude agents only. A Gemini or Grok round on `c387d9ab..HEAD` is still owed.
+
+**Shared USD budget**
+
+- **The reserve is an estimate, not a worst case (owner decision).** A site-key map request reserves $5 per 1M input tokens and $25 per 1M output tokens at four characters a token. It is corrected only when the provider reports a cost (OpenRouter). Direct Gemini and Anthropic requests keep the estimate, so a site model priced above it, or a script that takes more than one token per four characters, can spend past the cap without the ledger showing it. Options: owner-set prices per site model, or refuse to switch the budget on for a route whose price is unknown.
+- **The cost rules come from OpenRouter's documentation, not from a real reply.** The docs say every reply carries `usage.cost` without being asked, and that on an account using the owner's own provider key `cost` is only OpenRouter's fee, with the provider's charge in `cost_details.upstream_inference_cost` (now added). Check one plain and one streamed reply on the owner's key. If OpenRouter also reported a provider charge on an ordinary account, calls would be counted high, never low.
+- **An uncertain outcome keeps the whole reservation** (a server error, a dropped connection, a reply without a cost). With no window the unused part never returns. In two rare cases a known cost above the reservation is lost: the settle statement fails, or a stream breaks after its cost chunk.
+- **A Soniox session is never settled.** It reserves its full allowed length at $0.12 an hour (hard-coded, not checked against a bill), every Resume reserves a full session, and a request cancelled after its session row is written keeps its reservation. `spent_usd` therefore means "reserved or spent". A safe later step: settle to zero whenever the temporary key was never returned to the browser.
+- **The owner replay trial is outside the budget.** It spends on the shared OpenRouter and Soniox keys (up to 28 map calls and a 21-minute session).
+- **The status routes show the cap and the running spend to anyone** (`budget` in `/api/cloud/map/status` and `/api/cloud/soniox/status`). `shared_budget_available` carries the coarse state, so the figures could be limited to the signed-in owner (owner decision).
+- **Pacing changed for mixed provider orders (please confirm).** An order that can reach the site key is now admitted at the site key's pacing (two at a time, 10 s apart) whichever route is first. Before, a made-up "personal" key listed first got the site key called six at a time, 0.5 s apart. The browser already paced mixed orders this way; a visitor whose own key is first with the Site's as fallback now also waits for that pacing in the Worker.
+- **Status is exact only for the smallest request.** It tests the smallest request that starts a map. A longer transcript reserves more and can be refused after status said yes; the refusal is clean and the map and import panels then stop inviting the call until setup is checked again. A follow-up check on an existing map (an audit, a claim check) reserves slightly less than a map start, so in a band about a cent wide status says no while such a check would pass.
+- **Not checked:** whether the Site host applies migration 0021 before the new Worker serves. With the budget unset nothing reads the table. With it set and the table missing, site-key calls are refused with `503 budget_unavailable`.
+- **Old tabs.** A browser tab opened before this version reads a budget refusal as the attempt limit and may retry it, at no cost, until it is reloaded.
+
+**OpenRouter audio import**
+
+- **Never run against the real service.** Nothing shows this path has made a real request. One synthetic clip per format on the owner's key is needed before relying on it. OpenRouter's documentation does not say when it sends the status line of a long non-streamed request; the code no longer depends on that (one 180 s deadline for request and reply).
+- **HTTP 400 and 404 end the provider chain** for OpenRouter Audio and for Gemini direct (owner decision, open since the Gemini provider). With `data_collection: deny` a 404 "no endpoint matches your data policy" would stop every import where OpenRouter Audio is first. It fails with a message; it does not hand over.
+- **The 20 MiB OpenRouter size guard cannot fire**, because the import-wide 20 MiB check runs first. The real inline-audio limit is not measured.
+- **The direct audio POSTs do not refuse redirects** (`redirect: 'error'`), for OpenRouter and Gemini.
+- **Gemini siblings of two fixes are not done:** its parser does not shorten a speaker label over 128 characters, and Settings → Prompts has no row for the Gemini audio request.
+- **Speech rows in the cost log carry no tokens or cost.**
+
+**Live speaker tracking (browser)**
+
+- **"Not identified" follows what the session asked for, not the server's `_diarized` flag (owner decision).** Against a server that never names speakers (diarizer not loaded, or another server at that address) every live line now reads "Speaker not identified" and merges into long passages; before it read "Speaker 1 · part N" per slice. Switching to the server's flag is one line in `m5TailnetLiveSession.js` and one test.
+- **A pause over five minutes renumbers every speaker.** The server forgets a tracker idle for 300 s and the browser sends nothing while paused. Later speakers show as "Speaker 1 · after reset 1", and names typed before the pause do not apply to them. Options: a longer idle limit, a keep-alive while paused, or accept it. The wording "after reset N" has not been approved.
+- **A 200 reply that is JSON but not a transcription** is counted as a transcribed, silent slice (older than this merge).
+
+**M5 speech server (`fluidaudio-stt`)**
+
+- **Not deployed, and the live service still has the playlist hole.** The running binary was installed by another session from `bcba7a5d` at 14:26 IST on 2026-11-29. Until it is rebuilt from this branch, an uploaded `.m3u8` playlist can make it transcribe another audio file on that Mac and return the words (reproduced end to end on a loopback copy of that build, synthetic files only). The server has no authentication and answers browsers from any site (`CORS *`).
+- **Deploy gate: TemporalCoordination uses this server as a fallback speech tier** (`grimoire/IndrasNet/core/compute_router.py:170`) and treats a 4xx it cannot retry as final (`core/reprocessing/worker.py:374`). The new limits are 512 MiB per upload and 4 hours of audio. An original WAV over 512 MiB (44.1 kHz stereo passes that at about 50 minutes) or a recording over 4 hours that reaches this tier gets 413 and is marked failed for good. Before deploying, raise `FLUIDAUDIO_STT_MAX_UPLOAD_MB` / `FLUIDAUDIO_STT_MAX_AUDIO_SECONDS` or make that caller treat a 413 from this tier as "try another tier".
+- **The accepted containers are narrower.** WMA/ASF, MPEG-TS and AVI returned 200 before and return 415 now. The app's own clients send WebM, Ogg, MP4/M4A, MP3 and WAV.
+- **The default bind is still every interface, with no authentication** (owner decision; other machines reach it on its tailnet address).
+- **The connection loop was replaced** (about 150 lines; the upload limits need control of the read before the library allocates). It was exercised on loopback only: not through Tailscale Serve, not from a real browser, not under launchd or the watchdog, and not with Safari's real recorder output.
+- **Still unbounded:** a caller that opens connections and sends nothing holds a worker each (no read timeout); concurrency is not limited; a 512 MiB body is held about three times in memory.
+- **The watchdog (`fluidaudio_stt_watchdog.sh`) uses `pgrep -f "fluidaudio-stt"`,** so any process with that text in its command line, even a build, stops it restarting a dead service.
+- **Smaller:** if the server stops during a conversion, ffmpeg and its temporary files are left behind (for at most 120 s); audio under 300 ms gets a 500 from FluidAudio; a FLAC written to a pipe (no sample count in its header) is refused with 415; when ffmpeg fails for the server's own reasons the caller is told "not audio"; no codec allowlist; `speaker_embeddings` has a different shape from the Python server under the same key (ADR-058 decision). 22 `fa-stt-raw-*.aiff` files from 15:37 to 15:45 on 2026-11-29, not from this work, are still in the user's temporary folder.
+- **Update to the entry below ("M5 speaker reset changes the Python live path").** Since `bcba7a5d` the reset is skipped for a request that carries `session_id`, which the browser's live session sends. The Python live path sends none, so its speakers still restart at "1" on every chunk once the server is rebuilt.
+- **Update to the entry below ("Live M5 path and the marker").** Fixed for new recordings: the marker is never prefixed. Recordings saved before this keep the prefixed form.
+
+**Browser pages (from the second review of `fix/r9-browser`; see also the next entry)**
+
+- **The seams that entry asks to confirm were checked at integration** by tests on the merged tree: the paused health reply keeps `service`, `enabled`, `reachable` and `checked_at`; the Soniox session route sends `budget_busy` with status 429; status keeps `shared_budget_available` true while the budget is only held; the README names `budget_busy`.
+- **The import panel's latch can be lost in one narrow race.** If saved keys are re-read during a run and that setup read is still on its way when the budget refusal lands, the late reply replaces the latched status, so "Build map" is enabled again and one more click is refused (reproduced by the reviewer in a scratch test, not in the repository's tests).
+- **"Check again" on the import panel has no deadline.** A setup read that never answers leaves it on "Checking…". The read had no deadline before either; the button is new.
+- **"Check again" clears the alert of any stopped run**, not only a budget refusal. The run log keeps the reason, and publishing follows how the run ended (`238c3476`).
+- **On `/import-audio` the map panel keeps its own earlier status,** so after the automatic map is refused for the budget the visitor can get one more refused click before the panel latches.
+- **Wording to approve:** "Speaker 1 · after reset 1"; "Available with your key"; both map sentences now end "You can still record audio."; session refusals end "No audio was sent for this attempt."; the new Privacy sentence about audio imports.
+
+## 2026-11-29 — Left open by the shared-budget browser fixes (branch `fix/r9-browser`)
+
+Found while fixing the browser side of the shared USD budget review (rounds 8 and 9). None blocks that work; none is fixed there.
+
+- **"Personal key set" on a row that uses the Site's key (older than this branch).** `SitesNewConversation.jsx` passes `personalInference={Boolean(runtime?.keys[backend])}` to the map indicator. `configuredMapRoutes` uses a saved key only when its row names a model; a row on "Site default" uses the Site's key. With a saved OpenRouter key and the row on "Site default", the indicator reads "Personal key set", makes no health check, and so never shows a used-up or paused shared budget, although the request spends the Site's budget. Next step: derive it from the first route (`Boolean(route.key)`) and add a page test.
+- **"The check could not reach map making. Recording and the transcript still work." (older than this branch).** Same fault as the two map sentences fixed in `157e18fb`: when the browser is offline both checks fail, and the neighbouring indicator says live transcription could not be reached. It is not a budget sentence, so it was left alone. Next step: end it "You can still record audio." like the others.
+- **A re-read of saved keys during a transcript-import run (read from code, not run in a browser).** The panel reads setup again when the order is rebuilt. The Worker counts the visitor's own run as capacity in use, so the panel can show "Shared generation capacity is unavailable…" during that run and keep "Build map" disabled afterwards until "Check again" is pressed.
+- **`budget_busy` on the overview call and on the single-call map panel** is shown at once and not retried by the browser; only detail segments wait and requeue. This matches the admission refusal, as asked. On the map panel a busy refusal from the automatic timer switches "Update map while I speak" off, again as for admission.
+- **To confirm when the Worker branch is merged:** (a) the paused health reply keeps `service`, `enabled`, `reachable` and `checked_at`, or the indicator falls back to "Not reachable"; (b) the Soniox session route sends `budget_busy` with status 429, because the browser reads the code only there; (c) status does not report `shared_budget_available: false` while requests in progress merely hold the budget, or both panels will say "has been reached or is paused", which is untrue for a hold; (d) `lct_app/sites/README.md` "Refusals" names `budget_busy` and says the browser retries it (this branch could not edit that file).
+
+## 2026-11-29 — Left open by the third and fourth consolidation reviews
+
+Each finding of the fourth Gemini review (packet `d557c16d…`) was reproduced by a verifier and challenged by a skeptic (24 agents; evidence under the session scratchpad, not committed). The fixed ones are in the branch history. These remain:
+
+- **M5 speaker reset changes the Python live path (deploy gate, owner's call).** `main.swift` now resets FluidAudio's speaker clusters for every request. That is right for browser file imports and live slices, which before inherited speaker ids and voice clusters from unrelated earlier conversations. But the Python live WebSocket path sends a 1.2 s chunk per request to the M5 (`stt_ws_session.py` aggregation around lines 2070-2092, the second-speaker nudge around 1779-1797, the 120 s refinement windows). After a rebuild, every one of those requests labels its speaker "1". Nothing changes until the M5 `fluidaudio-stt` binary is rebuilt from this branch and restarted. Options: an opt-in `diarization_session` field that keeps a bounded per-session speaker manager inside the actor, or stop requesting M5 diarization on 1.2 s live chunks.
+- **Three-way overlaps.** Overlaps are measured against the turn that ends latest, so when a third person joins two people already talking, the count credits only one of them. Fixing this needs each speaker's latest turn and a choice of wording for the panel (owner).
+- **Waterfalls are approximate in two ways.** First, a reopened or resumed conversation reuses its id, so "first call to last" can span days; splitting a conversation into sessions on long gaps is a definition question. Second, live recordings, YouTube imports and the meeting view write no transcription entries, so their waterfalls start at the map. That needs a definition of a live STT stage (wall time or audio heard; may an estimated cost be stored?).
+- **Cache hits in the call totals.** A local transcript-cache hit still counts in `calls`, the success rate, average latency and the "full cost known for X of Y calls" denominator.
+- **Speed from the last word.** `transcriptAudioSeconds` uses the last token's end, so a recording that ends in silence understates its length and its real-time factor.
+- **Live "Tokens in/out" on the recording page** comes from inference-health events and still uses Anthropic's cache-exclusive input count.
+- **Stop's final map drops earlier claims.** The completion map and regenerated maps are built without `epistemic`, so claims from an earlier analysis vanish on Stop and are not re-analysed (the length already counts as analysed). Not reproduced; reasoned from `RecordingConversationMap.jsx`.
+- **Toggle back to the same checks.** Turning a check off and on again (without passing through all-off) is not "a change of checks", so it does not retry a failed analysis.
+- **`.threads` files may carry `diarization`.** Private downloads now include the M5's speaker intervals (times and speaker ids, no text). Public copies drop them (allowlist). `validateThreadsArtifact` neither validates nor strips the field.
+- **Release guard and `GIT_CEILING_DIRECTORIES`.** Removing it widens git's repository discovery. The stricter rule is to refuse unless `git rev-parse --show-toplevel` (realpath) equals the checkout the exporter runs from.
+- **Consent, reverse direction.** There is no page test for "Soniox named, then the M5 becomes preferred while the dialog is open" (the code is correct; the strict provider check was verified against the only caller).
+- **Third speech provider.** The dialog and `start()` both treat any provider other than `m5_tailnet` as Soniox; adding a third must change both together, with a fail-closed guard.
+- **Live checks: a map update that throws hides a finished analysis (2026-11-29, non-blocking).** `runLiveChecks` calls `onEpistemicDone` before `onBundle`. If `onBundle` throws (no known way today), the transcript counts as analysed but the result is not on the map, and that analysis is not run again until the transcript grows. Swapping the two would instead pay for it again on retry. Found by the review of the #283 follow-up; it was there before. Next step: decide which is preferable if a throwing path ever appears.
+- **Benchmark script.** `benchmark_synthetic_convos.mjs` cannot run in plain node (an extensionless import in `spatialLandscapeModel.js`) and calls the live M5; its `d.speaker || "1"` default is left as is.
+- **Live M5 path and the marker.** Live slices namespace each speaker (`segment-N:…`), so the marker becomes `segment-N:Speaker not identified`; the panel shows it correctly, but speaking dynamics does not recognise the namespaced form as unknown.
+- **Other "Speaker 1" fallbacks.** `geminiFileSession.js` has its own 'Speaker 1' fallback (in Gemini's namespace), and transcripts imported or cached before this change keep 'Speaker 1' until re-imported.
+- **Viewer display names.** `ThreadsViewer.jsx` passes a `Map` as `speakerDisplayNames`, while the timeline and dynamics index it as a plain object, so renamed speakers do not reach the viewer's dynamics (pre-existing).
+- **Ledger key length.** The viewer files claim checks under `conversation_id.slice(0, 80)`, other calls under the full recording id; they differ only for ids over 80 characters (recording ids are UUIDs or `import-<hash>`).
+- **Merged-turn quote.** With the 0.5 s same-turn rule, an overlap can quote words the incoming speaker began a fraction of a second after the earlier speaker stopped, because they belong to the same turn (fifth review, finding 4; consistent with the rule, recorded as a definition note).
+- **Cache counts from OpenRouter and Gemini streams** are assumed to arrive in `prompt_tokens_details.cached_tokens` of the final usage chunk and to be included in `prompt_tokens`; not checked against a live provider. The Worker side of the cache fix takes effect only when the Site is redeployed; streamed entries recorded before that stay cache-exclusive.
+- **A claim check made days later** in the viewer joins that conversation's old waterfall and moves it up the top-10 list.
+- **Reviews:** Grok was attempted for the fifth round and returned `402 usage balance exhausted`, so it did not review; every round is Gemini (`gemini-4-hydrogen-high` via agy).
+
+## 2026-11-29 — Left open by the consolidation reviews (nits and owner decisions)
+
+From the 2026-11-29 Gemini and adversarial reviews of the consolidation, not fixed there:
+- **Owner decisions:** a GitHub ruleset so only `main` accepts merges (pr-base.yml flags, it cannot block); the YouTube routes ship as an unauthenticated, unthrottled fetcher of YouTube data when the audience is public (accepted in the Proposed 2026-11-25 ADR; a per-IP limit is the fallback); Vercel production's role.
+- **Caption parser:** `parseCaptionXml` (lct_app/src/services/youtubeImport.js) is quadratic on unclosed tags; input comes only from YouTube's own timedtext endpoint, so it is hardening, not a live risk.
+- **Annotations:** a live-check annotation or pin whose line is gone is badged on the last transcript line (transcriptAnnotations.js) instead of an unanchored list; overlap labels and pins are not saved.
+- **Benchmark:** `benchmark_synthetic_convos.mjs` builds the expected text and discards it; no recall is measured.
+- **Lint:** two new `no-undef process` errors in serverless tests that CI lint excludes on purpose; two `exhaustive-deps` warnings for `archive.update` (stable, harmless).
+- **Naming:** an oversized YouTube player or playlist page reports `captions_too_large`.
+- **From the second review (not fixed):** `onStop`/`onPause` have no `.catch`; Resume moves focus to Stop; Gemini HTTP 404/408/415 still end the provider chain (the M5 session hands over on them; owner's call); `--preview` still tries ls-remote; `speakingDynamicsModel` counts an interrupter who outlasts the prior speaker as "prior continued" when the prior speaker answers next (definition question).
+
+## 2026-11-28 — Found by the 2026-11-28 feature and observability audit (open unless marked)
+
+Read-only audit of every feature across `main`, the live Site, `codex/anthropic-sites` and the uncommitted tree (inventory published to the owner). Items not fixed by the consolidation:
+- **No owner-side record of AI calls or transcription.** Provider, model, tokens, cost and outcome live only in the visitor's browser (localStorage cost ledger); the Worker's attempt ledger keeps id, time and token cap. No audio minutes or STT cost anywhere. Dollars only for OpenRouter. Next: a content-free, server-side call record (provider, model, task, outcome, tokens, cost) readable by the owner.
+- **Status endpoints disagree** (checked live 2026-11-28): `/api/cloud/soniox/status` says live transcription is available while `/api/cloud/health/soniox` says the shared attempt limit is exhausted. No screen shows usage against any limit.
+- **All Site-funded map providers are disabled** (checked live), so every AI feature needs a personal key; the home and import pages do not say so up front.
+- **Logs and errors:** server detail needs an `LCT_*_DEBUG` flag and a republish; the Sites build strips `console.log`, so the documented debug switches do nothing live; no error boundary, error reporting or alerting.
+- **Silent quality loss:** dropped-citation and unknown-node counts are discarded; a failed background epistemic pass shows as "skipped"; no evaluation of crux, claim or assumption quality.
+- **Fact-check wording:** the Sites check uses the model's memory, but the UI says "Claim checked externally" and the live markers say "Verified". The retrieval-based Perplexity check exists only in the Python backend.
+- **Naming:** `liveChecksRunner.js` calls its pass a "fallacy check" but extracts cruxes, disputed claims and normative assumptions; the 27-type fallacy taxonomy exists only in the Python backend.
+- **Likely defect, not checked in a browser:** ThreadsViewer passes renamed speaker names as a Map that the Landscape and Timeline read as a plain object, so renamed speakers may show raw ids and reactions may all be credited to "Me".
+- **79573178 MUST-FIX status:** the cost item (cache breakpoint on the per-request transcript) is fixed by `7a0f1902`. Still to confirm: `cache_read_input_tokens > 0` on two real consecutive calls before relying on the system breakpoint, and that cached tokens reach the cost ledger.
+- **#267** (clean recording screen) is merged with the consent dialog kept (owner, 2026-11-29): Pause and Stop only, quiet screen, no placeholder while recording; the dialog and its double-confirm guard stay. Its accidental machine-local `local-preview.mjs` (another session's scratch paths and the private tailnet host) was not merged.
+
+## 2026-11-26 — Graph level tabs change their names when "moments" is chosen
+
+Found while restyling the Graph view (critique issue 5, branch `fix/graph-calm`). In the Graph, the level tabs read "moments / ideas / topics / themes / arcs". Choosing "moments" switches the graph to its older grouped display, and the tabs become "nodes / sentences / topics / themes" (`MinimalGraphHud.jsx` holds two label sets; `MinimalGraph.jsx` `clusterViews` labels "sentences"). The same control changes its own vocabulary under the reader. Impact: confusing, not data-affecting. Not a blocker. Next step: decide whether the older grouped display should stay reachable from the Graph at all, then give both modes one set of level names; fix red-first with a Playwright check on the tab labels.
+
 ## 2026-10-27 — Runtime receives hosted secret with an unsupported length
 
 Refined diagnostics0b16467/nativef52e9e7 served62/env73 after32focused/1248combined/build/GooglePASS. Actual authenticated owner UI reaches length-outside20–512 message; unavailable binding, empty value and whitespace are not the observed branch. Actual value/length/source remains unknown and undisclosed. Published upstream generates32-character API keys, within the retained validator; hosted authentication still untested. Private existing-value correction is now supported by decisive field evidence, after dismissal of Chrome's settings-page extension UI. Do not create another key or relax validation by inference; if original one-time value is unavailable, get a specific replacement decision. No provider/bot/STT/map/reservation. Settings and trial remain open. See docs/reviews/2026-10-27-hosted-configuration.md.
@@ -3293,6 +3415,65 @@ The local preview received an upstream HTTP 400 on the first window and stopped 
   turn its own speaker label and asserts the count at merge; the old windowed path remains for other callers.
 - Next: apply the same unique-label + count assertion to `splitSourceIntoWindows`, or retire it. Found by Gemini review (ADR-073).
 
+## 2026-11-25 23:31 IST — Lower-tier findings from the two-day commit review (fix/review-top-tier)
+Found by five read-only reviewers over 9f047a1e..173f8f2c plus main/CI commits; spot-verified where marked [v]. Not fixed yet.
+- Costs undercount: rejected (max_tokens) and fallback calls are billed but recorded as 0 tokens (`openRouterClient.js` records only the accepted call's usage); the "Reported by provider" headline sums only OpenRouter `cost_usd` while Anthropic/Gemini report none. [v]
+- `PublishLinkPanel.test.jsx:36` double-click test cannot fail: both clicks in one `act()`, so "Publishing…" is not rendered yet. [v]
+- Pipeline: `halve()` copies `retryOf`/`admissionRetries` into both halves (wrong re-ask note, lost re-ask) [v]; a topic nested in another topic is dropped from segments, keeps overlapping evidence and is re-detailed; admission retries total 30 s vs a 300 s stale-slot hold; one bad `mergeDetail` drops later successes from partial maps.
+- `mapAudit.js:29` says "uncovered turns first" but slices the first 4 segments in timeline order, so an end-of-call gap is never audited. [v]
+- ADR-073 says higher-tier ranges are "ignored and counted"; the overview path refuses them, and an overview refusal ends the run.
+- Streaming: stream-read errors reported as provider_unreachable; abort turns a partial reply into a spurious rejected attempt; 2 MiB cap counts SSE wire bytes; no cancel() on the server stream.
+- Publish panel shows after a failed run (partial bundle publishable).
+- Tests: credential store (AES-GCM/IndexedDB) fully mocked; `runLongTranscriptPipeline` no longer used by the app but still tested; Privacy page says keys are "encrypted" while the wrapping key sits beside them.
+- Minor: e49764db broke ~4 links inside moved docs; `nightly-stt-e2e.yml` still `ubuntu-latest`; the post-deploy smoke may target the ChatGPT Site rather than the Vercel deploy; usage parsing duplicated in `sites/openRouter.js`; edge validation rules dropped from client messages; key-check endpoint has no rate limit; comments claim the model name stays private on server routes.
+- Environment: under Node 26, 243 frontend test lines fail identically before and after these fixes (Node's global localStorage shadows jsdom's); CI uses Node 24. The main checkout's node_modules lacks pdfjs-dist, so `build:sites` from a worktree symlinked to it fails until `npm ci`.
+
+### 2026-11-25 — Unit suite attempts real network connections
+
+- **What:** running `pytest lct_python_backend/tests/unit tests` on a Mac inside a network sandbox, the sandbox reported blocked outbound connections to `api.openai.com:443` (twice), `stt.example:443`, and the Asus tailnet address on port 7777. Which tests open them was not traced. Seen on untouched `main` (04b85f67) as well as on `chore/remove-unreferenced-code`.
+- **Impact:** outside a sandbox the unit suite can reach a live service or spend on a provider if credentials are in the environment. Also: `test_speaker_correction_api.py` fails at collection when `/tmp/lct_recordings` is not writable, and 13 tests fail locally for environment reasons (network, missing `pwsh`).
+- **Blocker:** no.
+- **Next step:** trace the callers with a socket-blocking fixture in `tests/conftest.py`, then stub them.
+
+
+### 2026-11-25 — Live prod smoke has not run since the runner image moved to Ubuntu 26.04
+
+- **What:** `post-deploy-smoke.yml` ran on `ubuntu-latest`. On 26.04 the locked `@playwright/test` 1.56.1 fails at "Install Playwright browser" ("Playwright does not support chromium on ubuntu26.04-x64"), so the smoke itself never starts. Read from the logs of runs 45648475149 (2026-11-25, after the PR #257 merge) and 45475469466 (2026-11-24 scheduled, previous main). Last successful run in the most recent 100: 2026-11-04. `e2e.yml` was pinned to `ubuntu-24.04` for this on 2026-11-15; this workflow was missed.
+- **Impact:** production deploys and the daily canary have had no passing browser check for about three weeks; a red status on main looks like the merge broke production when the test never ran.
+- **Fix in this change:** pin `post-deploy-smoke.yml` to `ubuntu-24.04`. Not yet proven: the workflow only fires from the default branch, so the first real run is after merge (or a manual dispatch).
+- **Next step:** `nightly-stt-e2e.yml` uses the same install step on `ubuntu-latest` and has no listed runs; pin it or upgrade Playwright once and unpin all three.
+
+
+### 2026-11-25 — Live prod smoke asserts main's UI against a build that does not come from main
+
+- **What:** `post-deploy-smoke.yml` fires on Vercel's Production `deployment_status` for a push to `main` and runs main's spec against `threads.adityaarpitha.com`. That domain answers through Cloudflare and serves the Site, which is published from Sites branches. On 2026-11-25 around 23:15 IST it was serving UI that exists on `origin/integ/sites-combined` (7662bb07) and not on main: Home has icon-only buttons (no visible "New" text), and the viewer shows the conversation title as a breadcrumb button rather than a heading. Evidence: local run of main's `playwright.prod.config.ts` against the domain (6 of 9 failed), the failure page snapshots, and `git grep` of "Landscape breadcrumb" / "New recording" on both refs. The same spec had passed 8 of 9 against the domain at 21:49 IST (run 45652539884).
+- **Impact:** the smoke goes red or green with whatever branch the Site was last published from, not with the merge that triggered it. A red status on main says nothing about that merge, and a green Vercel deploy says nothing about what the domain serves. The workflow's header comment ("git-connected ... a push to main triggers a Vercel PRODUCTION build" of this domain) is out of date. The next scheduled canary (09:00 UTC) is expected to fail on 6 tests unless the Site changes again.
+- **Also fixed here:** the Browse drop test waited for "Recorded conversations", a heading that only non-Sites builds render; it now uses "Opened conversations", present in both.
+- **Blocker:** no for merges; yes for trusting the smoke as a production signal.
+- **Next step (owner's call):** decide what the smoke should test. Options: run it from the Site's own publish step with that branch's spec; point this workflow at the Vercel production URL so it tests main's build; or cut the spec down to build-health assertions that hold across both UIs.
+
+
+### 2026-11-25 — Follow-up: production smoke trimmed; the Site still ships without its own browser check
+
+- **What changed:** the live prod smoke now runs only tests tagged `@prod-smoke` (boot, Drive-link handoff, backendless /browse, bad-file rejection), which pass on both main's build and the Sites-branch build seen on 2026-11-25.
+- **What is still open:** the five opener journeys that walk into the viewer are no longer checked on the live domain, and nothing runs a Sites branch's own spec against the build that branch publishes. A viewer regression in a published Site would not be caught by CI.
+- **Blocker:** no.
+- **Next step (owner's call):** add a browser check to the Site publish path, using the publishing branch's spec.
+
+## 2026-11-27 — Resolved: the account panel has no Escape-to-close (entry of 2026-11-05)
+- **Fix:** branch `fix/panel-escape-share-credentials`. Escape pressed inside the panel closes it and returns focus as the × does; neither the map nor the node-detail drawer sees that Escape. See WORKLOG 2026-11-27.
+
+## 2026-11-27 — Lower-tier review findings: status after fix/review-lower-tier
+
+Follow-up to the 2026-11-25 lower-tier list. Fixed on `fix/review-lower-tier`, each with a test that failed first: cost undercount and the "Reported by provider" headline; the double-click publish test; `halve()` retry state, nested topics, admission retries vs the stale-slot hold, a bad `mergeDetail` dropping later successes; the map audit skipping end-of-call gaps; ADR-073 higher-tier overview ranges (now ignored and counted, as the ADR says); all four streaming items; publishing a partial map after a stopped run; the key store tested with real Web Crypto; the unused windowed pipeline removed; the Privacy wording on stored keys; moved-doc links; the nightly STT runner pin; duplicated usage parsing; edge refusals labelled `edge_field` instead of the catch-all; the model-privacy comment; Node 25+ localStorage in tests.
+
+Still open:
+- **Key-check endpoint has no rate limit** (`lct_app/sites/personalProviderCheck.js`). Needs state the Worker does not have yet (a table plus migration, or a Cloudflare rate-limit binding). Impact: a public Site can be used as a key-validation proxy; no provider spend. Owner's call on the mechanism.
+- **Post-deploy smoke target** is an owner decision already recorded above (2026-11-25 entries).
+- **A provider-reported cost covers only the accepted reply**; calls with other billed attempts are flagged partial, and per-model rows on the cost page do not yet say so.
+- **Nested non-core topics under `detail: 'core'`** are still not offered to the segment holding their turns (noted in the ADR-073 addendum).
+- Archived docs keep links to files deleted long before the move (`docs/archive/ZOOM_SYSTEM.md`, `GRAPH_GENERATION.md`, `NODE_DETAIL_PANEL.md`).
+
 ## 2026-11-27 — Viewer playhead sync has no recorded-audio player to follow (decision needed)
 
 - **What:** the UX list asked for the Landscape island, the Timeline visit and the source drawer to follow recorded audio as it plays. `/view` plays YouTube sources only (`YouTubeSourcePanel.jsx`); a recording or an audio import opens with `TextSourcePanel.jsx` and no player. The audio stays on `/new` or `/import-audio`, or in the local conversation store when the owner chose to save in the browser.
@@ -3358,3 +3539,10 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - The source drawer does not pause its audio before unmounting (late events are now ignored).
 - With an empty full transcript, a controlled `sectionMode="gemini"` cannot be shown.
 - Settings: dragging text inside a field of a draggable row; preferences with a non-empty but invalid chain; a URL over 300 characters passes the address check but not the saved-preference check; the route-model test does not cover the status check; an empty route list while keys load.
+## 2026-11-25 — YouTube import: Cloudflare egress not yet verified (OPEN)
+
+- **What:** the import reads YouTube from the Worker. From a residential address it works for all five videos of the owner's playlist; YouTube commonly refuses datacenter addresses. Not testable until the Site is published.
+- **Impact:** if refused, every import shows `youtube_blocked` and the feature is unusable on the hosted Site.
+- **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
+- **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
+

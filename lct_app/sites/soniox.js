@@ -1,5 +1,5 @@
 import { SonioxError, sonioxJSON, sonioxPolicy, readSonioxJSON } from './sonioxPolicy.js';
-import { budgetLimitMessage, estimateSttReserveUsd, readSharedBudget, reserveSharedBudget, settleSharedBudget } from './sharedBudget.js';
+import { budgetRefusal, estimateSttReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus } from './sharedBudget.js';
 import { validPersonalKey } from '../src/services/cloud/sitesProviderPreferences.js';
 import { resolveIdentity } from './auth.js';
 
@@ -46,24 +46,27 @@ async function mint(request, env, policy, diagnostic, key, isPersonal = false) {
   if (!policy.enabled) throw new SonioxError(503, 'transcription_inactive', 'Live transcription is waiting for confirmed spending limits and provider setup. No session key was issued.');
   if (request.signal.aborted) throw new SonioxError(408, 'cancelled', 'Transcription setup was cancelled before a key was requested.');
   const id = crypto.randomUUID(), now = Date.now();
-  const reserved = await env.DB.prepare(`INSERT INTO lct_soniox_sessions (id, created_at, max_session_seconds)
+  // The shared budget is reserved before a session is counted, so a request the budget refuses uses up no
+  // session of the lifetime limit. If the session limit then refuses, the reservation is given back.
+  if (!isPersonal) {
+    const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'stt', provider: 'soniox',
+      reservedUsd: estimateSttReserveUsd(policy.maxSessionSeconds), now }), { personalKeys: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true' });
+    if (refusal) throw new SonioxError(refusal.status, refusal.code, refusal.message);
+  }
+  let reserved;
+  try {
+    reserved = await env.DB.prepare(`INSERT INTO lct_soniox_sessions (id, created_at, max_session_seconds)
     SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM lct_soniox_sessions) < ?
       AND NOT EXISTS (SELECT 1 FROM lct_soniox_sessions WHERE created_at > ?)
       AND (SELECT COUNT(*) FROM lct_soniox_sessions WHERE lease_until IS NULL OR lease_until > ?) ${env.LCT_REPLAY_TEST_RECORDING_ID ? "+ (SELECT COUNT(*) FROM lct_audio_replay_attempts WHERE kind = 'stt' AND (state IN ('reserved','dispatching','uncertain') OR lease_until > strftime('%s','now') * 1000))" : ''} < ?
     RETURNING id`).bind(id, now, policy.maxSessionSeconds, policy.maxSessions, now - policy.mintIntervalMs, now, policy.maxConcurrent).first();
-  if (!reserved) throw new SonioxError(429, 'session_limit', 'The shared transcription session limit is reached or another session is starting. Wait before trying again; the lifetime limit needs an owner review.');
-  if (!isPersonal) {
-    const budgetCheck = await reserveSharedBudget(env, {
-      id,
-      kind: 'stt',
-      provider: 'soniox',
-      reservedUsd: estimateSttReserveUsd(policy.maxSessionSeconds),
-      now,
-    });
-    if (!budgetCheck.admitted) {
-      await env.DB.prepare('UPDATE lct_soniox_sessions SET lease_until = ? WHERE id = ?').bind(now, id).run();
-      throw new SonioxError(429, 'budget_limit', budgetLimitMessage(budgetCheck.limitUsd));
-    }
+  } catch (error) {
+    if (!isPersonal) await releaseSharedBudget(env, { id });
+    throw error;
+  }
+  if (!reserved) {
+    if (!isPersonal) await releaseSharedBudget(env, { id });
+    throw new SonioxError(429, 'session_limit', 'The shared transcription session limit is reached or another session is starting. Wait before trying again; the lifetime limit needs an owner review.');
   }
 
   diagnostic.phase = 'request_setup';
@@ -135,9 +138,11 @@ export async function handleSoniox(request, env) {
       && managed.maxSessions && managed.maxSessionSeconds && env.DB?.prepare);
     if (path === PREFIX + '/status' && request.method === 'GET') {
       if (env.LCT_SONIOX_DEBUG === 'true') logStatusCapabilities(request);
-      let budget = null;
-      try { budget = await readSharedBudget(env); } catch { /* Budget table optional until migration 0021 is applied. */ }
-      const budgetOk = !budget || budget.remaining_usd > 0;
+      // Not enabled whenever a shared session would be refused for the budget: it cannot cover one session,
+      // the setting is not valid, or its table is missing. A personal key is reported apart (personal_enabled).
+      // A budget briefly held by map calls in progress does not switch transcription off: a session asked for
+      // in that moment is refused as "busy".
+      const { open: budgetOk, budget, message: budgetMessage } = await sharedBudgetStatus(env, estimateSttReserveUsd(managed.maxSessionSeconds));
       return sonioxJSON(200, {
         enabled: managed.enabled && budgetOk, audience: managed.audience, max_session_seconds: managed.maxSessionSeconds,
         ...(personalEnabled ? { personal_enabled: true } : {}),
@@ -146,7 +151,7 @@ export async function handleSoniox(request, env) {
           ? 'Live transcription is waiting for confirmed spending limits and provider setup.'
           : budgetOk
             ? 'Live transcription is available within shared session limits.'
-            : budgetLimitMessage(budget.limit_usd),
+            : budgetMessage,
       });
     }
     if (path !== PREFIX + '/session') throw new SonioxError(404, 'route', 'This transcription endpoint does not exist.');

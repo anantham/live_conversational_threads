@@ -21,10 +21,53 @@ export function readSitesCostEntries() {
   }
 }
 
+/**
+ * Tokens billed by attempts the reply's usage does not cover: rejected replies, attempts before a
+ * fallback, every attempt of a failed call. The accepted attempt is skipped only when the reply's usage
+ * is present (counting it twice would double it); a call that failed after acceptance (the completion
+ * could not be acknowledged) carries no usage, so its accepted attempt is counted here.
+ * Each attempt counts its whole prompt: an Anthropic attempt's input_tokens leaves the prompt tokens it read from or
+ * wrote to the cache out, so those are added; other backends' input_tokens already include them.
+ */
+function attemptTokensBeyondUsage(attempts, haveUsage) {
+  let input = 0, output = 0;
+  for (const attempt of Array.isArray(attempts) ? attempts : []) {
+    if (!attempt || (haveUsage && attempt.outcome === 'accepted')) continue;
+    input += safeNumber(attempt.input_tokens);
+    if (attempt.backend === 'anthropic') input += safeNumber(attempt.cache_read_tokens) + safeNumber(attempt.cache_write_tokens);
+    output += safeNumber(attempt.output_tokens);
+  }
+  return { input, output };
+}
+
+/**
+ * An entry's input and total tokens with the reply's whole prompt counted, the same basis for every backend:
+ * Anthropic's input_tokens leaves the prompt tokens read from or written to its cache out, other backends' prompt
+ * counts include them. Stored entries keep each provider's raw counts, so rows written before this rule are
+ * corrected the same way; do not also normalise at record time, or Anthropic's cache tokens count twice.
+ */
+export function entryTokenCounts(entry) {
+  const input = safeNumber(entry?.inputTokens);
+  const total = safeNumber(entry?.totalTokens);
+  if (entry?.provider !== 'anthropic') return { input, total };
+  const cached = safeNumber(entry.cacheReadTokens) + safeNumber(entry.cacheWriteTokens);
+  return { input: input + cached, total: total + cached };
+}
+
+/**
+ * A provider transcription that finished: the only kind of entry whose duration and realtime factor describe
+ * transcription. A local cache hit's time is hashing the file and reading the browser cache, and a failed attempt
+ * transcribed nothing. Checked at record, summary and display time, so rows stored before this rule are covered too.
+ */
+export function isMeasuredTranscription(entry) {
+  return entry?.kind === 'stt' && !entry.cacheHit && entry.outcome !== 'error';
+}
+
 export function recordSitesCostEntry({
   provider,
   model,
   usage = null,
+  attempts = null,
   kind = 'map',
   conversationId = '',
   requestId = '',
@@ -38,17 +81,25 @@ export function recordSitesCostEntry({
   cacheHit = false,
 } = {}) {
   try {
-    const inputTokens = safeNumber(usage?.input_tokens);
-    const outputTokens = safeNumber(usage?.output_tokens);
-    const totalTokens = safeNumber(usage?.total_tokens) || (inputTokens + outputTokens);
-    const cacheReadTokens = safeNumber(usage?.cache_read_input_tokens ?? usage?.cached_tokens ?? 0);
-    const cacheCreationTokens = safeNumber(usage?.cache_creation_input_tokens ?? 0);
+    const extra = attemptTokensBeyondUsage(attempts, usage != null);
+    const replyInput = safeNumber(usage?.input_tokens);
+    const replyOutput = safeNumber(usage?.output_tokens);
+    const inputTokens = replyInput + extra.input;
+    const outputTokens = replyOutput + extra.output;
+    const totalTokens = (safeNumber(usage?.total_tokens) || (replyInput + replyOutput)) + extra.input + extra.output;
+    const costUsd = optionalNumber(usage?.cost_usd);
+    // The Worker's names for the reply's prompt-cache counts (sites/openRouter.js extractResponseUsage).
+    const cacheReadTokens = safeNumber(usage?.cache_read_tokens);
+    const cacheWriteTokens = safeNumber(usage?.cache_write_tokens);
+    // The reply's whole prompt: Anthropic's input_tokens leaves cached tokens out, other backends' include them.
+    const promptTokens = String(provider) === 'anthropic' ? replyInput + cacheReadTokens + cacheWriteTokens : replyInput;
     const cleanDuration = optionalNumber(durationMs);
     const cleanTtft = optionalNumber(ttftMs);
     const cleanAudio = optionalNumber(audioSeconds);
     const genSec = cleanDuration != null ? Math.max(0.05, (cleanDuration - (cleanTtft ?? 0)) / 1000) : null;
-    const tokensPerSec = outputTokens > 0 && genSec ? Math.round((outputTokens / genSec) * 10) / 10 : null;
-    const speedFactor = cleanAudio != null && cleanDuration != null && cleanDuration > 50
+    const tokensPerSec = replyOutput > 0 && genSec ? Math.round((replyOutput / genSec) * 10) / 10 : null;
+    const measured = isMeasuredTranscription({ kind: String(kind || 'map'), cacheHit, outcome });
+    const speedFactor = measured && cleanAudio != null && cleanDuration != null && cleanDuration > 50
       ? Math.round((cleanAudio / (cleanDuration / 1000)) * 10) / 10
       : null;
     const entry = {
@@ -64,8 +115,11 @@ export function recordSitesCostEntry({
       outputTokens,
       totalTokens,
       ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-      ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
-      costUsd: optionalNumber(usage?.cost_usd),
+      ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+      ...(usage != null ? { promptTokens } : {}),
+      costUsd,
+      // The provider reports cost only for the accepted reply: it is the whole call's cost only if nothing else was billed.
+      ...(costUsd != null && (extra.input || extra.output) ? { costPartial: true } : {}),
       ttftMs: cleanTtft != null ? Math.round(cleanTtft) : null,
       durationMs: cleanDuration != null ? Math.round(cleanDuration) : null,
       tokensPerSec,
@@ -98,6 +152,28 @@ function avg(values) {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 }
 
+/**
+ * A conversation's call time from each call's [startAt, at] interval: spanMs from the first call's start to the
+ * last call's end, and busyMs with at least one call running, so calls that overlapped count once. A call with no
+ * duration is a point at its end. Both cover only the stages in the selected range.
+ */
+function callTiming(stages) {
+  const intervals = stages.map(stage => [stage.startAt, stage.at]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let busyMs = 0;
+  let open = null;
+  for (const [start, end] of intervals) {
+    if (open && start <= open[1]) {
+      open[1] = Math.max(open[1], end);
+    } else {
+      if (open) busyMs += open[1] - open[0];
+      open = [start, end];
+    }
+  }
+  if (open) busyMs += open[1] - open[0];
+  const spanMs = intervals.length ? Math.max(...intervals.map(([, end]) => end)) - intervals[0][0] : 0;
+  return { spanMs, busyMs };
+}
+
 export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now()) {
   const windowMs = RANGE_MS[timeRange] ?? null;
   const filtered = windowMs == null ? entries : entries.filter(e => now - e.at <= windowMs);
@@ -105,9 +181,11 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
   let outputTokens = 0;
   let totalTokens = 0;
   let cacheReadTokens = 0;
-  let cacheCreationTokens = 0;
+  let cacheWriteTokens = 0;
+  let promptTokens = 0;
   let reportedCostUsd = 0;
   let hasReportedCost = false;
+  let costReportedCalls = 0;
   let okCount = 0;
   let errorCount = 0;
   let sttCalls = 0;
@@ -124,12 +202,15 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
   for (const entry of filtered) {
     const isError = entry.outcome === 'error';
     if (isError) errorCount += 1; else okCount += 1;
-    inputTokens += safeNumber(entry.inputTokens);
+    const tokens = entryTokenCounts(entry);
+    inputTokens += tokens.input;
     outputTokens += safeNumber(entry.outputTokens);
-    totalTokens += safeNumber(entry.totalTokens);
+    totalTokens += tokens.total;
     cacheReadTokens += safeNumber(entry.cacheReadTokens);
-    cacheCreationTokens += safeNumber(entry.cacheCreationTokens);
+    cacheWriteTokens += safeNumber(entry.cacheWriteTokens);
+    promptTokens += safeNumber(entry.promptTokens);
     if (entry.costUsd != null) { reportedCostUsd += entry.costUsd; hasReportedCost = true; }
+    if (entry.costUsd != null && !entry.costPartial) costReportedCalls += 1;
     if (entry.durationMs != null) durations.push(entry.durationMs);
     if (entry.ttftMs != null) ttfts.push(entry.ttftMs);
     if (entry.tokensPerSec != null) speeds.push(entry.tokensPerSec);
@@ -137,20 +218,20 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     if (entry.kind === 'stt') {
       sttCalls += 1;
       if (entry.cacheHit) sttCacheHits += 1;
-      if (entry.durationMs != null) sttDurations.push(entry.durationMs);
-      if (entry.speedFactor != null) sttSpeeds.push(entry.speedFactor);
+      if (isMeasuredTranscription(entry)) {
+        if (entry.durationMs != null) sttDurations.push(entry.durationMs);
+        if (entry.speedFactor != null) sttSpeeds.push(entry.speedFactor);
+      }
     }
     if (entry.conversationId) {
       const wf = byConversation.get(entry.conversationId) || {
         conversationId: entry.conversationId,
         lastAt: entry.at,
-        totalDurationMs: 0,
         totalCostUsd: 0,
         hasCost: false,
         stages: [],
       };
       wf.lastAt = Math.max(wf.lastAt, entry.at);
-      if (entry.durationMs != null) wf.totalDurationMs += entry.durationMs;
       if (entry.costUsd != null) { wf.totalCostUsd += entry.costUsd; wf.hasCost = true; }
       wf.stages.push({
         kind: entry.kind,
@@ -158,8 +239,11 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
         model: entry.model,
         durationMs: entry.durationMs,
         outcome: entry.outcome,
+        errorCode: entry.errorCode ?? null,
         cacheHit: Boolean(entry.cacheHit),
-        speedFactor: entry.speedFactor ?? null,
+        speedFactor: isMeasuredTranscription(entry) ? entry.speedFactor ?? null : null,
+        // Every caller records a call when it ends, with durationMs = end - start, so it ran over [startAt, at].
+        startAt: entry.at - safeNumber(entry.durationMs),
         at: entry.at,
       });
       byConversation.set(entry.conversationId, wf);
@@ -183,9 +267,9 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     };
     bucket.calls += 1;
     if (isError) bucket.errorCalls += 1; else bucket.okCalls += 1;
-    bucket.inputTokens += safeNumber(entry.inputTokens);
+    bucket.inputTokens += tokens.input;
     bucket.outputTokens += safeNumber(entry.outputTokens);
-    bucket.totalTokens += safeNumber(entry.totalTokens);
+    bucket.totalTokens += tokens.total;
     if (entry.costUsd != null) { bucket.costUsd += entry.costUsd; bucket.hasCost = true; }
     if (entry.durationMs != null) bucket.durations.push(entry.durationMs);
     if (entry.ttftMs != null) bucket.ttfts.push(entry.ttftMs);
@@ -212,11 +296,10 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     .sort((a, b) => b.calls - a.calls || b.totalTokens - a.totalTokens);
 
   const waterfalls = [...byConversation.values()]
-    .map(wf => ({ ...wf, stages: wf.stages.sort((a, b) => a.at - b.at) }))
+    .map(wf => ({ ...wf, ...callTiming(wf.stages), stages: wf.stages.sort((a, b) => a.startAt - b.startAt || a.at - b.at) }))
     .sort((a, b) => b.lastAt - a.lastAt)
     .slice(0, 10);
 
-  const cacheDenominator = inputTokens + cacheReadTokens;
   return {
     calls: filtered.length,
     okCount,
@@ -226,14 +309,17 @@ export function summarizeSitesCosts(entries, timeRange = '7d', now = Date.now())
     outputTokens,
     totalTokens,
     cacheReadTokens,
-    cacheCreationTokens,
-    cacheHitRatePct: cacheDenominator > 0 && cacheReadTokens > 0 ? Math.round((cacheReadTokens / cacheDenominator) * 100) : null,
+    cacheWriteTokens,
+    // Share of the prompt tokens of calls that reported usage that were read from the provider's cache.
+    cacheHitRatePct: promptTokens > 0 && cacheReadTokens > 0 ? Math.round((cacheReadTokens / promptTokens) * 100) : null,
     sttCalls,
     sttCacheHits,
     avgSttDurationMs: avg(sttDurations),
     avgSttSpeedFactor: avg(sttSpeeds),
     reportedCostUsd,
     hasReportedCost,
+    // Calls whose whole cost the provider reported; reportedCostUsd is a lower bound when this is below calls.
+    costReportedCalls,
     avgDurationMs: avg(durations),
     avgTtftMs: avg(ttfts),
     avgTokensPerSec: avg(speeds),

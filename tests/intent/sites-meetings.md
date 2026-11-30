@@ -29,3 +29,7 @@
 - A server-only90second cap bounds the recorder request and persisted receipt independently of a longer admission window; client input cannot increase it. Omitted cap preserves300seconds; a shorter remaining window wins.
 - Invalid explicit duration caps refuse new joins before any reservation or recorder call.
 - Existing owned snapshots and leave remain available when the new-join cap is invalid, preserving cancellation/history access.
+
+### Shared page header (29 November 2026)
+
+- /meeting opens like the Site's other standalone pages: Home on the left, New conversation on the right, one title with its description above the line. The closed line sits between that header and the form. The live recorder (/meeting/:id) keeps its own toolbar.

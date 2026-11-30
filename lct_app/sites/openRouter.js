@@ -1,7 +1,7 @@
 import { buildOpenRouterGenerationRequest, recordingThreadsFromOpenRouterResponse } from '../src/services/cloud/openRouterGeneration.js';
 import { resolveIdentity } from './auth.js';
-import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, outputCapFor } from './openRouterPolicy.js';
-import { budgetLimitMessage, estimateMapReserveUsd, readSharedBudget, reserveSharedBudget, settleSharedBudget } from './sharedBudget.js';
+import { OpenRouterError, openRouterJSON, openRouterPolicy, geminiPolicy, anthropicPolicy, mapPolicies, personalMapPolicy, readOpenRouterAdmission, admissionCutoffs, attemptLimitReached, outputCapFor } from './openRouterPolicy.js';
+import { budgetRefusal, estimateMapReserveUsd, releaseSharedBudget, reserveSharedBudget, settleSharedBudget, sharedBudgetStatus } from './sharedBudget.js';
 import { openRouterWait, readOpenRouterJSON } from './openRouterIO.js';
 import { MAP_INPUT_WINDOW_MS, MAP_PROVIDER_WINDOW_MS } from '../src/services/cloud/generationDeadlines.js';
 import { mapStructure } from '../src/services/cloud/mapStructure.js';
@@ -19,7 +19,7 @@ const VALIDATION_STAGES = new Set(['response_envelope', 'choice_error', 'choice_
   'choice_refusal', 'choice_tools_empty', 'choice_tools_present', 'choice_content', 'content_size', 'content_json',
   'required_shape', 'graph_shape', 'metadata', 'node_shape', 'node_evidence', 'node_excerpt', 'node_speaker',
   'node_provenance', 'memberships', 'hierarchy', 'edges', 'threads', 'bundle_validation', 'bundle_json', 'bundle_size']);
-const EDGE_RULES = new Set(['edge_malformed', 'edge_kind', 'edge_duplicate_id', 'edge_self_reference', 'edge_unknown_endpoint', 'edge_contract']);
+const EDGE_RULES = new Set(['edge_malformed', 'edge_kind', 'edge_duplicate_id', 'edge_self_reference', 'edge_unknown_endpoint', 'edge_field', 'edge_contract']);
 const HIERARCHY_RULES = new Set(['parent_missing', 'parent_level', 'parent_backlink', 'primary_mismatch',
   'membership_missing', 'membership_level', 'membership_backlink', 'secondary_duplicate',
   'child_missing', 'child_level', 'child_backlink', 'cycle', 'typed_reference']);
@@ -29,6 +29,10 @@ const PROVIDER_STATUSES = new Set(['INVALID_ARGUMENT', 'UNAUTHENTICATED', 'PERMI
 // provider meets the routing pin. Every other refusal either applies to all models
 // (400-403), is transient (429), or may follow provider work (502), so it never falls back.
 const ROUTE_UNAVAILABLE = new Set([404, 503]);
+// Refusals that come before any provider work, so a call that ends in one cannot have been billed.
+// 5xx replies may follow provider work and stay uncertain. That includes 503: OpenRouter sends it when no
+// provider took the request (hence the model fallback above), but Gemini and Anthropic send it for overload.
+const UNBILLED_REFUSALS = new Set([400, 401, 402, 403, 404, 429]);
 
 // Public reason for a refusal, from the status code alone: provider bodies never reach the browser.
 export function refusalReason(status) {
@@ -40,9 +44,11 @@ export function refusalReason(status) {
   return 'the provider sent an unexpected response';
 }
 
-function limitText(policy) {
-  return policy.windowMs ? `the limit of ${policy.maxRequests} attempts per ${policy.windowMs / 3_600_000} hours`
+function admissionUnavailableMessage(policy) {
+  if (!policy.attemptLimitEnabled) return 'The Site is busy or another request just started.';
+  const limit = policy.windowMs ? `the limit of ${policy.maxRequests} attempts per ${policy.windowMs / 3_600_000} hours`
     : `the lifetime limit of ${policy.maxRequests} attempts`;
+  return `The shared generation limit is reached (${limit}) or another attempt is starting.`;
 }
 
 // Always logged: a dead primary is an owner-visible degradation, not a debug detail.
@@ -133,12 +139,21 @@ function logUnexpected(env, error, where) {
   } catch { /* Never changes the result. */ }
 }
 
+// Anthropic's input_tokens leaves cached prompt tokens out, so an attempt record carries the cache counts too
+// (under the names extractResponseUsage uses): the browser needs them to count a rejected attempt's whole prompt.
+function anthropicAttemptCache(completion) {
+  const count = value => Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  const read = count(completion?.usage?.cache_read_input_tokens), write = count(completion?.usage?.cache_creation_input_tokens);
+  return { ...(read != null ? { cache_read_tokens: read } : {}), ...(write != null ? { cache_write_tokens: write } : {}) };
+}
+
 function attemptUsage(completion, anthropic, response) {
   const usage = usageOf(completion, anthropic);
   const requestId = anthropic ? anthropicRequestId(response) : undefined;
   return { ...(usage.stopReason ? { stop_reason: usage.stopReason } : {}),
     ...(usage.inputTokens != null ? { input_tokens: usage.inputTokens } : {}),
-    ...(usage.outputTokens != null ? { output_tokens: usage.outputTokens } : {}), ...(requestId ? { request_id: requestId } : {}) };
+    ...(usage.outputTokens != null ? { output_tokens: usage.outputTokens } : {}),
+    ...(anthropic ? anthropicAttemptCache(completion) : {}), ...(requestId ? { request_id: requestId } : {}) };
 }
 
 // eslint-disable-next-line no-unused-vars -- `started` is dropped on purpose (an internal clock reading)
@@ -182,24 +197,27 @@ export function invalidCompletionDetails(error, { anthropic, completion, respons
     // OpenRouter and Gemini report truncation as finish_reason "length": the same cut-off, so the
     // browser can split the window exactly as it does for Claude.
     const finish = completion?.choices?.[0]?.finish_reason;
+    const { outputTokens } = usageOf(completion, false);
     return { ...details, ...(finish === 'length' ? { stop_reason: 'max_tokens' } : {}),
-      ...(Number.isSafeInteger(completion?.usage?.completion_tokens) ? { output_tokens: completion.usage.completion_tokens } : {}),
+      ...(outputTokens != null ? { output_tokens: outputTokens } : {}),
       ...(Number.isSafeInteger(maxTokens) ? { max_output_tokens: maxTokens } : {}) };
   }
   const stopReason = completion?.stop_reason;
-  const outputTokens = completion?.usage?.output_tokens;
+  const { outputTokens } = usageOf(completion, true);
   const requestId = anthropicRequestId(response);
   return { ...details,
     ...(ANTHROPIC_STOP_REASONS.has(stopReason) ? { stop_reason: stopReason } : {}),
-    ...(Number.isSafeInteger(outputTokens) && outputTokens >= 0 ? { output_tokens: outputTokens } : {}),
+    ...(outputTokens != null ? { output_tokens: outputTokens } : {}),
     ...(Number.isSafeInteger(maxTokens) ? { max_output_tokens: maxTokens } : {}),
     ...(requestId ? { upstream_request_id: requestId } : {}) };
 }
 
+// Cache only the shared system prompt for anthropic/* models. The user message is this request's
+// transcript; caching it is billed as a cache write that is never read back.
 export function withOpenRouterPromptCache(messages, model) {
   if (!String(model || '').toLowerCase().startsWith('anthropic/') || !Array.isArray(messages)) return messages;
   return messages.map(msg => (
-    msg && typeof msg.content === 'string'
+    msg && msg.role === 'system' && typeof msg.content === 'string'
       ? { role: msg.role, content: [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }] }
       : msg
   ));
@@ -235,6 +253,26 @@ function orderedPolicies(routes, env) {
     const policy = mapPolicies[route.backend](env);
     return policy.enabled ? [policy] : [];
   });
+}
+
+// One finalized turn: the smallest source a map can be asked for.
+const SMALLEST_SOURCE = Object.freeze({ recordingId: 'smallest-request', startedAt: 0, complete: true,
+  finalTokens: Object.freeze([Object.freeze({ text: 'a', speaker: '1', startMs: 0, endMs: 1 })]) });
+
+/**
+ * The least a site-key request that starts a map can reserve on this route: one turn, the short output cap,
+ * and whichever of the two starting tasks (one-pass map, skeleton) has the shorter prompt. The request is
+ * built the way a real one is, so its fixed prompt and schema are counted. Status and health test the budget
+ * against it: they say "no" exactly when no map can be started. A longer transcript reserves more and can
+ * still be refused, before anything is counted. A route that is not set up cannot build a request; it gets
+ * the output cap alone (such a route is reported as not enabled anyway).
+ */
+export function smallestMapReserveUsd(policy) {
+  try {
+    const sizes = [{}, { task: 'skeleton' }].map(context =>
+      JSON.stringify(generationWires(policy, SMALLEST_SOURCE, policy.maxTokens, undefined, context)[0]).length);
+    return estimateMapReserveUsd(Math.min(...sizes), policy.maxTokens);
+  } catch { return estimateMapReserveUsd(0, policy?.maxTokens); }
 }
 
 async function generate(request, env, defaultPolicy, diagnostic = false) {
@@ -285,61 +323,93 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
   if (request.signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was cancelled before an attempt was requested.');
 
   const id = crypto.randomUUID(), now = Date.now();
+  // Only site-key wires concern the shared budget, and it is reserved only when a site-key call is about to
+  // be made: here, before admission, when the order starts with the site key, so a request the budget refuses
+  // (or whose budget storage is missing) counts no attempt and holds no concurrency slot; and later, in
+  // executeWires, when the visitor's own key comes first and the site key is only reached if theirs is refused.
+  // While their own key is working, nothing is reserved and nobody else is refused for it.
+  const firstSiteWire = wires.find(wire => !wire.policy.personal);
+  const personalKeys = env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true';
+  let reserved = false;        // a ledger row exists for this request
+  let budgetRefused = false;   // the budget refused this request's site-key call: no site-key wire is asked
+  async function reserveForSiteKey() {
+    const refusal = budgetRefusal(await reserveSharedBudget(env, { id, kind: 'map', provider: firstSiteWire.policy.backend,
+      reservedUsd: estimateMapReserveUsd(JSON.stringify(firstSiteWire.body).length, maxTokens), now: Date.now() }), { personalKeys });
+    reserved = !refusal;
+    budgetRefused = Boolean(refusal);
+    return refusal;
+  }
+  if (firstSiteWire && !wires[0].policy.personal) {
+    const refusal = await reserveForSiteKey();
+    if (refusal) {
+      // The budget cannot cover a site-key call. A chain that also has the user's own key goes on with that
+      // key alone; only a chain with nothing else is refused.
+      wires = wires.filter(wire => wire.policy.personal);
+      if (!wires.length) throw new OpenRouterError(refusal.status, refusal.code, refusal.message, { personal_keys: personalKeys });
+    }
+  }
+  // What the ledger may learn from this request: site-key calls only, never a call the user's own key paid for.
+  const siteSpend = { calls: 0, unbilled: 0, costUsd: null };
+  async function reconcileSharedBudget() {
+    if (!reserved) return;
+    // A reported cost is the spend (at most one call per request returns a reply).
+    if (siteSpend.costUsd != null) return settleSharedBudget(env, { id, actualUsd: siteSpend.costUsd });
+    // No site-key call could have been billed: none was made, or each was refused before any work.
+    if (siteSpend.calls === siteSpend.unbilled) return settleSharedBudget(env, { id, actualUsd: 0 });
+    // Otherwise the site key may have been billed an amount nobody reported: the reservation stands.
+  }
+  // An order that can reach the site key is admitted at the site key's pacing, whichever route is first:
+  // their own key may be refused, and the next call is then made with the Site's. Only an order made entirely
+  // of the visitor's own keys gets the personal pacing.
+  const pacing = policies.find(candidate => !candidate.personal) ?? policy;
   const { countSince, liveSince } = admissionCutoffs(policy, now);
+  const countGuard = policy.attemptLimitEnabled
+    ? '(SELECT COUNT(*) FROM lct_openrouter_attempts WHERE created_at > ?) < ? AND '
+    : '';
+  const countArgs = policy.attemptLimitEnabled ? [countSince, policy.maxRequests] : [];
   let admitted;
   try {
     admitted = await env.DB.prepare(`INSERT INTO lct_openrouter_attempts (id, created_at, max_output_tokens)
-    SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM lct_openrouter_attempts WHERE created_at > ?) < ?
-      AND NOT EXISTS (SELECT 1 FROM lct_openrouter_attempts WHERE created_at > ?)
+    SELECT ?, ?, ? WHERE ${countGuard}NOT EXISTS (SELECT 1 FROM lct_openrouter_attempts WHERE created_at > ?)
       AND (SELECT COUNT(*) FROM lct_openrouter_attempts
            WHERE completed_at IS NULL AND recovery_released_at IS NULL AND created_at > ?) ${env.LCT_REPLAY_TEST_RECORDING_ID ? "+ (SELECT COUNT(*) FROM lct_audio_replay_attempts WHERE kind = 'map' AND state IN ('reserved','dispatching','uncertain'))" : ''} < ?
-    RETURNING id`).bind(id, now, maxTokens, countSince, policy.maxRequests, now - policy.admissionIntervalMs, liveSince, policy.maxConcurrent).first();
+    RETURNING id`).bind(id, now, maxTokens, ...countArgs, now - pacing.admissionIntervalMs, liveSince, pacing.maxConcurrent).first();
   } catch (error) {
     // A long cap set before migration 0019 widened the ledger: fail clearly, before any provider call.
+    if (reserved) await releaseSharedBudget(env, { id });
     if (/CHECK constraint failed/i.test(String(error?.message))) {
       throw new OpenRouterError(503, 'schema_unavailable', 'Generation admission storage does not yet allow this output cap (apply migration 0019). No provider request was made.');
     }
     throw error;
   }
-  if (!admitted) throw new OpenRouterError(429, 'attempt_limit', `The shared generation limit is reached (${limitText(policy)}) or another attempt is starting. Wait before retrying.`);
-  const usesSharedKey = policies.some(p => !p.personal);
-  if (usesSharedKey) {
-    const inputChars = wires[0]?.body ? JSON.stringify(wires[0].body).length : 0;
-    const budgetCheck = await reserveSharedBudget(env, {
-      id,
-      kind: 'map',
-      provider: policy.backend,
-      reservedUsd: estimateMapReserveUsd(inputChars, maxTokens),
-      now,
-    });
-    if (!budgetCheck.admitted) {
-      throw new OpenRouterError(429, 'budget_limit', budgetLimitMessage(budgetCheck.limitUsd));
-    }
+  if (!admitted) {
+    if (reserved) await releaseSharedBudget(env, { id });
+    throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(pacing)} Wait before retrying.`);
   }
 
+// The browser-facing usage of an accepted reply: the same token counts as usageOf, plus total and cost.
 function extractResponseUsage(completion, anthropic) {
   const raw = completion?.usage;
   if (!raw || typeof raw !== 'object') return null;
-  const input = Number(anthropic ? raw.input_tokens : raw.prompt_tokens);
-  const output = Number(anthropic ? raw.output_tokens : raw.completion_tokens);
-  const inputTokens = Number.isFinite(input) && input >= 0 ? Math.round(input) : 0;
-  const outputTokens = Number.isFinite(output) && output >= 0 ? Math.round(output) : 0;
-  const totalRaw = Number(raw.total_tokens);
-  const totalTokens = Number.isFinite(totalRaw) && totalRaw >= 0 ? Math.round(totalRaw) : inputTokens + outputTokens;
-  const costRaw = Number(raw.cost);
-  const costUsd = Number.isFinite(costRaw) && costRaw >= 0 ? costRaw : null;
-  const cacheReadRaw = Number(anthropic ? raw.cache_read_input_tokens : raw.prompt_tokens_details?.cached_tokens);
-  const cacheReadTokens = Number.isFinite(cacheReadRaw) && cacheReadRaw > 0 ? Math.round(cacheReadRaw) : null;
-  const cacheWriteRaw = Number(anthropic ? raw.cache_creation_input_tokens : raw.cache_creation_input_tokens);
-  const cacheWriteTokens = Number.isFinite(cacheWriteRaw) && cacheWriteRaw > 0 ? Math.round(cacheWriteRaw) : null;
+  const { inputTokens = 0, outputTokens = 0 } = usageOf(completion, anthropic);
+  const totalTokens = Number.isSafeInteger(raw.total_tokens) && raw.total_tokens >= 0 ? raw.total_tokens : inputTokens + outputTokens;
+  // OpenRouter's `cost` is what it charged the account. On an account that routes through the owner's own
+  // provider key that is only OpenRouter's fee, and the provider's charge is reported beside it; both are
+  // what the reply cost. (The field is absent or zero on other accounts, per OpenRouter's usage accounting
+  // documentation, read 2026-11-29; not checked against a real reply.)
+  const upstream = raw.cost_details?.upstream_inference_cost;
+  const costUsd = Number.isFinite(raw.cost) && raw.cost >= 0
+    ? raw.cost + (Number.isFinite(upstream) && upstream > 0 ? upstream : 0) : null;
+  const cacheReadTokens = anthropic ? raw.cache_read_input_tokens : raw.prompt_tokens_details?.cached_tokens;
+  const cacheWriteTokens = raw.cache_creation_input_tokens;
   if (!inputTokens && !outputTokens && !totalTokens && costUsd == null) return null;
   return {
     input_tokens: inputTokens,
     output_tokens: outputTokens,
     total_tokens: totalTokens,
     ...(costUsd == null ? {} : { cost_usd: costUsd }),
-    ...(cacheReadTokens == null ? {} : { cache_read_tokens: cacheReadTokens }),
-    ...(cacheWriteTokens == null ? {} : { cache_write_tokens: cacheWriteTokens }),
+    ...(!Number.isSafeInteger(cacheReadTokens) || cacheReadTokens <= 0 ? {} : { cache_read_tokens: cacheReadTokens }),
+    ...(!Number.isSafeInteger(cacheWriteTokens) || cacheWriteTokens <= 0 ? {} : { cache_write_tokens: cacheWriteTokens }),
   };
 }
 
@@ -354,15 +424,20 @@ function extractResponseUsage(completion, anthropic) {
     for (const [index, { policy, body }] of wires.entries()) {
       const authKey = `${policy.backend}:${policy.key}`;
       if (failedAuthKeys.has(authKey)) continue;
+      // The visitor's own key came first and did not answer. The Site's key is asked only if the shared budget
+      // covers the call; if not, its wires are passed over and the request ends with what their key returned.
+      if (!policy.personal && (budgetRefused || (!reserved && await reserveForSiteKey()))) continue;
       const anthropic = policy.backend === 'anthropic';
       const authentication = anthropic ? anthropicHeaders(policy.key) : { Authorization: `Bearer ${policy.key}` };
       const callStarted = Date.now();
       const call = { backend: policy.backend, model: body.model, maxTokens, task: context?.task ?? 'map' };
-      // The model is named only on the owner's personal-key routes; server-configured routes keep it private.
+      // The stored attempt record names the model only on the owner's personal-key routes. This is not a
+      // secret: the browser is still told the model at consent, in stream stage events and in the result.
       const attempt = { backend: policy.backend, ...(policy.personal ? { model: body.model } : {}), task: call.task,
         max_output_tokens: maxTokens, started: callStarted, outcome: 'in_flight' };
       attempts.push(attempt);
       emit?.('stage', { stage: 'connecting', provider: policy.label, backend: policy.backend, model: body.model, task: call.task });
+      if (!policy.personal) siteSpend.calls += 1;
       const wireBody = stream ? { ...body, stream: true } : body;
       const response = await fetch(policy.endpoint, { method: 'POST',
         headers: { ...authentication, 'Content-Type': 'application/json', ...(stream ? { Accept: 'text/event-stream' } : {}) },
@@ -370,6 +445,7 @@ function extractResponseUsage(completion, anthropic) {
       if (signal.aborted) { void response.body?.cancel().catch(() => {}); throw new OpenRouterError(408, 'cancelled', 'Generation was interrupted. The attempt remains counted.'); }
       if (response.status !== 200) {
         const remaining = wires.slice(index + 1);
+        if (!policy.personal && UNBILLED_REFUSALS.has(response.status)) siteSpend.unbilled += 1;
         const authRefused = response.status === 401 || response.status === 403;
         if (authRefused) failedAuthKeys.add(authKey);
         const nextRunnable = remaining.find(item => !failedAuthKeys.has(`${item.policy.backend}:${item.policy.key}`));
@@ -397,15 +473,31 @@ function extractResponseUsage(completion, anthropic) {
         throw lastRefusal;
       }
       const isEventStream = stream && response.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
-      const completion = isEventStream
-        ? await readProviderStream(response, {
-            anthropic,
-            signal,
-            onFirstToken: () => emit?.('stage', { stage: 'connected', provider: policy.label, backend: policy.backend, model: body.model, ttftMs: Date.now() - callStarted }),
-            onDelta: ({ chars, approxTokens }) => emit?.('token_progress', { provider: policy.label, backend: policy.backend, model: body.model, chars, approxTokens, elapsedMs: Date.now() - callStarted }),
-            onNodeDiscovered: node => emit?.('node_discovered', node),
-          })
-        : await readOpenRouterJSON(response, signal, 2 * 1024 * 1024, true);
+      let completion;
+      try {
+        completion = isEventStream
+          ? await readProviderStream(response, {
+              anthropic,
+              signal,
+              onFirstToken: () => emit?.('stage', { stage: 'connected', provider: policy.label, backend: policy.backend, model: body.model, ttftMs: Date.now() - callStarted }),
+              onDelta: ({ chars, approxTokens }) => emit?.('token_progress', { provider: policy.label, backend: policy.backend, model: body.model, chars, approxTokens, elapsedMs: Date.now() - callStarted }),
+              onNodeDiscovered: node => emit?.('node_discovered', node),
+            })
+          : await readOpenRouterJSON(response, signal, 2 * 1024 * 1024, true);
+      } catch (error) {
+        // Cancellation, deadlines and bounded-body refusals keep their own meaning.
+        if (signal.aborted || error instanceof OpenRouterError) throw error;
+        // The provider answered and then the reply broke off: it was reached, so do not call it unreachable.
+        settle(attempt, { outcome: 'stream_interrupted', error_name: safeName(error?.name), error_cause: safeName(error?.cause?.code) });
+        logProviderCall(env, { ...call, outcome: 'stream_interrupted', durationMs: Date.now() - callStarted });
+        throw new OpenRouterError(502, 'provider_stream_interrupted',
+          `${policy.label} stopped sending its reply partway through (${safeName(error?.name) || 'error'}${error?.cause?.code ? ' ' + safeName(error.cause.code) : ''}). The attempt remains counted; no map was saved.`);
+      }
+      if (!policy.personal) {
+        // Read before validation: a reply that is rejected below was still paid for.
+        const costUsd = extractResponseUsage(completion, anthropic)?.cost_usd;
+        if (costUsd != null) siteSpend.costUsd = costUsd;
+      }
       emit?.('stage', { stage: 'validating', provider: policy.label, backend: policy.backend, model: body.model, elapsedMs: Date.now() - callStarted });
       try {
         const readCompletion = anthropic ? recordingThreadsFromAnthropicResponse : recordingThreadsFromOpenRouterResponse;
@@ -459,9 +551,9 @@ function extractResponseUsage(completion, anthropic) {
     throw lastRefusal || new OpenRouterError(502, 'provider_refused', 'No configured provider could finish generation. The attempt remains counted.');
   }
 
-  async function runWiresWithAttempts({ stream = false, emit = null }) {
+  async function runWiresWithAttempts({ stream = false, emit = null, signal: callerSignal = request.signal }) {
     try {
-      return await openRouterWait(request.signal, MAP_PROVIDER_WINDOW_MS, signal => executeWires({ signal, stream, emit }));
+      return await openRouterWait(callerSignal, MAP_PROVIDER_WINDOW_MS, signal => executeWires({ signal, stream, emit }));
     } catch (error) {
       const pending = attempts.find(a => a.outcome === 'in_flight');
       if (pending) settle(pending, { outcome: error?.code === 'timeout' ? 'timeout' : error instanceof OpenRouterError ? error.code : 'network_error',
@@ -472,16 +564,17 @@ function extractResponseUsage(completion, anthropic) {
       if (!(error instanceof OpenRouterError)) logUnexpected(env, error, 'provider_call');
       named.details = { ...(named.details || {}), attempts: attempts.map(publicAttempt) };
       throw named;
+    } finally {
+      // Every exit: the ledger ends at what the site key was billed, at zero when it cannot have been
+      // billed, or stays reserved when that is unknown.
+      await reconcileSharedBudget();
     }
   }
 
-  async function finalizeResult({ artifact, backend, model, repair, minimalId, mapId, boundaryNotes, stubTopicIds, glossary, audit, epistemic, factCheck, usage }) {
-    if (request.signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was interrupted. The attempt remains counted.');
+  async function finalizeResult({ artifact, backend, model, repair, minimalId, mapId, boundaryNotes, stubTopicIds, glossary, audit, epistemic, factCheck, usage }, signal = request.signal) {
+    if (signal.aborted) throw new OpenRouterError(408, 'cancelled', 'Generation was interrupted. The attempt remains counted.');
     const acknowledged = await env.DB.prepare('UPDATE lct_openrouter_attempts SET completed_at = ? WHERE id = ? RETURNING id').bind(Date.now(), id).first();
     if (!acknowledged) throw new OpenRouterError(503, 'completion_unknown', 'Completion could not be acknowledged. The attempt remains counted; no map was saved.');
-    if (usesSharedKey && usage?.cost_usd != null) {
-      await settleSharedBudget(env, { id, actualUsd: usage.cost_usd });
-    }
     if (diagnostic) return { diagnostic: 'passed', model, minimal_request_id: minimalId, map_request_id: mapId };
     if (audit) {
       return { request_id: id, task: 'audit', backend, model, attempts: attempts.map(publicAttempt), findings: audit.findings,
@@ -509,6 +602,11 @@ function extractResponseUsage(completion, anthropic) {
   const wantsStream = ordered && !diagnostic && request.headers.get('accept')?.includes('text/event-stream');
   if (wantsStream) {
     const encoder = new TextEncoder();
+    // Aborts the provider call when the request aborts OR the browser cancels this stream.
+    const disconnect = new AbortController();
+    const abortCall = () => disconnect.abort();
+    request.signal.addEventListener('abort', abortCall, { once: true });
+    if (request.signal.aborted) abortCall();
     const streamBody = new ReadableStream({
       async start(controller) {
         const send = (event, data) => {
@@ -516,8 +614,8 @@ function extractResponseUsage(completion, anthropic) {
         };
         send('stage', { stage: 'admitted', task: context?.task ?? 'map', model: wires[0]?.body?.model, provider: wires[0]?.policy?.label, maxTokens });
         try {
-          const outcome = await runWiresWithAttempts({ stream: true, emit: send });
-          const body = await finalizeResult(outcome);
+          const outcome = await runWiresWithAttempts({ stream: true, emit: send, signal: disconnect.signal });
+          const body = await finalizeResult(outcome, disconnect.signal);
           send('complete', body);
         } catch (error) {
           if (error instanceof OpenRouterError) {
@@ -528,9 +626,11 @@ function extractResponseUsage(completion, anthropic) {
             send('error', { status: 503, code: 'generation_failed', error: 'Generation could not finish. Any reserved attempt remains counted; no map was saved.' });
           }
         } finally {
+          request.signal.removeEventListener('abort', abortCall);
           try { controller.close(); } catch { /* Already closed. */ }
         }
       },
+      cancel() { abortCall(); },
     });
     return new Response(streamBody, {
       status: 200,
@@ -547,15 +647,17 @@ async function handleMapSettings(request, env, path) {
     const policies = Object.entries(mapPolicies).map(([id, build]) => [id, build(env)]);
     const shared = policies[0][1];
     let admission;
-    let budget = null;
     try { admission = await readOpenRouterAdmission(env, shared); } catch { /* Capacity is unavailable. */ }
-    try { budget = await readSharedBudget(env); } catch { /* Budget table optional until migration 0021 is applied. */ }
-    const budgetOk = !budget || budget.remaining_usd > 0;
-    const ready = Boolean(admission && shared.audience && shared.maxRequests && shared.windowValid && shared.longMaxTokens
-      && admission.attempts < shared.maxRequests && admission.unresolved < shared.maxConcurrent
-      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs)
-      && budgetOk);
-    return openRouterJSON(200, { available: ready, audience: shared.audience,
+    // `available` is capacity, which applies to every route. The shared budget concerns site-key routes only
+    // and has its own flag, so a visitor using their own key is not told generation is unavailable.
+    // The flag is false only for a budget that is used up or paused. A budget briefly held by calls in
+    // progress stays true: such a request is refused as "busy" and the browser tries again.
+    const { open: budgetOpen, budget } = await sharedBudgetStatus(env, smallestMapReserveUsd(shared));
+    const ready = Boolean(admission && shared.audience && shared.attemptLimitConfigured && shared.longMaxTokens
+      && !attemptLimitReached(shared, admission.attempts) && admission.unresolved < shared.maxConcurrent
+      && (admission.latest == null || admission.latest <= Date.now() - shared.admissionIntervalMs));
+    return openRouterJSON(200, { available: ready, shared_budget_available: budgetOpen,
+      audience: shared.audience, attempt_limit_enabled: shared.attemptLimitEnabled,
       personal: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true',
       ...(budget ? { budget } : {}),
       providers: Object.fromEntries(policies.map(([id, policy]) => [id, { enabled: policy.enabled, model: policy.model,
@@ -578,15 +680,20 @@ export async function handleOpenRouter(request, env) {
       let admission = null;
       if (policy.configured) { try { admission = await readOpenRouterAdmission(env, policy); } catch { /* Disabled readiness, no provider access. */ } }
       const enabled = policy.enabled && Boolean(admission);
-      const available = enabled && admission.attempts < policy.maxRequests && admission.unresolved < policy.maxConcurrent
+      // Every call on this route uses the site key, so it is available only if the shared budget covers one.
+      const sharedBudget = await sharedBudgetStatus(env, smallestMapReserveUsd(policy));
+      const capacity = enabled && !attemptLimitReached(policy, admission.attempts) && admission.unresolved < policy.maxConcurrent
         && (admission.latest == null || admission.latest <= Date.now() - policy.admissionIntervalMs);
-      return openRouterJSON(200, { enabled, available, configured: policy.configured, schema_ready: Boolean(admission),
+      const available = capacity && sharedBudget.usable;
+      return openRouterJSON(200, { enabled, available, shared_budget_available: sharedBudget.open,
+        configured: policy.configured, schema_ready: Boolean(admission),
         backend: policy.backend, audience: policy.audience, model: policy.model, fallback_models: policy.fallbackModels,
         provider: policy.provider, max_output_tokens: policy.maxTokens, long_max_output_tokens: policy.longMaxTokens,
-        attempt_window_hours: policy.windowMs ? policy.windowMs / 3_600_000 : null,
+        attempt_limit_enabled: policy.attemptLimitEnabled, attempt_window_hours: policy.windowMs ? policy.windowMs / 3_600_000 : null,
         message: !enabled ? 'Generation is waiting for provider, admission storage and spending-limit setup.'
-          : available ? 'Generation is available within shared attempt and token limits.'
-            : `The shared generation limit is reached (${limitText(policy)}) or another attempt is starting.` });
+          : available ? 'Generation is available.'
+            : capacity ? sharedBudget.message
+              : admissionUnavailableMessage(policy) });
     }
     if (path !== prefix + '/generate') throw new OpenRouterError(404, 'route', 'This generation endpoint does not exist.');
     if (request.method !== 'POST') throw new OpenRouterError(405, 'method', 'Use POST to generate a conversation map.');

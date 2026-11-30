@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0021-shared-usd-budget",
-  "prevId": "0021-shared-usd-budget",
+  "id": "1186b8ce-750a-45fb-b239-03125a2b25f4",
+  "prevId": "99bf290a-d08d-41a2-900a-e9ae2d1e45b2",
   "tables": {
     "lct_audio_replay_attempts": {
       "name": "lct_audio_replay_attempts",
@@ -794,57 +794,6 @@
         }
       }
     },
-    "lct_soniox_sessions": {
-      "name": "lct_soniox_sessions",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "max_session_seconds": {
-          "name": "max_session_seconds",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "lease_until": {
-          "name": "lease_until",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "lct_soniox_sessions_created_idx": {
-          "name": "lct_soniox_sessions_created_idx",
-          "columns": [
-            "created_at"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "lct_soniox_sessions_duration_check": {
-          "name": "lct_soniox_sessions_duration_check",
-          "value": "\"lct_soniox_sessions\".\"max_session_seconds\" >= 15 and \"lct_soniox_sessions\".\"max_session_seconds\" <= 900"
-        }
-      }
-    },
     "lct_shared_budget_ledger": {
       "name": "lct_shared_budget_ledger",
       "columns": {
@@ -910,7 +859,71 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "lct_shared_budget_kind_check": {
+          "name": "lct_shared_budget_kind_check",
+          "value": "\"lct_shared_budget_ledger\".\"kind\" in ('map','stt')"
+        },
+        "lct_shared_budget_reserved_check": {
+          "name": "lct_shared_budget_reserved_check",
+          "value": "\"lct_shared_budget_ledger\".\"reserved_usd\" >= 0"
+        },
+        "lct_shared_budget_actual_check": {
+          "name": "lct_shared_budget_actual_check",
+          "value": "\"lct_shared_budget_ledger\".\"actual_usd\" is null or \"lct_shared_budget_ledger\".\"actual_usd\" >= 0"
+        }
+      }
+    },
+    "lct_soniox_sessions": {
+      "name": "lct_soniox_sessions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "max_session_seconds": {
+          "name": "max_session_seconds",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "lct_soniox_sessions_created_idx": {
+          "name": "lct_soniox_sessions_created_idx",
+          "columns": [
+            "created_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "lct_soniox_sessions_duration_check": {
+          "name": "lct_soniox_sessions_duration_check",
+          "value": "\"lct_soniox_sessions\".\"max_session_seconds\" >= 15 and \"lct_soniox_sessions\".\"max_session_seconds\" <= 900"
+        }
+      }
     }
   },
   "views": {},

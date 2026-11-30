@@ -10,6 +10,10 @@ export function importFileType(file) {
   if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_IMPORT_BYTES) throw failure('needs a nonempty file no larger than 20 MiB.');
   return formats[extension];
 }
+/**
+ * Waits for `work`, a cancel, or the time limit, whichever comes first. A wait that ran out of time rejects with
+ * an error marked `timedOut`, so a caller can tell "no answer in time" from the work's own failure.
+ */
 export function importWait(work, signal, milliseconds = 15000) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -18,7 +22,7 @@ export function importWait(work, signal, milliseconds = 15000) {
       settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); handler(value);
     };
     const abort = () => finish(reject, cancelledImport());
-    const timer = setTimeout(() => finish(reject, failure('took too long. Your original file is unchanged.')), milliseconds);
+    const timer = setTimeout(() => finish(reject, Object.assign(failure('took too long. Your original file is unchanged.'), { timedOut: true })), milliseconds);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     Promise.resolve(work).then(value => finish(resolve, value), error => finish(reject, error));

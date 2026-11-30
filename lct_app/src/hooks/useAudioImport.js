@@ -2,26 +2,27 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AudioImportSession } from '../services/cloud/AudioImportSession.js';
 import { importFileType, importWait } from '../services/cloud/audioImportFile.js';
+import { audioCacheKey, hashAudioFile, isAudioCacheAvailable } from '../services/cloud/audioTranscriptCache.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
+import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
+import { GeminiFileSession } from '../services/cloud/geminiFileSession.js';
+import { OpenRouterFileSession } from '../services/cloud/openRouterFileSession.js';
+import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
+import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences.js';
+import { readEdgeConfig } from '../components/audio/edgeConfig.js';
+import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient.js';
+import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
+import { getRecordingMapStatus, generateRecordingMap, configuredMapRoutes, getOrderedMapStatus, generateOrderedRecordingMap } from '../services/cloud/openRouterClient.js';
+import { readCachedAudioTranscript, readLocalConversation } from '../services/cloud/localConversationStore.js';
+import { useConversationArchive } from './useConversationArchive.js';
+import { useCloudTask } from './useCloudTask.js';
 
+// Seconds of audio a transcript covers, from its last token; null when unknown.
 function transcriptAudioSeconds(transcript) {
   const last = transcript?.finalTokens?.at(-1);
   const ms = last?.endMs ?? last?.startMs;
   return Number.isFinite(ms) && ms > 0 ? Math.round((ms / 1000) * 10) / 10 : null;
 }
-import { audioCacheKey, hashAudioFile, isAudioCacheAvailable, readCachedAudioTranscript, writeCachedAudioTranscript } from '../services/cloud/audioTranscriptCache.js';
-import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
-import { GeminiFileSession } from '../services/cloud/geminiFileSession.js';
-import { OpenRouterFileSession } from '../services/cloud/openRouterFileSession.js';
-import { DEFAULT_M5_TAILNET_URL, M5TailnetFileSession } from '../services/cloud/m5TailnetFileSession.js';
-import { readEdgeConfig } from '../components/audio/edgeConfig.js';
-import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient.js';
-import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
-import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences';
-import { getRecordingMapStatus, generateRecordingMap, configuredMapRoutes, getOrderedMapStatus, generateOrderedRecordingMap } from '../services/cloud/openRouterClient.js';
-import { readLocalConversation } from '../services/cloud/localConversationStore.js';
-import { useConversationArchive } from './useConversationArchive.js';
-import { useCloudTask } from './useCloudTask.js';
 const empty = () => ({ finalText: '', partialText: '', finalTokens: [], partialTokens: [] });
 const BUSY_STAGES = ['preparing', 'authorizing', 'connecting', 'transcribing', 'finalizing', 'mapping'];
 
@@ -31,9 +32,10 @@ export function useAudioImport() {
   const [file, setFile] = useState(null), [consentSelection, setConsentSelection] = useState(null), [backend, setBackend] = useState('openrouter');
   const [recording, setRecording] = useState(null), [audio, setAudio] = useState(null), [transcript, setTranscript] = useState(empty);
   const [map, setMap] = useState(null), [activity, setActivity] = useState(null), [error, setError] = useState('');
+  // Says which provider failed and which one received the audio instead, and stays up after the run.
+  const [fallbackNotice, setFallbackNotice] = useState('');
+  const [nextSpeech, setNextSpeech] = useState(null);
   const [setupError, setSetupError] = useState('');
-  // nextSpeech: the provider tried if the current one fails. notice: why the last one was left.
-  const [nextSpeech, setNextSpeech] = useState(null), [notice, setNotice] = useState('');
   const [bypassCache, setBypassCache] = useState(false);
   const [capability, setCapability] = useState(null), [loading, setLoading] = useState(true), [elapsed, setElapsed] = useState(0);
   const task = useCloudTask('recording-map');
@@ -94,6 +96,8 @@ export function useAudioImport() {
     readLocalConversation(localId).then(value => {
       if (cancelled || !alive.current) return;
       if (!value) throw new Error('This import is not saved in this browser.');
+      // A notice about an earlier run does not describe a reopened conversation.
+      setFallbackNotice('');
       setRecording(value.recording); setAudio(value.audio); setTranscript(value.transcript); setMap(value.map);
       if (value.mapUnreadable) {
         const temporary = { ...value.recording, retention: 'ephemeral' };
@@ -122,7 +126,7 @@ export function useAudioImport() {
     setMapStopSignal(mapStop.current.signal); liveMapClaimed.current = false;
     const next = { id, startedAt: Date.now(), transcribe: true, retention: archive.preference,
       source: 'audio-import', originalFilename: file.name.slice(0, 240) };
-    setRecording(next); setAudio(null); setMap(null); setTranscript(empty()); setError(''); setNotice('');
+    setRecording(next); setAudio(null); setMap(null); setTranscript(empty()); setError(''); setFallbackNotice('');
     archive.begin(next, next.retention);
     navigate(next.retention === 'local' ? '/import-audio?local=' + id : '/import-audio', { replace: true });
     const valid = () => alive.current && epoch.current === generation;
@@ -138,36 +142,43 @@ export function useAudioImport() {
     };
     try {
       let words;
+      // Every provider that failed before the one that worked, said out loud in order.
+      const failures = [];
+      const providerName = id => SPEECH_PROVIDERS[id]?.name || id;
+      const failureText = () => failures.map(({ name, message }) => `${name} could not transcribe this file (${message}).`).join(' ');
       const allowLocalCache = next.retention === 'local' && isAudioCacheAvailable();
       const cacheStart = Date.now();
       const audioSha = allowLocalCache ? await hashAudioFile(file) : null;
       if (audioSha && !bypassCache) {
         for (const provider of speechProviders) {
           const cached = await readCachedAudioTranscript(audioCacheKey({ sha256: audioSha, provider, diarize: true }));
-          if (cached?.transcript?.finalTokens?.length) {
+          if (!valid() || mapStop.current?.signal.aborted) return;
+          if (cached?.finalTokens?.length) {
             const mimeType = importFileType(file);
             const upload = file.type === mimeType ? file : new File([file], file.name, { type: mimeType });
             callbacks.onAudio({ blob: upload, mimeType, complete: true, segments: [{ number: 1, blob: upload, mimeType, complete: true }] });
-            callbacks.onTranscript(cached.transcript);
-            setNotice(`Loaded cached ${SPEECH_PROVIDERS[provider]?.name || provider} transcript (skipped re-transcription).`);
+            callbacks.onTranscript(cached);
+            archive.update({ audioCacheKey: audioCacheKey({ sha256: audioSha, provider }), audioCacheTime: Date.now() });
+            setFallbackNotice(`Loaded cached ${SPEECH_PROVIDERS[provider]?.name || provider} transcript (skipped re-transcription).`);
             recordSitesCostEntry({
               provider, model: 'audio-cache', kind: 'stt', conversationId: id,
               durationMs: Date.now() - cacheStart, outcome: 'ok',
-              audioSeconds: transcriptAudioSeconds(cached.transcript), cacheHit: true,
+              audioSeconds: transcriptAudioSeconds(cached), cacheHit: true,
             });
-            words = cached.transcript;
+            words = cached;
             break;
           }
         }
       }
+      if (!valid() || mapStop.current?.signal.aborted) return;
       if (!words) for (const [index, provider] of speechProviders.entries()) {
         const key = runtime?.keys[provider];
         const session = provider === 'm5_tailnet'
           ? new M5TailnetFileSession({
               ...callbacks,
-              // The address comes from Settings or the built-in default only. A link's ?edge_url= is
-              // deliberately ignored here: any Tailscale user can publish an https://*.ts.net host, so a
-              // crafted link could otherwise send this audio and the saved token somewhere else.
+              // Settings is the one place this address is chosen, and it shows the build default when
+              // empty, so the address used is the one on screen. An `edge_url` stored by an old link
+              // (for live recording) never redirects file imports.
               url: runtime?.preferences?.m5TailnetUrl || DEFAULT_M5_TAILNET_URL,
               token: key || edgeConfig.token,
               diarize: true,
@@ -181,29 +192,44 @@ export function useAudioImport() {
                 : new AudioImportSession({ ...callbacks,
               ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
         current.current = session;
-        const following = speechProviders[index + 1] || null;
-        setNextSpeech(following);
+        // OpenRouter is a router, so its ledger row names the model that received the audio. The other speech
+        // providers' rows keep the provider's own name.
+        const sttModel = provider === 'openrouter' ? session.model : provider;
+        setNextSpeech(speechProviders[index + 1] || null);
         const sttStart = Date.now();
         try {
           words = await session.start({ file, maxSessionSeconds: capability?.max_session_seconds });
           recordSitesCostEntry({
-            provider, model: provider, kind: 'stt', conversationId: id,
+            provider, model: sttModel, kind: 'stt', conversationId: id,
             durationMs: Date.now() - sttStart, outcome: 'ok',
             audioSeconds: transcriptAudioSeconds(words),
           });
-          if (audioSha && allowLocalCache && words?.finalTokens?.length) {
-            void writeCachedAudioTranscript(audioCacheKey({ sha256: audioSha, provider, diarize: true }), { transcript: words, provider });
+          if (failures.length && valid()) setFallbackNotice(`${failureText()} It was transcribed by ${providerName(provider)} instead, the next provider in the order you agreed to.`);
+          if (valid() && audioSha && words?.finalTokens?.length) {
+            archive.update({ transcript: words, audioCacheKey: audioCacheKey({ sha256: audioSha, provider }), audioCacheTime: Date.now() });
           }
           break;
         } catch (error) {
           if (error?.name !== 'AbortError') {
             recordSitesCostEntry({
-              provider, model: provider, kind: 'stt', conversationId: id,
+              provider, model: sttModel, kind: 'stt', conversationId: id,
               durationMs: Date.now() - sttStart, outcome: 'error', errorCode: error?.reason || 'stt_failed',
             });
           }
-          if (!valid() || mapStop.current?.signal.aborted || !error.canTryNext || index === speechProviders.length - 1) throw error;
-          setNotice(`${error.message} Trying ${SPEECH_PROVIDERS[following].name} instead.`);
+          if (!valid() || mapStop.current?.signal.aborted || !error.canTryNext || index === speechProviders.length - 1) {
+            // The run ends here: replace "Trying X next" with what happened to X (its error shows below).
+            if (failures.length && valid()) {
+              // Only the user's Stop aborts mapStop; a provider's own timeout abort is a failure, not a stop.
+              const stopped = Boolean(mapStop.current?.signal.aborted);
+              setFallbackNotice(stopped
+                ? `${failureText()} The import was stopped before ${providerName(provider)} finished, so it may have received part or all of the audio.`
+                : `${failureText()} ${providerName(provider)} was tried next and could not transcribe it either.`);
+            }
+            throw error;
+          }
+          console.warn(`[useAudioImport] ${provider} failed; trying ${speechProviders[index + 1]}:`, error);
+          failures.push({ name: providerName(provider), message: String(error.message || error).replace(/\.$/, '') });
+          setFallbackNotice(`${failureText()} Trying ${providerName(speechProviders[index + 1])} next, the next provider in the order you agreed to.`);
         }
       }
       if (!valid()) return;
@@ -245,13 +271,14 @@ export function useAudioImport() {
     } finally { running.current = false; }
   }
   function cancel() { current.current?.cancel(); mapStop.current?.abort(); task.cancel(); }
-  // While a provider with a deadline is working: seconds left, and the provider that follows it.
-  // `elapsed` re-renders this every second while busy.
+  function skip() { current.current?.skip?.(); }
   const wait = busy && Number.isFinite(activity?.deadlineAt) ? {
     secondsLeft: Math.max(0, Math.ceil((activity.deadlineAt - Date.now()) / 1000)),
-    next: activity.skippable && nextSpeech ? SPEECH_PROVIDERS[nextSpeech].name : null,
+    next: activity.skippable && nextSpeech ? SPEECH_PROVIDERS[nextSpeech]?.name : null,
   } : null;
-  function skip() { current.current?.skip?.(); }
-  return { archive, file, setFile, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map,
-    mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, notice, skip, error: error || (speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
+  // A notice about an earlier run does not describe a newly chosen file.
+  const chooseFile = useCallback(value => { setFallbackNotice(''); setFile(value); }, []);
+  return { archive, file, setFile: chooseFile, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
+    mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, skip,
+    error: error || (speechProviders.length ? '' : setupError), capability, speechProviders, mapRoutes, check, start, cancel };
 }

@@ -1,34 +1,27 @@
 // Test intent:
-// - Posts audio files directly from the browser to the owner's HTTPS *.ts.net M5 STT server
+// - Posts audio files directly from the browser to the owner's HTTPS tailnet M5 STT server
 //   with diarization enabled and parses timed speaker segments into canonical finalTokens.
-// - Rejects non-HTTPS or non-tailnet URLs.
+// - Rejects non-HTTPS URLs and hosts outside the build's own tailnet (services/tailnetEndpoint.js).
 // - Marks network/unreachable errors with canTryNext=true so Sites falls back cleanly to Soniox
 //   when the browser is off-tailnet.
 // - Checks /health before uploading, so an unreachable or blocked server fails in seconds
 //   and nothing is sent to it.
 // - Allows a wait scaled to the audio's length, publishes the deadline with the stage, and
 //   names the reason it stopped: health check, timeout, dropped connection, bad reply, skipped.
-// - Fails closed: an address that is not HTTPS *.ts.net is refused, never swapped for the default;
+// - Fails closed for an address outside the configured tailnet;
 //   a health reply that is not JSON does not count as the speech server; redirects are refused.
+// - A passage a diarized reply leaves without a speaker is marked as not identified, never 'Speaker 1'
+//   (FluidAudio's own first speaker is "1"). Diarization intervals keep speaker 0 as "0" and drop any
+//   interval with no speaker instead of crediting it to "1".
+// - A reply that names nobody at all is 'Speaker 1' for a file import. A caller that asked for speakers for
+//   one part of a longer recording (the live session) has it marked as not identified instead.
 
 import { importAudioSeconds, importFileType } from './audioImportFile.js';
+import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 
-export const DEFAULT_M5_TAILNET_URL = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions';
-
-export function isAllowedTailnetUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return false;
-  try {
-    const parsed = new URL(value.trim());
-    return (
-      parsed.protocol === 'https:' &&
-      !parsed.username &&
-      !parsed.password &&
-      /^[a-z0-9-]+(\.[a-z0-9-]+)+\.ts\.net$/.test(parsed.hostname.toLowerCase())
-    );
-  } catch {
-    return false;
-  }
-}
+export { isAllowedTailnetUrl };
+export const DEFAULT_M5_TAILNET_URL = DEFAULT_TAILNET_STT_URL;
 
 export const M5_DEFAULT_LIMIT_MS = 180_000;
 
@@ -52,7 +45,7 @@ function m5Failure(reason, message, cause) {
 
 function healthFailure(health) {
   if (health.status === 'invalid') {
-    return m5Failure('invalid_url', 'The M5 Tailnet STT address is not an HTTPS *.ts.net address. Your audio was not sent to it.');
+    return m5Failure('invalid_url', 'The M5 Tailnet STT address must use HTTPS on the configured tailnet. Your audio was not sent to it.');
   }
   if (health.status === 'bad_reply') {
     return m5Failure('health_bad_reply',
@@ -71,11 +64,11 @@ function healthFailure(health) {
 }
 
 export async function probeM5TailnetEndpoint(url = DEFAULT_M5_TAILNET_URL, { token = '', timeoutMs = 8000, signal } = {}) {
-  const trimmed = typeof url === 'string' && url.trim() ? url.trim() : DEFAULT_M5_TAILNET_URL;
-  if (!isAllowedTailnetUrl(trimmed)) {
-    return { ok: false, status: 'invalid', message: 'Enter an HTTPS *.ts.net endpoint URL.' };
+  const endpoint = normalizeTailnetUrl(typeof url === 'string' && url.trim() ? url : DEFAULT_M5_TAILNET_URL);
+  if (!endpoint) {
+    return { ok: false, status: 'invalid', message: 'Enter an HTTPS endpoint on the configured tailnet.' };
   }
-  const healthUrl = new URL('/health', new URL(trimmed).origin).toString();
+  const healthUrl = new URL('/health', new URL(endpoint).origin).toString();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const relay = () => controller.abort();
@@ -149,14 +142,49 @@ export async function probeM5TailnetEndpoint(url = DEFAULT_M5_TAILNET_URL, { tok
   }
 }
 
-export function parseM5Segments(payload) {
+// A time in seconds, or NaN. Number() alone reads null, '' and false as 0, which would turn a missing start into
+// "from the beginning" and credit a speaker with time nobody said was theirs.
+const seconds = value => (typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN);
+
+// A diarizer may place its first frame slightly before zero. Anything earlier is a sentinel or a fault, not a time.
+const EARLY_START_SECONDS = 0.5;
+const intervalStart = value => { const start = seconds(value); return start >= -EARLY_START_SECONDS ? Math.max(0, start) : NaN; };
+
+/**
+ * The diarization intervals a reply can be trusted for: each names a speaker (numeric 0 stays "0") and has a real
+ * time range inside the recording (a start a little before zero is held at zero). Shared by the transcript (whether the reply is diarized) and the session (the intervals it keeps),
+ * so the two cannot disagree. An interval with no speaker cannot say who held the floor; calling it "1" would
+ * credit a real speaker.
+ */
+export function diarizationIntervals(payload) {
+  if (!Array.isArray(payload?.diarization)) return [];
+  return payload.diarization
+    .map(d => ({ speaker: normalizeSpeakerId(d?.speaker), start: intervalStart(d?.start), end: seconds(d?.end) }))
+    .filter(d => d.speaker && Number.isFinite(d.start) && Number.isFinite(d.end) && d.end > d.start);
+}
+
+const segmentSpeaker = row => [row?.speaker, row?.speaker_id, row?.speaker_label].map(normalizeSpeakerId).find(Boolean) || '';
+
+/**
+ * The passages of one reply. `diarizationRequested` is for a caller that asked for speakers and whose reply
+ * is one part of a longer recording (the live session): there a reply that names nobody has identified
+ * nobody, and 'Speaker 1' would be shown as the recording's tracked speaker "1". A file import does not pass it.
+ */
+export function parseM5Segments(payload, { diarizationRequested = false } = {}) {
   const rawSegments = Array.isArray(payload?.segments) ? payload.segments : [];
+  // A diarized reply that leaves a passage without a speaker has not identified who said it. 'Speaker 1'
+  // would credit FluidAudio's real speaker "1", or add a third speaker beside "1" and "2". Only a reply
+  // with no speaker labels at all is one speaker throughout, and only when its caller did not ask for speakers.
+  // Only intervals the session keeps count (diarizationIntervals), so the two cannot disagree.
+  const diarized = rawSegments.some(row => segmentSpeaker(row)) || diarizationIntervals(payload).length > 0;
+  const nobodyNamed = diarizationRequested ? UNATTRIBUTED_SPEAKER : 'Speaker 1';
+  const unlabelled = diarized ? UNATTRIBUTED_SPEAKER : nobodyNamed;
   const timed = rawSegments
     .filter(row => row && typeof row.text === 'string' && row.text.trim())
     .map((row, index) => {
       const start = Number.isFinite(Number(row.start)) && Number(row.start) >= 0 ? Number(row.start) : 0;
       const end = Number.isFinite(Number(row.end)) && Number(row.end) >= start ? Number(row.end) : start;
-      const speaker = String(row.speaker || row.speaker_id || row.speaker_label || 'Speaker 1').trim() || 'Speaker 1';
+      const speaker = segmentSpeaker(row) || unlabelled;
       return {
         text: (index ? '\n' : '') + row.text.trim(),
         speaker,
@@ -167,16 +195,16 @@ export function parseM5Segments(payload) {
   if (timed.length) return timed;
   const fallbackText = typeof payload?.text === 'string' ? payload.text.trim() : '';
   if (!fallbackText) return [];
-  return [{ text: fallbackText, speaker: 'Speaker 1', startMs: 0, endMs: 0 }];
+  // The same rule as for a timed passage (main, #290): a reply that was diarized has not said who spoke this
+  // text; one that names nobody at all follows what its caller asked for.
+  return [{ text: fallbackText, speaker: unlabelled, startMs: 0, endMs: 0 }];
 }
 
 export class M5TailnetFileSession {
   constructor({ url = DEFAULT_M5_TAILNET_URL, token = '', diarize = true, onStage, onAudio, onTranscript,
     readSeconds = importAudioSeconds } = {}) {
     Object.assign(this, {
-      // An empty address means the default. A filled-in address that is not allowed is kept as it is,
-      // so the health check refuses it; it is never swapped for a different host.
-      url: typeof url === 'string' && url.trim() ? url.trim() : DEFAULT_M5_TAILNET_URL,
+      url: typeof url === 'string' && url.trim() ? (normalizeTailnetUrl(url) || url.trim()) : DEFAULT_M5_TAILNET_URL,
       token: typeof token === 'string' ? token.trim() : '',
       diarize,
       onStage,
@@ -259,15 +287,7 @@ export class M5TailnetFileSession {
       }
       const finalTokens = parseM5Segments(payload);
       if (!finalTokens.length) throw new Error('M5 Tailnet STT returned no usable speech passages. Your original audio is preserved.');
-      const diarization = Array.isArray(payload?.diarization)
-        ? payload.diarization
-            .filter(d => d && Number.isFinite(Number(d.start)) && Number.isFinite(Number(d.end)) && Number(d.end) > Number(d.start))
-            .map(d => ({
-              speaker: String(d.speaker || '1'),
-              start: Number(d.start),
-              end: Number(d.end),
-            }))
-        : [];
+      const diarization = diarizationIntervals(payload);
       const transcript = {
         finalTokens,
         finalText: finalTokens.map(token => token.text).join(''),
