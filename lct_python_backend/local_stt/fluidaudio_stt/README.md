@@ -181,6 +181,51 @@ have.
 Health responses use `Cache-Control: no-store` so an origin or a model-loading
 state on an earlier request cannot determine what a later health check sees.
 
+## Live slices: text from a second server
+
+Parakeet returns no text, or drops the opening words, for a short clip that begins
+mid-sentence. A live recording is uploaded as exactly such clips (~6 s each), so on
+its own this server loses part of a live transcript and still answers 200. Whole
+files are not affected.
+
+Set `FLUIDAUDIO_STT_LIVE_TEXT_URL` to another OpenAI-style transcription endpoint
+(on the M5: the whisper server, `http://127.0.0.1:5095/v1/audio/transcriptions`) and
+uploads marked `live_slice=true` take their **text** from it. This server still does
+the diarization and speaker tracking, and assigns speakers to the other server's
+words by time.
+
+- Unset: off, and every upload is transcribed by Parakeet as before.
+- Set to something that is not an http(s) address: the server refuses to start.
+- The second server busy (503), down, slower than 15 s for the whole exchange,
+  replying with something unreadable, or replying with no words where Parakeet
+  heard some: that slice uses Parakeet's text. Parakeet runs for every slice anyway.
+- After a reply that ran past the 15 s limit the second server is treated as
+  wedged and not asked for 60 s, so a recording loses 15 s once rather than on
+  every slice.
+- `/health` reports `"live_text": "configured" | "off"` (configured, not reachable).
+- Each transcription reply names what produced its text: `_text_engine`,
+  `_text_model`, and `_text_fallback` (`null`, or `busy` / `unreachable` /
+  `http_<code>` / `malformed_reply` / `empty_reply` / `timeout` /
+  `paused_after_timeout` / `not_converted`). `_engine` is always this server.
+- The second server is only ever given a WAV this server converted, never the
+  uploaded bytes: it runs ffmpeg without the restrictions used here. An upload
+  ffmpeg will not read as plain audio is refused (415); one that only CoreAudio
+  could read, because ffmpeg is missing or stuck, uses Parakeet's text
+  (`not_converted`). `scripts/check_forwarding.py <binary> <work dir>` checks this.
+- A `language` form field is forwarded to the second server as its primary code
+  (`en` for `en-US`); anything that is not a language code is not forwarded.
+- The second server takes one request at a time on the M5, so another job using
+  it makes live slices fall back for as long as that job runs.
+
+`python3 scripts/check_live_text.py` (after `swift build -c release`) checks all of
+the above through HTTP, with a stand-in second server and a scratch copy of the
+binary on free loopback ports. It does not touch the installed service.
+
+Measured 2026-11-29 on six synthetic recordings (467 s, 1,201 scripted words) cut
+into 6 s slices, 79 of which held at least 2 s of speech: Parakeet alone recovered
+75% of the scripted words and returned no text for 6 slices; the whisper server
+recovered 92% and returned text for all 79. Real voices were not measured.
+
 ## Build
 
 ```sh

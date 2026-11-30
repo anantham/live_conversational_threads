@@ -21,6 +21,12 @@
 // - With diarization, a passage whose reply names no speaker for it is marked as not identified, never
 //   'Speaker 1', which the panel shows exactly like the tracked speaker "1". The marker takes no prefix: it
 //   is one id in every slice and tracker, and the dynamics view recognises it by that exact id.
+// - Every upload is marked `live_slice`, so the server can take a slice's text from an engine that copes
+//   with clips starting mid-sentence (Parakeet returns nothing for some of them).
+// - A slice the server heard speech in (its diarization) but returned no text for is not dropped
+//   silently: it is retried at Stop, and stays a gap if it is still empty. The diarization is the
+//   only evidence of speech in a reply, so with speaker labels off an empty slice cannot be told from
+//   a quiet one and is not reported.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
@@ -38,6 +44,25 @@ const RECORDER_STOP_MS = 5000;
 // it hangs or cannot be reached.
 export const M5_FINALIZE_MS = 20_000;
 const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
+// An empty reply counts as lost speech only when the server's diarizer heard at least this much talking
+// in the slice. Below it, a cough or a one-word reply would be reported as a gap.
+const UNTRANSCRIBED_SPEECH_SECONDS = 2;
+
+/** Seconds of the slice in which the server's diarizer heard anyone speaking; overlapping speakers count once. */
+function diarizedSpeechSeconds(payload) {
+  const spans = (Array.isArray(payload?.diarization) ? payload.diarization : [])
+    .map(span => [span?.start, span?.end])
+    // Number.isFinite is false for null and for strings; Number(null) would read as 0 s.
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0, coveredTo = -Infinity;
+  for (const [start, end] of spans) {
+    if (end <= coveredTo) continue;
+    total += end - Math.max(start, coveredTo);
+    coveredTo = end;
+  }
+  return total;
+}
 
 function pickMimeType() {
   if (typeof MediaRecorder?.isTypeSupported !== 'function') return 'audio/webm';
@@ -245,6 +270,7 @@ export class M5TailnetLiveSession {
       const form = new FormData();
       form.append('file', slice.blob, `slice-${slice.number}.${extensionForMime(slice.mimeType)}`);
       form.append('response_format', 'verbose_json');
+      form.append('live_slice', 'true');
       if (this.diarize) {
         form.append('diarize', 'true');
         if (this.sessionId) form.append('session_id', this.sessionId);
@@ -256,7 +282,20 @@ export class M5TailnetLiveSession {
       if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
       // When speakers were asked for, a reply that names nobody is a passage nobody was identified for.
       const passages = parseM5Segments(payload, { diarizationRequested: Boolean(this.diarize) });
-      this.untranscribed.delete(slice);
+      const heardSpeech = diarizedSpeechSeconds(payload) >= UNTRANSCRIBED_SPEECH_SECONDS;
+      // A slice already found to hold speech stays that way: its retry may come back without
+      // diarization, and an empty retry is then still a gap.
+      const lostSpeech = !passages.length && (heardSpeech || slice.heldSpeech);
+      if (lostSpeech && !retry) {
+        // People were talking and no words came back. Try once more at Stop, quietly: the recording is
+        // fine and the retry may succeed (the server's better engine may only have been busy). The
+        // slice is not finished yet, so it is not counted as completed until the retry answers.
+        slice.heldSpeech = true;
+        this.failedSlices.push(slice);
+        return;
+      }
+      // An empty retry of speech stays untranscribed, so it is reported as a gap when the recording finishes.
+      if (!lostSpeech) this.untranscribed.delete(slice);
       this.chunksCompleted += 1;
       this.addPassages(passages, slice, {
         sessionTracked: payload?._session_tracked === true,
@@ -395,7 +434,10 @@ export class M5TailnetLiveSession {
   /** Waits for the queued uploads, then retries each failed slice once. */
   async drainUploads() {
     await this.uploadQueue;
-    for (const slice of this.failedSlices.splice(0)) await this.transcribeSlice(slice, { retry: true });
+    // Failed uploads first. Audio that diarizes as speech but has no words (music, a television) queues every
+    // slice here, and those retries must not use up the time Stop has for audio the server never answered.
+    const again = this.failedSlices.splice(0).sort((a, b) => Boolean(a.heldSpeech) - Boolean(b.heldSpeech));
+    for (const slice of again) await this.transcribeSlice(slice, { retry: true });
   }
 
   cancel() {
