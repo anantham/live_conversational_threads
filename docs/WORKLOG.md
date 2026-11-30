@@ -1,3 +1,13 @@
+## 2026-12-01 04:16 IST — Outside review of #312 by a free model, its fixes, and `main` `3ab35055`
+
+Owner: "Yes, review it" (Particle, `particle-ai/particle-1:free`, code only, the private host masked, zero cost). Packets, replies and the pass mark, written before any run, are in the session's notes folder (`pr312-review`). Reviewed: `32375894`.
+
+- **The planted-bug test is met:** all four planted bugs caught, in 7 of 7 replies (one of the eight never got through the rate limit); two replies on the real code. Judged by the session that wrote the code.
+- **Seven findings were real and are fixed** (`1dfe64ca`), each with a test that failed first: audio that comes back after the microphone interrupted it was shown with a released address, or stayed on preparing or failed; the viewer could return a released address on coming back to a conversation (older than this branch); a single part that does not start at 0 played from the wrong place; slices of unknown place played although one was cut short; play pressed for one note could start under another; a passage already shown was brought back on expanding the transcript; a mark stayed for the next imported file.
+- **Not real, checked in the source:** the graph view passing a function (React calls it; tested), a passage at 0:00 without buttons (tested), short older stretches "ignoring the pause" (transcript time does not count pauses), `audio.complete` on the recording page (it is false while paused, when every part is complete). **Known and kept:** no audio for a meeting; following stays off after a jump until the reader scrolls.
+- The fixes themselves have had no review. `main` `3ab35055` (#306, #308) merged clean, so this branch no longer contains another open PR.
+- Checked: full suite three times, 3434 of 3435 (`publicDrive`: the sandbox refuses a local port); 44 of 44 Sites browser tests; lint 0 errors; app build ok. 109 deliberate breaks: each fails a test, except one that changes nothing (the new guard covers it). Two passed the first version of these tests.
+
 ## 2026-12-01 00:46 IST — A note leads to its words, its line in the transcript and its audio (`feat/note-to-audio`)
 
 Owner: "whenever I'm clicking on any of notes, it's not letting me see the corresponding part of the audio … We can see the raw data that led to it and quickly navigate." Intent: `tests/intent/note-to-audio.md`. Built on #306 (its head `7178f52d` is merged in), whose joiner makes one seekable file of many parts.

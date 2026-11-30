@@ -149,8 +149,10 @@ describe('playing', () => {
     await render({ audio, node: { ...node(u(1)), id: 'other' } }); await act(async () => ready());
     expect(played).toEqual([]);
     await click('Play from 0:00'); expect(played).toEqual([0]);
-    await render({ audio, node: { ...node(u(1)), id: 'other' }, range: { utteranceId: u(1) } });
-    expect(played).toEqual([0]);
+    const other = { ...audio }, both = node(u(2), u(1));
+    await render({ audio: other, node: both }); await click('Play from 0:10');
+    await render({ audio: other, node: both, range: { utteranceId: u(1) } });
+    await act(async () => ready()); expect(played).toEqual([0]);
   });
   it('says so when the parts cannot be joined, and keeps the words', async () => {
     prepare.mockResolvedValue(null);
