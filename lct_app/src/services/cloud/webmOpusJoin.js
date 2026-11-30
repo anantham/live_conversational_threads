@@ -73,6 +73,9 @@ export function opusPacketMs(packet) {
 export function readWebmOpus(bytes) {
   const header = elementAt(bytes, 0);
   if (header?.id !== ID.EBML) refuse('it is not a WebM recording');
+  // Stopped within about 50 ms, Chrome writes the header and the space it had reserved, all zeros: nothing was recorded.
+  const rest = bytes.subarray(header.start + header.size);
+  if (rest.length && rest.every(byte => byte === 0)) return { track: null, packets: [], cutShort: false, empty: true };
   let track = null, scale = 1, cluster = null, opened = false, cutShort = false;
   const packets = [];
   for (let at = 0; at < bytes.length;) {
@@ -127,8 +130,8 @@ export async function joinWebmOpus(parts, { keepGoing = () => true } = {}) {
   const bodies = [], cues = [], starts = [];
   for (const part of parts) {
     if (!keepGoing()) throw Object.assign(new Error('Stopped.'), { code: 'stopped' });
-    const { track, packets, cutShort: ended } = readWebmOpus(new Uint8Array(await part.arrayBuffer()));
-    cutShort ||= ended || !packets.length;
+    const { track, packets, cutShort: ended, empty } = readWebmOpus(new Uint8Array(await part.arrayBuffer()));
+    cutShort ||= ended || (!packets.length && !empty);
     starts.push(offset);
     if (!packets.length) continue;
     if (first && track.key !== first.key) refuse('its parts were recorded with different settings');

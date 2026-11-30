@@ -114,6 +114,19 @@ test('slices of a live recording come out as one file that plays through, in ord
   await site.expectClean();
 });
 
+test('a last slice stopped too soon to hold audio does not turn the recording into a zip', async ({ page }) => {
+  const site = await mockSiteApi(page, status);
+  await page.goto('/privacy');
+  const slices = [...await record(page, [300, 600], 700), ...await record(page, [900], 0)];
+  expect(slices[2].length).toBeLessThan(300);
+  await saveRecording(page, slices.map((bytes, i) => ({ number: i + 1, bytes, complete: true })));
+  await explore(page);
+  const [name] = await downloaded(page, () => page.getByRole('button', { name: 'Download audio', exact: true }).click());
+  expect(name).toBe(`recording-${ID}.webm`);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await site.expectClean();
+});
+
 test('parts that cannot be joined come whole in one zip, and the bar says so', async ({ page }) => {
   const site = await mockSiteApi(page, status);
   await saveRecording(page, [part(1, 'not a recording 1'), part(2, 'not a recording 2', false)]);

@@ -145,6 +145,16 @@ describe('joining', () => {
     const empty = await join([part(1), live()]);
     expect([empty.cutShort, empty.ms]).toEqual([true, 180]);
   });
+  it('a sliver that holds no audio (Stop just after a cut) neither blocks the join nor counts as cut short', async () => {
+    // Byte for byte what Chrome 158 stores when a recorder is stopped within about 50 ms.
+    const sliver = [...id('1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102'), ...new Array(74).fill(0)];
+    expect(sliver).toHaveLength(110);
+    const last = await join([part(1), sliver]); expect([last.ms, last.cutShort]).toEqual([180, false]);
+    const first = await join([sliver, part(1), sliver, part(11)]); expect(summary(readWebmOpus(first.bytes)).map(([, fill]) => fill)).toEqual([1, 2, 3, 11, 12, 13]);
+    expect((await join([part(1), live(openCluster(0, block(0, 1), block(60, 2))).slice(0, -3), sliver])).cutShort).toBe(true);
+    await refused(join([sliver, sliver]));
+    await refused(join([part(1), [...sliver.slice(0, -1), 1]])); // anything else after the header is damage
+  });
   it('refuses parts with different settings, but not a different random track id', async () => {
     const with_ = options => [...head, ...open('18538067', info(), tracks(track(options)), cluster(0, block(0, 1, { number: options.number || 1 })))];
     await expect(join([with_({ uid: 1 }), with_({ uid: 2 })])).resolves.toMatchObject({ ms: 120 });
