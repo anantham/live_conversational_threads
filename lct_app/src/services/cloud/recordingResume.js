@@ -69,7 +69,8 @@ export function savedRecording(value) {
 /** How many parts of a finished recording have no words: it is not complete while there are any. */
 export function partsWithoutWords(value) {
   const info = readInfo(value?.resume);
-  return info ? info.gaps + info.pending.length : 0;
+  const here = new Set((value?.audio?.segments || []).map(part => part.number));
+  return info ? info.gaps + info.pending.filter(part => here.has(part.number)).length : 0;
 }
 
 export function clock(ms) {

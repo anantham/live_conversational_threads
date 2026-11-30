@@ -15,6 +15,7 @@ export class CloudConversationSession {
     this.segmentNumber = 0;
     this.gaps = 0;
     this.otherMs = 0;
+    this.ending = false;
     this.pending = [];
     this.speakers = null;
     if (resumeFrom) {
@@ -58,7 +59,7 @@ export class CloudConversationSession {
     const remaining = Math.floor(this.options.maxSessionSeconds - (this.usedMs - this.otherMs) / 1000);
     if (remaining < (this.options.transcribe ? 15 : 1)) {
       // Resuming a saved recording must not end it: nothing has been recorded, and it can be finished as it is.
-      if (this.resumed && this.state === 'idle') throw new Error('This conversation has reached the duration limit of this transcription service, so it was not resumed. Your recording is kept. You can finish it.');
+      if ((this.resumed && this.state === 'idle') || this.pending.length) throw new Error('This conversation has reached the duration limit of this transcription service, so it was not resumed. Your recording is kept. You can finish it.');
       this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation duration limit reached. Download or save your conversation.' });
       return;
     }
@@ -82,6 +83,9 @@ export class CloudConversationSession {
           this.usedMs += Math.max(0, Date.now() - this.captureStarted);
           this.captureStarted = null;
         }
+        // While earlier parts can still get their words, only a person ends the conversation, not the time limit.
+        const keep = value.stage === 'stopped' && this.pending.length > 0 && !this.ending;
+        if (keep && !this.pauseRequested) value = { ...value, stage: 'paused', message: 'Paused: the time limit of this transcription service was reached. Microphone off.' };
         if (value.stage === 'stopped' && this.pauseRequested) value = { ...value, stage: 'paused', message: 'Paused. Microphone off. Resume to continue this conversation.' };
         // The open microphone, for a level display only. Every stage outside capture reports it closed.
         this.callbacks.onMicStream?.(['authorizing', 'connecting', 'recording'].includes(value.stage) ? next.mediaStream || null : null);
@@ -134,6 +138,7 @@ export class CloudConversationSession {
     if (this.pending.length && !await accept(this.pending.length)) return false;
     this.options = options;
     this.emitAudio();
+    this.callbacks.onTranscript?.(this.transcript); // words that were never confirmed are words of the finished recording
     this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation complete.' });
     return true;
   }
@@ -141,8 +146,11 @@ export class CloudConversationSession {
     if (this.state !== 'paused') return Promise.resolve();
     return this.beginSegment();
   }
+  /** How many earlier parts have no words, which stopping would make final. */
+  waitingParts() { return this.pending.length; }
   stop() {
     this.pauseRequested = false;
+    this.ending = true;
     if (this.state === 'paused') {
       this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation complete.' });
       return Promise.resolve();

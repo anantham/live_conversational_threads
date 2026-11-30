@@ -8,7 +8,7 @@ vi.hoisted(() => { vi.stubEnv('VITE_STT_EDGE_URL', 'https://box.tail4741ad.ts.ne
 const fixture = vi.hoisted(() => ({ saved: null, writes: [], made: [], fail: {}, map: null, left: 0 }));
 vi.mock('../services/cloud/localConversationStore.js', () => ({
   readLocalConversation: async () => { const value = fixture.saved; await fixture.reading; return value; },
-  saveLocalConversation: async snapshot => { if (fixture.refuse) throw new Error('full'); fixture.writes.push(snapshot); fixture.saved = { ...fixture.saved, ...snapshot, revision: `r${fixture.writes.length}`, audio: fixture.saved?.audio ?? null }; return fixture.saved.revision; },
+  saveLocalConversation: async (snapshot, chunks = []) => { if (fixture.refuse) throw new Error('full'); fixture.chunks.push(...chunks); fixture.writes.push(snapshot); fixture.saved = { ...fixture.saved, ...snapshot, revision: `r${fixture.writes.length}`, audio: fixture.saved?.audio ?? null }; return fixture.saved.revision; },
 }));
 vi.mock('../components/recording/RecordingConversationMap.jsx', async importOriginal => { const { default: Real } = await importOriginal(); return { default: props => { fixture.map = props; return fixture.realMap ? <Real {...props} /> : null; } }; });
 vi.mock('../components/recording/ConversationServiceStatus.jsx', () => ({ default: () => null }));
@@ -18,14 +18,17 @@ const engine = kind => class {
   resumeInfo() { return this.info || { v: 1, provider: kind === 'm5' ? 'm5_tailnet' : 'soniox', elapsedMs: 20_000, segment: 2, base: 0, gaps: 0, pending: this.pending || [], speakers: null }; }
   async start(options) {
     this.calls.push(['start', options]); this.state = 'microphone'; this.onStage({ stage: 'microphone', startedAt: 1 });
+    if (fixture.prompt) { await fixture.prompt; return; }
     if (fixture.stopEarly) { this.state = 'cancelled'; this.onStage({ stage: 'cancelled', startedAt: 1 }); return; }
     if (fixture.fail[kind]) { this.state = 'error'; this.onStage({ stage: 'error', startedAt: 1 }); throw Object.assign(new Error(`${kind} failed`), { canTryNext: kind === 'm5' }); }
     this.state = 'recording'; this.onStage({ stage: 'recording', startedAt: 1 });
   }
-  async stop() { this.calls.push(['stop']); this.onStage({ stage: 'stopped', startedAt: 1 }); }
-  leave() { this.calls.push(['leave']); return Promise.resolve().then(() => { this.onAudioChunk({ segment: 9, index: 0, blob: new Blob(['late']), mimeType: 'audio/webm' }); this.onStage({ stage: 'paused', startedAt: 1 }); }); }
+  waitingParts() { return fixture.waiting; }
+  async pause() { this.calls.push(['pause']); this.onStage({ stage: 'paused', startedAt: 1 }); }
+  async stop() { this.calls.push(['stop']); if (this.state === 'microphone') { this.state = 'cancelled'; this.onStage({ stage: 'cancelled', startedAt: 1 }); return; } this.onStage({ stage: 'stopped', startedAt: 1 }); }
+  leave() { this.calls.push(['leave']); return Promise.resolve(fixture.gone).then(() => { this.onAudioChunk({ segment: 9, index: 0, blob: new Blob(['late']), mimeType: 'audio/webm' }); this.onStage({ stage: 'paused', startedAt: 1 }); }); }
   cancel() { this.calls.push(['cancel']); }
-  async fillSaved() { this.calls.push(['fill']); await fixture.hold; if (fixture.fail.fill) throw new Error('cannot be reached'); this.pending = []; this.onTranscript({ finalTokens: [{ text: 'Filled.', startMs: 0, endMs: 1 }], partialTokens: [], finalText: 'Filled.', partialText: '' }); return 0; }
+  async fillSaved() { this.calls.push(['fill']); if (fixture.flaky) this.onFailure(Object.assign(new Error('flaky, retrying'), { recoverable: true })); await fixture.hold; if (fixture.fail.fill) throw new Error('cannot be reached'); this.pending = []; this.onTranscript({ finalTokens: [{ text: 'Filled.', startMs: 0, endMs: 1 }], partialTokens: [], finalText: 'Filled.', partialText: '' }); return 0; }
   async finishSaved(options) { this.calls.push(['finish', { transcribe: options.transcribe }]); await fixture.hold; if (fixture.left && !await options.accept(fixture.left)) return false; this.state = 'stopped'; this.onStage({ stage: 'stopped', startedAt: 1 }); return true; }
 };
 vi.mock('../services/cloud/m5TailnetLiveSession.js', () => ({ M5TailnetLiveSession: class { constructor(o) { return new (engine('m5'))(o); } } }));
@@ -44,7 +47,7 @@ let root, host, soniox;
 const methods = Object.fromEntries(['showModal', 'close'].map(name => [name, Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name)]));
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); soniox = true;
-  Object.assign(fixture, { saved: record(), writes: [], made: [], fail: {}, map: null, realMap: false, hold: null, left: 0, reading: null, stopEarly: false });
+  Object.assign(fixture, { saved: record(), refuse: false, chunks: [], writes: [], made: [], fail: {}, map: null, waiting: 0, gone: null, realMap: false, hold: null, left: 0, reading: null, stopEarly: false, prompt: null, flaky: false });
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true; } });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value() { this.open = false; } });
   const NativeURL = globalThis.URL;
@@ -104,6 +107,12 @@ describe('opening', () => {
     await act(async () => { grant(); await new Promise(resolve => setTimeout(resolve, 20)); });
     expect(host.textContent).toContain('Paused · 0:30 saved'); expect(button('Resume recording')).toBeTruthy();
     expect(asked).toEqual([[`lct-recording:${ID}`, true], [`lct-recording:${ID}`, undefined]]);
+  });
+  it('taking over counts the map attempts that were already used', async () => {
+    let grant; fixture.realMap = true; fixture.saved = record({ mapAttempts: 5 });
+    navigator.locks = { request: (name, options, callback) => (options.ifAvailable ? Promise.resolve(callback(null)) : new Promise((resolve, reject) => { grant = () => resolve(callback({ name })); options.signal.addEventListener('abort', () => reject(new Error('gone'))); })) };
+    await open(); await act(async () => { grant(); await new Promise(resolve => setTimeout(resolve, 20)); }); await settle(50);
+    expect(host.textContent).toContain('5 attempts used'); await settle(300); expect(fixture.writes).toEqual([]);
   });
 });
 
@@ -181,6 +190,41 @@ describe('Resume', () => {
     expect(host.textContent).toContain('Paused · 0:12 saved'); expect(button('Finish recording')).toBeTruthy();
     fixture.stopEarly = false; await press('Resume recording'); expect(last().state).toBe('recording');
   });
+  it('Stop while the microphone is still asked for: paused as before, at once, and it can be tried again', async () => {
+    let answer; fixture.prompt = new Promise(resolve => { answer = resolve; });
+    await open(); await press('Resume recording'); expect(host.textContent).not.toContain('Paused ·');
+    await press('Stop recording');
+    expect(host.textContent).toContain('Paused · 0:12 saved'); expect(button('Finish recording')).toBeTruthy(); expect(button('Start session')).toBeUndefined();
+    await settle(300); expect(fixture.writes.map(w => w.stage)).not.toContain('cancelled');
+    fixture.prompt = null; await press('Resume recording'); expect(fixture.made).toHaveLength(2); expect(last().state).toBe('recording');
+    answer(); await settle(20); expect(last().state).toBe('recording'); expect(button('Stop recording')).toBeTruthy();
+  });
+  it('after the fallback records, the saved view is gone', async () => {
+    fixture.fail = { m5: true }; fixture.saved = record({}, { recipients: [BOX, 'soniox:fallback'] });
+    await open(runtime(['m5_tailnet', 'soniox'])); await press('Resume recording');
+    expect(last()).toMatchObject({ kind: 'cloud', state: 'recording' }); expect(host.textContent).not.toContain('Paused ·'); expect(button('Stop recording')).toBeTruthy();
+  });
+  it('does not record on top of a save that failed: it is tried again first', async () => {
+    fixture.saved = record({}, {}, { pending: [{ number: 2, offsetMs: 6000 }] }); await open();
+    fixture.refuse = true; await press('Transcribe now'); await settle(300); fixture.made = [];
+    await press('Resume recording'); expect(fixture.made).toEqual([]); expect(host.textContent).toContain('could not be saved in this browser, so nothing was started');
+    fixture.refuse = false; await press('Resume recording'); await settle(20);
+    expect(last()).toMatchObject({ kind: 'm5', resumeFrom: { pending: [] } }); expect(fixture.writes.at(-1).transcript.finalText).toBe('Filled.');
+  });
+  it('Stop asks when it would make earlier parts final; "no" pauses', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true); fixture.waiting = 1;
+    await open(); await press('Resume recording'); await press('Stop recording');
+    expect(confirm.mock.calls[0][0]).toContain('without words for one part'); expect(last().calls.at(-1)).toEqual(['pause']);
+    await press('Stop recording'); expect(last().calls.at(-1)).toEqual(['stop']);
+  });
+  it('a press of Resume is not carried on by a page that was hidden while it asked whether the M5 answers', async () => {
+    let reply; const speech = { automatic: true, checkForStart: () => new Promise(resolve => { reply = resolve; }), check: async () => {}, watch: () => () => {} };
+    const { SpeechDefaultContext } = await import('../contexts/SpeechDefaultContext.js');
+    await act(async () => root.render(<SpeechDefaultContext.Provider value={speech}><SitesRuntimeContext.Provider value={runtime(['m5_tailnet'])}><MemoryRouter initialEntries={[`/new?local=${ID}`]}><SitesNewConversation /></MemoryRouter></SitesRuntimeContext.Provider></SpeechDefaultContext.Provider>));
+    await settle(40); await press('Resume recording'); await act(async () => window.dispatchEvent(new Event('pagehide'))); await act(async () => { reply(); }); await settle(40);
+    expect(fixture.made).toEqual([]);
+    await press('Resume recording'); await act(async () => { reply(); }); await settle(40); expect(fixture.made).toHaveLength(1);
+  });
   it('on the fallback says which earlier parts still have no words', async () => {
     fixture.fail = { m5: true }; fixture.saved = record({}, { recipients: [BOX, 'soniox:fallback'] }, { pending: [{ number: 2, offsetMs: 6000 }] });
     await open(runtime(['m5_tailnet', 'soniox'])); await press('Resume recording');
@@ -213,6 +257,32 @@ describe('Finish and Transcribe now', () => {
   it('a failed fill is said and changes nothing', async () => {
     fixture.fail = { fill: true }; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now');
     expect(host.textContent).toContain('cannot be reached'); expect(host.textContent).toContain('One part was saved without words.');
+  });
+  it('after Transcribe now, Resume goes on; and an error that a retry repaired does not stay', async () => {
+    fixture.flaky = true; fixture.saved = record({}, {}, pending); await open(); await press('Transcribe now'); await settle(20);
+    expect(host.textContent).not.toContain('flaky'); await press('Resume recording'); expect(last().calls[0][0]).toBe('start'); expect(last().resumeFrom.pending).toEqual([]);
+  });
+  it('after Finish, Start begins a new conversation', async () => {
+    await open(); await press('Finish recording'); await settle(300); await press('Start session'); if (host.querySelector('dialog')) await agree('Start transcription');
+    expect(last().calls[0][0]).toBe('start'); expect(last().resumeFrom).toBeUndefined();
+  });
+  it('while it is being finished, Stop cannot be pressed', async () => {
+    let done; fixture.hold = new Promise(resolve => { done = resolve; }); fixture.saved = record({}, {}, pending); await open(); await press('Finish recording');
+    await act(async () => last().onStage({ stage: 'finalizing', startedAt: 1 })); expect(button('Stop recording').disabled).toBe(true);
+    done(); await settle(20); expect(button('Start session')).toBeTruthy();
+  });
+  it('Finish can be done without sending: refusing the new destination offers it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    fixture.saved = record({}, {}, pending); await open(runtime(['m5_tailnet'], { m5TailnetUrl: 'https://other.tail4741ad.ts.net/v1/audio/transcriptions' }));
+    const cancel = async () => { await act(async () => [...host.querySelectorAll('dialog button')].find(b => b.textContent === 'Cancel').click()); await settle(20); };
+    await press('Finish recording'); await cancel(); expect(confirm).toHaveBeenCalledTimes(1); expect(fixture.made).toEqual([]);
+    await press('Finish recording'); await cancel(); expect(last().calls).toEqual([['finish', { transcribe: false }]]);
+    expect(host.querySelector('dialog')).toBeNull();
+  });
+  it('refusing the new destination for Resume or Transcribe asks nothing more', async () => {
+    const confirm = vi.spyOn(window, 'confirm'); fixture.saved = record({}, {}, pending); await open(runtime(['m5_tailnet'], { m5TailnetUrl: 'https://other.tail4741ad.ts.net/v1/audio/transcriptions' }));
+    for (const name of ['Transcribe now', 'Resume recording']) { await press(name); await act(async () => [...host.querySelectorAll('dialog button')].find(b => b.textContent === 'Cancel').click()); }
+    expect(confirm).not.toHaveBeenCalled(); expect(fixture.made).toEqual([]);
   });
   it('Finish that leaves parts without words asks, and "no" leaves it paused', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true); fixture.left = 2;
@@ -256,7 +326,13 @@ describe('leaving', () => {
     const session = last();
     await act(async () => root.unmount()); root = createRoot(host); await settle(50);
     expect(session.calls.at(-1)).toEqual(['leave']); expect(session.calls.map(c => c[0])).not.toContain('cancel');
-    expect(fixture.writes.at(-1)).toMatchObject({ stage: 'paused', resume: { v: 1 } }); expect(events).toEqual(['lock free']);
+    expect(fixture.writes.at(-1)).toMatchObject({ stage: 'paused', resume: { v: 1 } }); expect(fixture.chunks.map(c => [c.segment, c.recordingId])).toEqual([[9, ID]]); expect(events).toEqual(['lock free']);
+  });
+  it('a recorder that is slow to hand over its last data keeps the lock until it has', async () => {
+    const events = []; let done; fixture.gone = new Promise(resolve => { done = resolve; });
+    navigator.locks = { request: (_n, _o, callback) => Promise.resolve(callback({})).then(() => events.push('lock free')) };
+    await open(); await press('Resume recording'); await act(async () => root.unmount()); root = createRoot(host); await settle(50);
+    expect(events).toEqual([]); done(); await settle(50); expect(events).toEqual(['lock free']); expect(fixture.chunks).toHaveLength(1);
   });
   it('the question says that it pauses only while it records and is being saved', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);

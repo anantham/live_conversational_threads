@@ -5,7 +5,7 @@ const circle = 'flex h-14 w-14 items-center justify-center rounded-full transiti
 const caption = 'mt-1 text-[10px] font-semibold uppercase tracking-wide select-none';
 
 export default function CloudRecordingToolbar({
-  active, supported, live, busy, transcribe, stage, stopRef, resumeRef, onStart, onStop, onPause, onResume, finishing = false,
+  active, supported, live, busy, transcribe, stage, stopRef, resumeRef, onStart, onStop, onPause, onResume, finishing = false, stopHeld = false,
 }) {
   return (
     <section aria-label="Recording controls" data-stage={stage || undefined} className="flex min-w-0 items-center justify-end gap-3 sm:gap-4">
@@ -22,7 +22,7 @@ export default function CloudRecordingToolbar({
           <div className="flex shrink-0 flex-col items-center">
             <button ref={stopRef} type="button" onClick={onStop}
               className={`${circle} bg-slate-200 text-slate-800 hover:bg-slate-300`}
-              disabled={finishing && busy} aria-label={finishing ? 'Finish recording' : 'Stop recording'} title={finishing ? 'Finish recording' : 'Stop recording'}>
+              disabled={(finishing && busy) || stopHeld} aria-label={finishing ? 'Finish recording' : 'Stop recording'} title={finishing ? 'Finish recording' : 'Stop recording'}>
               <Square size={18} fill="currentColor" aria-hidden="true" />
             </button>
             <span aria-hidden="true" className={`${caption} text-slate-700`}>{finishing ? 'Finish' : 'Stop'}</span>
@@ -58,4 +58,5 @@ CloudRecordingToolbar.propTypes = {
   onPause: PropTypes.func,
   onResume: PropTypes.func,
   finishing: PropTypes.bool,
+  stopHeld: PropTypes.bool,
 };

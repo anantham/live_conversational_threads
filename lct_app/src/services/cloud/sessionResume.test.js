@@ -210,6 +210,22 @@ describe('M5: finishing and filling, interrupted', () => {
     const session = m5(seen(), { resumeFrom: from({ pending }) }), first = session.fillSaved();
     expect(await session.fillSaved()).toBeGreaterThan(0); expect(await session.finishSaved()).toBe(false); await first; expect(uploads.map(u => u.number)).toEqual([2, 3]);
   });
+  it.each(['probe', 'upload', 'question'])('Stop pressed while a saved recording is being finished (%s) does not end it another way', async at => {
+    let go; const gate = new Promise(resolve => { go = resolve; }), usual = fetch.getMockImplementation();
+    if (at === 'probe') fetch.mockImplementation(async (url, options) => { if (options.method === 'GET') await gate; return usual(url, options); });
+    else if (at === 'upload') answer = async number => { await gate; return Response.json(passage(number)); };
+    else vi.stubGlobal('fetch', async () => { throw new TypeError('no'); });
+    const log = seen(), session = m5(log, { resumeFrom: from({ pending }) }), accept = vi.fn(() => gate.then(() => false));
+    const work = session.finishSaved({ accept }); await settle();
+    const stop = session.stop(); await settle(); expect(log.stages.map(s => s.stage)).toEqual(['finalizing']);
+    go(); await Promise.all([work, stop]);
+    expect(log.stages.filter(s => s.stage === 'stopped')).toHaveLength(at === 'question' ? 0 : 1); expect(log.failures.join()).not.toContain('gaps');
+    expect(session.resumeInfo().pending).toEqual(at === 'question' ? pending : []);
+  });
+  it('a slice that handed over nothing is not a part without words', async () => {
+    const log = seen(), session = m5(log); await session.start(); recorders[0].hand = () => {}; await session.stop();
+    expect(session.resumeInfo().pending).toEqual([]);
+  });
   it('a failed part does not say that a recording continues', async () => {
     answer = async () => new Response('', { status: 500 }); const log = seen(); await m5(log, { resumeFrom: from({ pending }) }).fillSaved();
     expect(log.failures[0]).toContain('Trying this part once more'); expect(log.failures.join()).not.toContain('Recording continues');
@@ -247,10 +263,29 @@ describe('M5: whose words are whose', () => {
     const base = [{ text: 'Be', speaker: 'a', startMs: 0, endMs: 10 }, { text: 'fore.', speaker: 'a', startMs: 10, endMs: 20 }, { text: '\n', speaker: null, startMs: null, endMs: null }, { text: 'After.', speaker: 'segment-4:a', startMs: 20_000, endMs: 21_000 }];
     const log = seen(), session = m5(log, { resumeFrom: from({ base: 4, pending: [{ number: 2, offsetMs: 6000 }], transcript: { finalTokens: base, partialTokens: [], finalText: '', partialText: '' } }) });
     await session.fillSaved();
-    expect(log.transcript.finalText).toBe('Before.\n\nSlice 2.\nAfter.');
+    expect(log.transcript.finalText).toBe('Before.\nSlice 2.\nAfter.');
     for (const token of base) expect(log.transcript.finalTokens).toContainEqual(token);
     expect(log.transcript.finalTokens.map(t => t.startMs).filter(v => v !== null)).toEqual([0, 10, 6000, 20_000]);
     expect(session.resumeInfo().base).toBe(log.transcript.finalTokens.length); // and nothing is moved by the next session
+  });
+  it('several passages among another engine\'s words make no empty lines, and later sessions change nothing', async () => {
+    answer = async () => Response.json({ segments: [{ start: 0, end: 1, text: 'P1.', speaker: '1' }, { start: 2, end: 3, text: 'P2.', speaker: '1' }] });
+    const tokens = [{ text: 'Slice 1.', speaker: '1', startMs: 0, endMs: 1000 }, { text: '\n', speaker: null, startMs: null, endMs: null }, { text: 'Hel', speaker: 'a', startMs: 30_000, endMs: 30_100 }, { text: 'lo', speaker: 'a', startMs: 30_100, endMs: 30_200 }];
+    const log = seen(), session = m5(log, { resumeFrom: from({ base: 4, pending: [{ number: 2, offsetMs: 6000 }], transcript: { finalTokens: tokens, partialTokens: [], finalText: '', partialText: '' } }) });
+    await session.fillSaved(); expect(log.transcript.finalText).toBe('Slice 1.\nP1.\nP2.\nHello');
+    const info = session.resumeInfo(), again = m5(seen(), { resumeFrom: from({ base: info.base, transcript: log.transcript }) });
+    expect(again.merged()).toEqual(log.transcript.finalTokens);
+  });
+  it('a passage before everything another engine said starts the text', async () => {
+    const tokens = [{ text: 'Later.', speaker: 'a', startMs: 30_000, endMs: 31_000 }];
+    const log = seen(); await m5(log, { resumeFrom: from({ base: 1, pending: [{ number: 1, offsetMs: 0 }], transcript: { finalTokens: tokens, partialTokens: [], finalText: '', partialText: '' } }) }).fillSaved();
+    expect(log.transcript.finalText).toBe('Slice 1.\nLater.');
+  });
+  it('filling another engine\'s recording does not make it the M5\'s; recording on it does', async () => {
+    const options = { provider: 'soniox', pending: [{ number: 2, offsetMs: 6000 }] };
+    const filled = m5(seen(), { resumeFrom: from(options) }); await filled.fillSaved(); expect(filled.resumeInfo().provider).toBe('soniox');
+    const recorded = m5(seen(), { resumeFrom: from(options) }); await recorded.start(); expect(recorded.resumeInfo().provider).toBe('m5_tailnet'); recorded.cancel();
+    expect(m5(seen()).resumeInfo().provider).toBe('m5_tailnet');
   });
   it('carries the other engine\'s counted time through', async () => { const session = m5(seen(), { resumeFrom: from({ countedMs: 7000 }) }); expect(session.resumeInfo().countedMs).toBe(7000); });
 });
@@ -309,6 +344,26 @@ describe('the other engine', () => {
     const f = cloud({ resumeFrom: from({ provider: 'soniox' }) }); await f.session.finishSaved({ transcribe: true });
     expect(f.inner).toEqual([]); expect(f.log.stages.map(s => s.stage)).toEqual(['stopped']); expect(f.log.failures).toEqual([]); expect(f.log.audio.at(-1)).toMatchObject({ complete: true });
     expect(f.session.resumeInfo().provider).toBe('soniox');
+  });
+  it('at its time limit it pauses while earlier parts can still get their words, and Resume refuses instead of ending it', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0, pending: [{ number: 3, offsetMs: 1 }] }), onFailure: failure => f.log.failures.push(failure.message) });
+    await f.session.start({ transcribe: true, maxSessionSeconds: 60 }); expect(f.session.waitingParts()).toBe(1);
+    now += 55_000; await f.inner[0].stop();
+    expect(f.log.stages.at(-1)).toMatchObject({ stage: 'paused', message: expect.stringContaining('time limit') }); expect(f.log.failures).toEqual([]);
+    await expect(f.session.resume()).rejects.toThrow('duration limit'); expect(f.log.stages.at(-1).stage).toBe('paused');
+    await f.session.stop(); expect(f.log.stages.at(-1).stage).toBe('stopped'); expect(f.log.failures).toHaveLength(1);
+  });
+  it('Pause with such parts is still a pause, and Stop a stop', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0, pending: [{ number: 3, offsetMs: 1 }] }) }); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });
+    await f.session.pause(); expect(f.log.stages.at(-1).message).toContain('Resume to continue'); await f.session.resume();
+    await f.session.stop(); expect(f.log.stages.at(-1).stage).toBe('stopped');
+  });
+  it('without such parts the time limit ends it, as before', async () => {
+    const f = cloud(); await f.session.start({ transcribe: true, maxSessionSeconds: 60 }); await f.inner[0].stop(); expect(f.log.stages.at(-1).stage).toBe('stopped');
+  });
+  it('finishing makes unconfirmed words words', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox' }) }); await f.session.finishSaved({ transcribe: true });
+    expect(f.log.transcript.finalTokens).toHaveLength(2);
   });
   it('Finish with parts without words asks, and "no" ends nothing', async () => {
     const f = cloud({ resumeFrom: from({ provider: 'soniox', pending: [{ number: 3, offsetMs: 1 }] }) }), accept = vi.fn(() => false);

@@ -65,7 +65,7 @@ describe('time that counts against the other engine\'s limit', () => {
 });
 
 it('counts the parts without words of a finished recording', () => {
-  expect(partsWithoutWords(value({ resume: info({ gaps: 2, pending: [{ number: 1, offsetMs: 0 }] }) }))).toBe(3);
+  expect(partsWithoutWords(value({ resume: info({ gaps: 2, pending: [{ number: 1, offsetMs: 0 }, { number: 9, offsetMs: 0 }] }) }))).toBe(3); // part 9 was begun and holds nothing
   for (const none of [null, value({ resume: undefined }), value()]) expect(partsWithoutWords(none)).toBe(0);
 });
 

@@ -150,6 +150,8 @@ export class M5TailnetLiveSession {
     this.gaps = 0;
     this.base = [];
     this.countedMs = 0;
+    this.fromProvider = 'm5_tailnet';
+    this.recordedHere = true;
     this.savedWork = null;
     if (resumeFrom) this.continueFrom(resumeFrom);
     // idle | connecting | microphone | recording | pausing | paused | resuming | finalizing | stopped | cancelled | error
@@ -163,7 +165,9 @@ export class M5TailnetLiveSession {
     this.controller.signal.addEventListener('abort', () => uploads.abort(), { once: true });
   }
 
-  continueFrom({ segment, segments, elapsedMs, countedMs = 0, transcript, base, gaps, pending, speakers }) {
+  continueFrom({ provider, segment, segments, elapsedMs, countedMs = 0, transcript, base, gaps, pending, speakers }) {
+    this.fromProvider = provider;
+    this.recordedHere = false;
     this.sliceNumber = segment;
     this.segments = [...segments];
     this.elapsedOffsetMs = elapsedMs;
@@ -190,7 +194,8 @@ export class M5TailnetLiveSession {
   resumeInfo() {
     const running = this.sliceStart && !this.segments.some(item => item.number === this.sliceStart.number) ? this.sliceStart : null;
     return {
-      v: 1, provider: 'm5_tailnet',
+      // Only a session that records here makes it this engine's recording; filling gaps does not.
+      v: 1, provider: this.recordedHere ? 'm5_tailnet' : this.fromProvider,
       elapsedMs: Math.round(this.elapsedOffsetMs + (running && this.recorder ? Math.max(0, Date.now() - running.startedAt) : 0)),
       segment: this.sliceNumber, gaps: this.gaps, countedMs: this.countedMs,
       // Once a passage has been placed among another engine's words, all of them stay where they are.
@@ -210,13 +215,22 @@ export class M5TailnetLiveSession {
     if (!this.interleaved()) return [...this.base, ...this.finalTokens];
     const out = [];
     let next = 0;
+    let afterPassage = false;
+    const atLineStart = () => !out.length || out.at(-1).text.endsWith('\n');
+    const takeBase = () => {
+      const token = this.base[next++];
+      if (afterPassage && !atLineStart() && !token.text.startsWith('\n')) out.push({ text: '\n', speaker: null, startMs: null, endMs: null });
+      afterPassage = false;
+      out.push(token);
+    };
     for (const passage of this.finalTokens) {
-      while (next < this.base.length && !(this.base[next].startMs > passage.startMs)) out.push(this.base[next++]);
+      while (next < this.base.length && !(this.base[next].startMs > passage.startMs)) takeBase();
       const text = passage.text.replace(/^\n/, '');
-      out.push({ ...passage, text: out.length ? `\n${text}` : text });
-      if (next < this.base.length && this.base[next].startMs !== null && !this.base[next].text.startsWith('\n')) out.push({ text: '\n', speaker: null, startMs: null, endMs: null });
+      out.push({ ...passage, text: atLineStart() ? text : `\n${text}` });
+      afterPassage = true;
     }
-    return [...out, ...this.base.slice(next)];
+    while (next < this.base.length) takeBase();
+    return out;
   }
 
   /** Puts every slice without words back in the queue. */
@@ -246,6 +260,7 @@ export class M5TailnetLiveSession {
     this.state = 'recording';
     this.recordingStartedAt = Date.now();
     this.onStage?.({ stage: 'recording', message: 'Recording with live M5 Tailnet transcription.', startedAt: this.recordingStartedAt, elapsedOffsetMs: this.elapsedOffsetMs });
+    this.recordedHere = true;
     this.queueUntranscribed();
     this.beginSlice();
   }
@@ -304,6 +319,7 @@ export class M5TailnetLiveSession {
     };
     recorder.onstop = () => {
       if (this.recorder === recorder) this.recorder = null;
+      if (this.sliceStart?.number === number) this.sliceStart = null;
       finish();
       // Late: the recording already finished without it. Nothing more may change.
       if (this.state === 'stopped' || this.state === 'error') return;
@@ -521,6 +537,7 @@ export class M5TailnetLiveSession {
   }
 
   stop() {
+    if (this.savedWork) return this.savedWork; // a saved recording is being finished or filled: that decides how it ends
     if (this.stopping) return this.stopping;
     if (TERMINAL.has(this.state)) return Promise.resolve();
     // Nothing has been recorded yet, so there is nothing to finish.
@@ -582,10 +599,11 @@ export class M5TailnetLiveSession {
   async endSaved({ transcribe = true, accept = () => true }) {
     this.state = 'finalizing';
     this.onStage?.({ stage: 'finalizing', message: 'Finishing the last M5 Tailnet transcription…', startedAt: Date.now() });
+    const ending = () => this.state === 'finalizing' && !this.controller.signal.aborted && !this.left;
     let left = this.untranscribed.size;
     if (transcribe) { try { left = await this.transcribeStored(); } catch { /* unreachable: whoever asked decides below */ } }
-    if (this.controller.signal.aborted || this.left || (left && !await accept(left))) { this.state = 'idle'; return false; }
-    if (this.left) { this.state = 'idle'; return false; }
+    const accepted = ending() && (!left || await accept(left));
+    if (!accepted || !ending()) return false;
     this.concludeGaps();
     return true;
   }

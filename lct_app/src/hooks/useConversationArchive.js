@@ -28,7 +28,8 @@ export function useConversationArchive() {
   }, []);
   // Another tab has this conversation: it is shown here, and nothing here is written.
   const readOnly = useCallback(message => { writer.current = null; setStatus({ state: 'readonly', message }); }, []);
-  const flush = useCallback(() => Promise.resolve(writer.current?.flush()), []);
+  /** Resolves to false when what is in this tab could not be saved. `retry` tries a save that failed before again. */
+  const flush = useCallback(async ({ retry: again = false } = {}) => { const archive = writer.current; await archive?.flush({ retry: again }); return !archive?.failed; }, []);
   const revision = useCallback(() => writer.current?.expectedRevision ?? null, []);
   const retry = useCallback(() => { setStatus({ state: 'saving' }); void writer.current?.flush({ retry: true }); }, []);
   const choose = useCallback(mode => {
