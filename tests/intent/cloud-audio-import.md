@@ -5,10 +5,12 @@ session, at most the Site's live session limit (five minutes) and 20 MiB.
 
 - MP3, WAV and M4A only. No import opens a Soniox session or asks Soniox's status, in any order, with any keys; live recording still uses Soniox.
 - The engines are the saved order without Soniox and without engines that have no key, or the M5 when that leaves nothing. The list shown, the permission asked for and the engines tried are the same list.
-- Each engine's own size and length limit is checked before anything is sent, on both sides of the limit: M5 512 MiB and 4 hours, OpenAI 25 MB and 1,400 s, Gemini 14 MiB, OpenRouter 20 MiB. An engine that cannot take the file is left out with its reason and is not named in the permission. When none can, Start stays off and the page says what to do. An unknown length is left to the engine.
+- Each engine's own size and length limit is checked before anything is sent, on both sides of the limit: M5 512 MiB and 4 hours, OpenAI 25 MB and 1,400 s, Gemini 14 MiB and OpenRouter 20 MiB, both one hour. An engine that cannot take the file is left out with its reason and is not named in the permission. When none can, Start stays off and the page says what to do. An unknown or impossible length is left to the engine.
 - The M5 path never reads or decodes the file in the tab, and its wait covers the upload and the length, also when the length is unknown. The server's own refusal is shown with the server's figures.
 - A browser with no tailnet and no key is told that no engine is set up in it, never a Soniox-shaped error. When several engines fail, each failure is shown.
-- Files over 64 MiB are not hashed. An original that does not fit in the browser never costs the transcript or the map, and the page says it was left out; a recording's own audio is never left out.
+- Files over 64 MiB are not hashed. An original that cannot be stored never costs the transcript or the map: the page says it was left out, offers to try again, and says so when reopened. A recording's own audio, and a replay's, is never left out.
+- A fast four-hour conversation still fits a transcript file and a map request, without losing a word or a speaker change. A transcript that ends well before its file says so and is not reused.
+- Permission falls when the file, the engines or the settings change, and cannot be used while the length or the saved keys are being read.
 - A transcript already in this browser, including one Soniox made earlier, is reused without sending anything.
 - After successful transcription, one consented map uses the exact finalized source. Refusal and cancellation retain audio and transcript; no automatic cloud history or publication.
 - Original audio, transcript and map save through the existing browser archive by default, survive reload and export with correct extensions. Ephemeral mode writes no conversation data; save failures stay visible and retryable.

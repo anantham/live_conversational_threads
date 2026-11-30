@@ -26,7 +26,7 @@ export default function SitesAudioImport() {
   // Every party that may receive the recording, in the order they are tried. A provider that passes the audio on
   // (OpenRouter Audio) names where it passes it.
   const speechRecipients = flow.speechProviders.map(id => SPEECH_PROVIDERS[id].recipient).join(', ')
-    || 'a transcription engine (none can take this file)';
+    || (flow.loading ? 'the engines in your order' : 'a transcription engine (none can take this file)');
   const artifact = useMemo(() => {
     if (!recording || !transcript.finalTokens.length) return null;
     const source = { recordingId: recording.id, startedAt: recording.startedAt, finalTokens: transcript.finalTokens,
@@ -52,7 +52,7 @@ export default function SitesAudioImport() {
     <section aria-label="Audio import canvas" className="relative flex min-h-0 flex-col overflow-hidden">
       <div className="shrink-0 px-5 py-2 text-xs leading-5">
         {activity && !(flow.error && activity.stage === 'error') && <p role="status">{activity.message}{busy && ' · ' + flow.elapsed + ' s elapsed'}{flow.wait && ` · ${flow.wait.next ? `Falls back to ${flow.wait.next}` : 'Gives up'} in ${flow.wait.secondsLeft} s`}</p>}
-        {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={recording?.retention || archive.preference} onRetry={archive.retry} />}
+        {(archive.status.state === 'error' || archive.status.audioLeftOut) && <ConversationStorageStatus status={archive.status} preference={recording?.retention || archive.preference} onRetry={archive.retry} />}
         {flow.fallbackNotice && <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-900">{flow.fallbackNotice}</p>}
         {flow.error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-900">{flow.error}</p>}
         {privateFiles.message && <p role="status">{privateFiles.message}</p>}
@@ -70,7 +70,7 @@ export default function SitesAudioImport() {
           {flow.file && flow.fileCheck && !flow.fileCheck.error && !flow.fileCheck.ready && <p role="status" className="text-sm">Reading the file’s length on this device…</p>}
           {flow.refusedNote && <p role={flow.speechProviders.length ? 'status' : 'alert'} className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{flow.refusedNote}</p>}
           {flow.mapRoutes ? <>
-            <p className="text-sm text-slate-600">Transcription {flow.speechProviders.map(id => SPEECH_PROVIDERS[id].name).join(' → ') || 'unavailable'}</p>
+            <p className="text-sm text-slate-600">Transcription {flow.speechProviders.map(id => SPEECH_PROVIDERS[id].name).join(' → ') || (flow.loading ? '…' : 'unavailable')}</p>
             <p className="text-sm text-slate-600">Threads {flow.mapRoutes.map(({ backend }) => MAP_PROVIDERS[backend].name).join(' → ')}</p>
             <Link className="inline-flex min-h-11 items-center text-sm underline underline-offset-4" to="/settings/runtime">Manage provider order and keys</Link>
           </> : <>
@@ -92,6 +92,7 @@ export default function SitesAudioImport() {
             </label>
           )}
           <button type="submit" className={button + ' bg-slate-900 text-white'} disabled={!flow.file || !flow.fileCheck?.ready || !flow.consent || flow.loading || !flow.speechProviders.length || busy}><Upload size={17} aria-hidden="true" />Create transcript &amp; threads</button>
+          {flow.credentialError && <p role="alert" className="text-sm text-rose-800">{flow.credentialError} Engines that need it are not in the list above.</p>}
           {flow.loading && <p role="status" className="text-sm">Reading your saved keys…</p>}
         </form>
       </div>}

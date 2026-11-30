@@ -1,5 +1,5 @@
 import { importFileType, importWait } from './audioImportFile.js';
-import { engineRefusal } from './importEngines.js';
+import { engineRefusal, IMPORT_ENGINES, lengthText } from './importEngines.js';
 import { transcribeAudio } from '../serverless/sttClient.js';
 
 export class OpenAIFileSession {
@@ -31,6 +31,12 @@ export class OpenAIFileSession {
       this.onStage({ stage: 'stopped', message: 'Transcript ready.', startedAt: Date.now() });
       return transcript;
     } catch (error) {
+      // A refusal of this file, not an uncertain outcome: most often it is longer than OpenAI takes, when its
+      // length could not be read here. The next engine in the order may take it.
+      if ([400, 413].includes(error?.status)) {
+        error.message += ` OpenAI takes files up to ${IMPORT_ENGINES.openai.bytesText} and about ${lengthText(IMPORT_ENGINES.openai.maxSeconds)} of audio.`;
+        Object.assign(error, { reason: 'http', canTryNext: true });
+      }
       if (!signal.aborted) this.onStage({ stage: 'error', message: error.message, startedAt: Date.now() });
       throw error;
     } finally {

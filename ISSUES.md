@@ -1,3 +1,11 @@
+## 2026-11-30 — Left open by imports without Soniox (branch `fix/import-without-soniox-4h`)
+
+- **OpenAI, Gemini and OpenRouter refuse long files instead of splitting them (OPEN, second change).** Speaker labels restart in each piece, so joined pieces must say "not identified" rather than reuse a number, and a missing piece must not pass for a whole transcript.
+- **A map of a multi-hour transcript is one request (OPEN).** The import page has no windowed path; `SitesTranscriptImport` does (`longTranscriptPipeline.js`). A four-hour transcript now fits the request, but quality, cost and the output cap past about 20 minutes are not measured.
+- **OpenAI still ends the chain on a server error or a timeout (OPEN, older).** It hands over on a refusal only, because the outcome is uncertain otherwise. The Privacy page now says so.
+- **A comment in `fluidaudio-stt/main.swift` says browsers send at most 20 MiB (OPEN, text only).** Not touched here: the file is the speech server's.
+- **Someone who chose Soniox alone gets the M5 for files (owner's rule, stated here).** It is named in the agreement.
+
 ## 2026-11-29 — Left open after merging `codex/anthropic-sites` `bcba7a5d` (shared budget, OpenRouter audio, live speaker tracking, M5 speech server)
 
 What was fixed is in `docs/WORKLOG.md` (2026-11-29 19:03 IST). These are not fixed. Sources: the seventh review (one Gemini round, packet `61c4415c…`, and six lenses of agents, each finding challenged by a skeptic), a second agent review of the budget fixes (three lenses), and two rounds of source mutation against the budget tests.

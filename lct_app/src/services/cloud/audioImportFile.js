@@ -11,7 +11,7 @@ export const cancelledImport = () => new DOMException('Aborted', 'AbortError');
 export function importFileType(file, maxBytes = MAX_IMPORT_BYTES) {
   const extension = typeof file?.name === 'string' ? file.name.split('.').at(-1).toLowerCase() : '';
   if (!formats[extension]) throw failure('supports MP3, WAV and M4A files.');
-  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxBytes) throw failure(`needs a nonempty file no larger than ${maxBytes / 1024 / 1024} MiB.`);
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxBytes) throw failure(file.size > maxBytes ? `needs a file no larger than ${maxBytes / 1024 / 1024} MiB. Split it, or save it as MP3 or M4A, which are smaller.` : 'needs a file that is not empty.');
   return formats[extension];
 }
 /**

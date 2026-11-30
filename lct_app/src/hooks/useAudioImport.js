@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { importAudioSeconds, importFileType } from '../services/cloud/audioImportFile.js';
-import { hasKeyedEngine, importEngineOrder, NO_OTHER_ENGINE, planImport, refusalText } from '../services/cloud/importEngines.js';
+import { coverageNote, importEngineOrder, noOtherEngine, plausibleSeconds, planImport, refusalText } from '../services/cloud/importEngines.js';
 import { audioCacheKey, hashAudioFile, isAudioCacheAvailable } from '../services/cloud/audioTranscriptCache.js';
 import { recordSitesCostEntry } from '../services/cloud/sitesCostStore.js';
 import { OpenAIFileSession } from '../services/cloud/openAiFileSession.js';
@@ -81,6 +81,7 @@ export function useAudioImport() {
         setRecording(temporary); archive.begin(temporary, 'ephemeral');
         setError('The saved map could not be read. Its stored copy is unchanged; this tab will not overwrite it. Download available files before leaving.');
       } else archive.restored(value);
+      if (value.recording.audioLeftOut) setFallbackNotice('The original audio could not be saved in this browser when it was imported. Your own file is the only copy.');
       setActivity({ stage: value.stage === 'stopped' ? 'complete' : 'cancelled',
         message: value.stage === 'stopped' ? 'Opened from this device.' : 'Previous import interrupted. Your saved audio and confirmed words are available.' });
     }).catch(error => { if (!cancelled && alive.current) setError(error.message); });
@@ -102,7 +103,7 @@ export function useAudioImport() {
     mapStop.current?.abort(); mapStop.current = new AbortController();
     setMapStopSignal(mapStop.current.signal); liveMapClaimed.current = false;
     const next = { id, startedAt: Date.now(), transcribe: true, retention: archive.preference,
-      source: 'audio-import', originalFilename: file.name.slice(0, 240) };
+      source: 'audio-import', originalOnDevice: true, originalFilename: file.name.slice(0, 240) };
     setRecording(next); setAudio(null); setMap(null); setTranscript(empty()); setError(''); setFallbackNotice(refusedNote);
     archive.begin(next, next.retention);
     navigate(next.retention === 'local' ? '/import-audio?local=' + id : '/import-audio', { replace: true });
@@ -181,7 +182,10 @@ export function useAudioImport() {
             audioSeconds: transcriptAudioSeconds(words),
           });
           if (failures.length && valid()) setFallbackNotice(`${failureText()} It was transcribed by ${providerName(provider)} instead, the next provider in the order you agreed to.`);
-          if (valid() && audioSha && words?.finalTokens?.length) {
+          const ended = coverageNote(words, fileCheck.seconds);
+          if (ended && valid()) setFallbackNotice(current => [current, ended].filter(Boolean).join(' '));
+          // A transcript that may have stopped early is not offered again for this file.
+          if (valid() && audioSha && !ended && words?.finalTokens?.length) {
             archive.update({ transcript: words, audioCacheKey: audioCacheKey({ sha256: audioSha, provider }), audioCacheTime: Date.now() });
           }
           break;
@@ -239,8 +243,8 @@ export function useAudioImport() {
       if (valid()) {
         const stoppedByUser = failure.name === 'AbortError';
         // The M5 was the only engine this browser has, and it could not be reached: say what would make one available.
-        const noneLeft = NOT_REACHED.includes(failure.reason) && !hasKeyedEngine(runtime?.keys);
-        if (!stoppedByUser) setError(noneLeft ? `${failure.message} ${NO_OTHER_ENGINE}` : failure.message);
+        const noneLeft = NOT_REACHED.includes(failure.reason) && engineOrder.length === 1;
+        if (!stoppedByUser) setError(noneLeft ? `${failure.message} ${noOtherEngine(runtime?.keys)}` : failure.message);
         // A provider that fails without reporting a final stage must not leave the page waiting forever.
         setActivity(current => BUSY_STAGES.includes(current?.stage)
           ? { stage: stoppedByUser ? 'cancelled' : 'error', message: stoppedByUser ? 'Import stopped. Your original audio is preserved.' : failure.message, startedAt: Date.now() }
@@ -264,11 +268,11 @@ export function useAudioImport() {
     setFileCheck({ ready: false });
     // Only the file's metadata is read, on this device.
     importAudioSeconds(value, { signal: controller.signal }).then(
-      seconds => { if (alive.current && fileRead.current === controller) setFileCheck({ ready: true, bytes: value.size, seconds }); },
-      () => { /* another file was chosen, or the page was left */ },
+      seconds => setFileCheck({ ready: true, bytes: value.size, seconds: plausibleSeconds(seconds, value.size) }),
+      () => { /* Stopped: another file was chosen, or the page was left. */ },
     );
   }, []);
   return { archive, file, setFile: chooseFile, fileCheck, refusedNote, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
     mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, skip,
-    error, speechProviders, mapRoutes, start, cancel };
+    credentialError: runtime?.credentialError || '', error, speechProviders, mapRoutes, start, cancel };
 }

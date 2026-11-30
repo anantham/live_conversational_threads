@@ -7,7 +7,7 @@ const fixture = vi.hoisted(() => ({ sessions: [], writes: [], restored: null, fa
 vi.mock('../services/cloud/localConversationStore.js', () => ({
   readLocalConversation: async () => fixture.restored,
   readCachedAudioTranscript: async key => fixture.cachedFor?.(key) ?? null,
-  saveLocalConversation: async (snapshot, chunks) => { fixture.writes.push({ snapshot, chunks }); return 'revision-' + fixture.writes.length; },
+  saveLocalConversation: async (snapshot, chunks) => { if (fixture.noRoom && chunks.length) throw Object.assign(new Error('full'), { code: 'archive_quota' }); fixture.writes.push({ snapshot, chunks }); return 'revision-' + fixture.writes.length; },
 }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(node => <span key={node.id}>{node.node_name}</span>)}</div> }));
 const { transcript } = vi.hoisted(() => ({ transcript: { finalText: 'Gardens need water.', partialText: '', partialTokens: [],
@@ -75,7 +75,7 @@ beforeEach(() => {
   fixture.signedIn = false; fixture.uploads = []; fixture.holdUpload = false; fixture.badReceipt = false;
   fixture.holdDecode = false; fixture.finishDecode = null; fixture.sessionHTML = false; fixture.storagePatch = {}; fixture.uploadStatus = 201;
   finishUpload = null; fixture.holdTranscript = false; fixture.liveTranscript = null; fixture.finishTranscript = null; fixture.mapFailure = false;
-  fixture.m5Urls = []; fixture.failAbort = false; fixture.sonioxImports = 0; fixture.lengthReads = 0; fixture.seconds = 60;
+  fixture.m5Urls = []; fixture.failAbort = false; fixture.noRoom = false; fixture.sonioxImports = 0; fixture.lengthReads = 0; fixture.seconds = 60;
   vi.stubGlobal('Audio', class { addEventListener(type, listener) { if (type === 'loadedmetadata') this.loaded = listener; else this.failed = listener; } removeEventListener() {} removeAttribute() { this.src = ''; }
     load() { if (this.src) { fixture.lengthReads += 1; queueMicrotask(() => (fixture.seconds === null ? this.failed : this.loaded)?.()); } } get duration() { return fixture.seconds; } });
   posts = []; holdMap = false; finishMap = null; localStorage.clear();
@@ -522,7 +522,7 @@ const MIB = 1024 * 1024;
 const speechRuntime = (speech, keys = {}) => ({ preferences: { speech, map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' }, keys: { anthropic: 'synthetic-map-key', ...keys } });
 async function chooseLarge({ seconds, bytes, name = 'long.mp3' }) {
   fixture.seconds = seconds;
-  const file = new File(['synthetic audio'], name);
+  const file = new File(['synthetic audio'], name, { type: name.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg' });
   Object.defineProperty(file, 'size', { value: bytes });
   file.arrayBuffer = vi.fn(async () => { throw new Error('read into memory'); });
   await act(async () => { const input = container.querySelector('#audio-import-file'); Object.defineProperty(input, 'files', { configurable: true, value: [file] }); input.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -561,7 +561,7 @@ describe('imports without Soniox, up to 4 hours', () => {
     expect(container.textContent).toContain('Provider refused');
   });
 
-  it.each([['longer than 300 s', 301, 5 * MIB], ['over 20 MiB', 200, 20 * MIB + 1], ['4 hours to the second', 14_400, 400 * MIB], ['512 MiB to the byte', 7200, 512 * MIB], ['of unknown length', null, 100 * MIB]])('sends a file %s to the M5 without reading it into memory', async (_, seconds, bytes) => {
+  it.each([['longer than 300 s', 301, 5 * MIB], ['over 20 MiB', 200, 20 * MIB + 1], ['4 hours to the second', 14_400, 400 * MIB], ['as large as the M5 takes', 7200, 512 * MIB - 65_536], ['of unknown length', null, 100 * MIB], ['that reports a length it cannot have', 134_218, 5 * MIB], ['that reports no end', Infinity, 5 * MIB], ['that reports no length', 0, 5 * MIB]])('sends a file %s to the M5 without reading it into memory', async (_, seconds, bytes) => {
     await mount('/import-audio', speechRuntime(['soniox']));
     const file = await chooseLarge({ seconds, bytes });
     expect(container.querySelector('form [role=alert]')).toBeNull();
@@ -572,7 +572,7 @@ describe('imports without Soniox, up to 4 hours', () => {
     expect(container.textContent).toContain('Gardens need water.');
   });
 
-  it.each([['over 4 hours', 14_400.5, 5 * MIB, 'takes up to 4 h of audio, and this file is 4 h 1 s long'], ['over 512 MiB', 60, 512 * MIB + 1, 'no larger than 512 MiB']])('refuses a file %s before anything is sent, and says the limit', async (_, seconds, bytes, words) => {
+  it.each([['over 4 hours', 14_400.5, 100 * MIB, 'takes up to 4 h of audio, and this file is 4 h 1 s long'], ['over 512 MiB', 3600, 512 * MIB + 1, 'no larger than 512 MiB. Split it, or save it as MP3 or M4A'], ['too large with the form around it', 3600, 512 * MIB, 'takes files up to 512 MiB']])('refuses a file %s before anything is sent, and says the limit', async (_, seconds, bytes, words) => {
     await mount('/import-audio', speechRuntime(['soniox']));
     await chooseLarge({ seconds, bytes });
     expect(container.querySelector('form [role=alert]').textContent).toContain(words);
@@ -610,26 +610,125 @@ describe('imports without Soniox, up to 4 hours', () => {
     withM5(async () => { throw new TypeError('Failed to fetch'); });
     await mount('/import-audio', speechRuntime(['soniox']));
     await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
-    const alert = [...container.querySelectorAll('[role=alert]')].map(node => node.textContent).find(text => text.includes('No other way'));
+    const alert = [...container.querySelectorAll('[role=alert]')].map(node => node.textContent).find(text => text.includes('No other engine'));
     expect(alert).toContain('M5 Tailnet STT did not answer this browser.');
-    expect(alert).toContain('add an OpenAI, Gemini or OpenRouter key in Settings.');
+    expect(alert).toContain('add an OpenAI, Gemini or OpenRouter key under Speech-to-text in Settings and turn that engine on.');
     expect(container.textContent).not.toMatch(/Soniox|shared limit|300 seconds/);
   });
 
-  it('does not say nothing else is set up when another key is, or when the M5 took the file and then failed', async () => {
+  it('does not say nothing else is set up when the M5 took the file and then failed', async () => {
     withM5(async path => path.endsWith('/health') ? response({ status: 'healthy' }) : response({ error: 'x' }, 500));
     await mount('/import-audio', speechRuntime(['m5_tailnet']));
     await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
     expect(container.textContent).toContain('HTTP 500');
-    expect(container.textContent).not.toContain('No other way');
+    expect(container.textContent).not.toContain('No other engine');
   });
 
-  it('does not say nothing else is set up when an engine with a key is, outside the order', async () => {
+  it('does not say nothing else is set up when another engine was tried first', async () => {
+    fixture.fail = true; withM5(async () => { throw new TypeError('Failed to fetch'); });
+    const old = fetch.getMockImplementation();
+    fetch.mockImplementation(async (path, options) => path === 'https://api.openai.com/v1/audio/transcriptions' ? new Response('x', { status: 429 }) : old(path, options));
+    await mount('/import-audio', speechRuntime(['openai', 'm5_tailnet'], { openai: 'synthetic' }));
+    await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('OpenAI could not transcribe this file');
+    expect(container.textContent).toContain('M5 Tailnet STT did not answer this browser.');
+    expect(container.textContent).not.toContain('No other engine');
+  });
+
+  it('names the engine to turn on when its key is saved but it is not in the order', async () => {
     withM5(async () => { throw new TypeError('Failed to fetch'); });
-    await mount('/import-audio', speechRuntime(['m5_tailnet'], { openai: 'stub' }));
+    await mount('/import-audio', speechRuntime(['soniox'], { gemini: 'synthetic' }));
     await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
     expect(container.textContent).toContain('M5 Tailnet STT did not answer this browser.');
-    expect(container.textContent).not.toContain('No other way');
+    expect(container.textContent).toContain('turn on Gemini under Speech-to-text in Settings (the key is already saved here).');
+  });
+
+  it('says a saved key could not be opened, since its engine is then missing from the list', async () => {
+    await mount('/import-audio', { ...speechRuntime(['gemini']), credentialError: 'A saved provider key could not be opened. Replace it in Settings.' });
+    expect(importOrder()).toBe('Transcription M5 Tailnet STT');
+    expect(container.textContent).toContain('could not be opened. Replace it in Settings. Engines that need it are not in the list above.');
+  });
+
+  it('says on the page when the original could not be saved, offers to try again, and says so again when reopened', async () => {
+    fixture.noRoom = true;
+    await mount('/import-audio', speechRuntime(['m5_tailnet'])); await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    const visible = () => [...container.querySelectorAll('[role=status]')].filter(node => !node.closest('[hidden]')).map(node => node.textContent).join(' | ');
+    expect(visible()).toContain('The original audio could not be saved in this browser: keep your file.');
+    expect(fixture.writes.at(-1).snapshot.transcript.finalText).toBe('Gardens need water.');
+    const saved = fixture.writes.at(-1).snapshot;
+    fixture.noRoom = false; await click('Retry browser saving'); await flushArchive();
+    expect(fixture.writes.flatMap(write => write.chunks)).toHaveLength(1);
+    expect(visible()).not.toContain('could not be saved');
+    fixture.restored = { ...saved, audio: null };
+    await act(async () => root.unmount()); root = createRoot(container);
+    await mount('/import-audio?local=' + saved.id, speechRuntime(['m5_tailnet']));
+    expect(visible()).toContain('Your own file is the only copy.');
+  });
+
+  it('says when a transcript ends long before the file does, and does not keep it for the next import of the file', async () => {
+    vi.stubGlobal('indexedDB', {}); fixture.cachedFor = null;
+    await mount('/import-audio', speechRuntime(['m5_tailnet'])); fixture.seconds = 3600;
+    const file = await chooseLarge({ seconds: 3600, bytes: 10 * MIB }); file.arrayBuffer = async () => new ArrayBuffer(8);
+    await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('The transcript ends at 1 s of 1 h.');
+    expect(fixture.writes.at(-1).snapshot.audioCacheKey).toBeUndefined();
+  });
+
+  it('hands a file OpenAI refused on to the next engine, with the limit OpenAI has', async () => {
+    const old = fetch.getMockImplementation();
+    fetch.mockImplementation(async (path, options) => path === 'https://api.openai.com/v1/audio/transcriptions' ? new Response('x', { status: 400 }) : old(path, options));
+    await mount('/import-audio', speechRuntime(['openai', 'm5_tailnet'], { openai: 'synthetic' }));
+    await chooseLarge({ seconds: null, bytes: 10 * MIB }); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('OpenAI takes files up to 25 MB (23.8 MiB) and about 23 min 20 s of audio');
+    expect(m5Calls('/v1/audio/transcriptions')).toHaveLength(1);
+  });
+
+  describe('permission', () => {
+    const ticked = () => container.querySelector('form input[type=checkbox]').checked;
+    it('falls when another file is chosen, even for the same engines', async () => {
+      await mount('/import-audio', speechRuntime(['m5_tailnet'])); await choose(); await permit();
+      expect(ticked()).toBe(true);
+      await choose('another.mp3');
+      expect(ticked()).toBe(false);
+    });
+    it('falls when the length, once read, takes an engine out of the list', async () => {
+      let answer;
+      vi.stubGlobal('Audio', class { addEventListener(type, listener) { if (type === 'loadedmetadata') answer = listener; } removeEventListener() {} removeAttribute() {} load() {} get duration() { return 3600; } });
+      await mount('/import-audio', speechRuntime(['openai', 'm5_tailnet'], { openai: 'stub' }));
+      await chooseLarge({ seconds: 3600, bytes: 10 * MIB }); await permit();
+      expect(ticked()).toBe(true);
+      await act(async () => { answer(); }); await act(async () => {});
+      expect(ticked()).toBe(false);
+      expect(submit().disabled).toBe(true);
+    });
+    it('falls when the settings change underneath it, as they do when a key is added', async () => {
+      await mount('/import-audio', speechRuntime(['m5_tailnet'])); await choose(); await permit();
+      await mount('/import-audio', speechRuntime(['m5_tailnet']));
+      expect(ticked()).toBe(false);
+    });
+    it('cannot be used while the saved keys are being read', async () => {
+      await mount('/import-audio', { ...speechRuntime(['openai'], {}), credentialsReady: false });
+      expect(container.textContent).toContain('Reading your saved keys');
+      expect(importOrder()).toBe('Transcription …');
+      expect(consentText()).toContain('the engines in your order');
+      await choose(); await permit();
+      expect(submit().disabled).toBe(true);
+    });
+  });
+
+  it('adds the M5 in front for a link that asks for it, and names it', async () => {
+    await mount('/import-audio?edge=1', speechRuntime(['openai'], { openai: 'stub' }));
+    expect(importOrder()).toBe('Transcription M5 Tailnet STT → OpenAI');
+    expect(consentText()).toContain('send this audio to my M5 Tailnet speech server, OpenAI');
+  });
+
+  it('repeats what was left out when every other engine fails too', async () => {
+    withM5(async () => { throw new TypeError('Failed to fetch'); });
+    await mount('/import-audio', speechRuntime(['openai', 'm5_tailnet', 'gemini'], { openai: 'stub', gemini: 'synthetic' }));
+    await chooseLarge({ seconds: 3000, bytes: 10 * MIB }); await permit(); await click('Create transcript & threads'); await flushArchive();
+    const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
+    expect(notice).toContain('Not used for this file: OpenAI takes up to 23 min 20 s of audio');
+    expect(notice).toContain('M5 Tailnet STT could not transcribe this file');
   });
 
   it('ignores the length of a file that was replaced while it was being read', async () => {
@@ -706,7 +805,7 @@ it('leaves M5 Tailnet STT at once when its health check fails, sends it no audio
 });
 
 it('shows when the M5 wait ends and moves to the next provider when asked', async () => {
-  // Ten minutes of audio: one minute plus a tenth of its length, so a two-minute wait.
+  // Ten minutes of audio in 6 MiB: one minute, a tenth of its length, and 12 s to upload it.
   vi.stubGlobal('Audio', class {
     addEventListener(type, listener) { if (type === 'loadedmetadata') this.loaded = listener; }
     removeEventListener() {}
@@ -722,9 +821,9 @@ it('shows when the M5 wait ends and moves to the next provider when asked', asyn
         options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
       }));
   await mount('/import-audio', m5Runtime);
-  await choose('garden.wav'); await permit(); await click('Create transcript & threads');
+  await chooseLarge({ seconds: 600, bytes: 6 * MIB, name: 'garden.wav' }); await permit(); await click('Create transcript & threads');
   await act(async () => new Promise(resolve => setTimeout(resolve, 50)));
-  expect(container.textContent).toMatch(/Transcribing your audio on M5 Tailnet STT\. · \d+ s elapsed · Falls back to OpenAI in (120|119) s/);
+  expect(container.textContent).toMatch(/Transcribing your audio on M5 Tailnet STT\. · \d+ s elapsed · Falls back to OpenAI in (132|131) s/);
   expect(fixture.sessions).toHaveLength(0);
   await click('Use OpenAI now'); await flushArchive();
   expect(upload.aborted).toBe(true);
