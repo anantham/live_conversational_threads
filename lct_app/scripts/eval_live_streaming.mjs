@@ -18,6 +18,25 @@ const BASE_URL = (process.argv[2] || 'http://127.0.0.1:4173').replace(/\/+$/, ''
 const STREAM_WAV = '/private/tmp/lct-synthetic-convos/03_church_of_interruption_flow.wav';
 const IMPORT_M4A = '/private/tmp/lct-synthetic-convos/04_product_postmortem_blame_vs_systems.m4a';
 
+// Five 6 s slices reach 30 s into the stream recording, past two slices (6-12 s and 24-30 s) that begin
+// mid-sentence and that Parakeet alone returns no text for.
+const MIN_LIVE_SLICES = 5;
+
+/** Seconds in which the server's diarizer heard anyone speaking; overlapping speakers count once. */
+function diarizedSpeechSeconds(diarization) {
+  const spans = (Array.isArray(diarization) ? diarization : [])
+    .map(span => [span?.start, span?.end])
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0, coveredTo = -Infinity;
+  for (const [start, end] of spans) {
+    if (end <= coveredTo) continue;
+    total += end - Math.max(start, coveredTo);
+    coveredTo = end;
+  }
+  return total;
+}
+
 const results = [];
 async function check(name, fn) {
   const t0 = Date.now();
@@ -74,6 +93,25 @@ try {
     page.on('request', req => {
       if (req.url().includes('/v1/audio/transcriptions') && req.method() === 'POST') livePosts += 1;
     });
+    // Every slice's reply, not just the first: the speech server can answer 200 with no text for a
+    // slice in which people were talking, and a check that stops at the first words cannot see that.
+    const sliceReplies = [];
+    const sliceErrors = [];
+    const readingReplies = [];
+    page.on('response', res => {
+      if (!res.url().includes('/v1/audio/transcriptions') || res.request().method() !== 'POST') return;
+      // An error reply is not a slice that came back; counted apart so it cannot pass as a quiet one.
+      if (!res.ok()) { sliceErrors.push(`HTTP ${res.status()}`); return; }
+      readingReplies.push(res.json().then(reply => {
+        sliceReplies.push({
+          chars: String(reply?.text || '').trim().length,
+          speechSeconds: diarizedSpeechSeconds(reply?.diarization),
+          textEngine: reply?._text_engine || reply?._engine || '?',
+          // Set only when the server has a live-text engine configured and could not use it.
+          textFallback: reply?._text_fallback || null,
+        });
+      }).catch(error => { sliceErrors.push(`unreadable reply (${error?.message || error})`); }));
+    });
     await page.goto(`${BASE_URL}/new`, { waitUntil: 'domcontentloaded' });
     const startBtn = page.getByRole('button', { name: /Start/i }).first();
     await startBtn.waitFor({ timeout: 15_000 });
@@ -109,6 +147,22 @@ try {
     const returnedBtn = page.getByRole('button', { name: 'Returned' }).first();
     await returnedBtn.click();
 
+    // Keep recording until several slices have come back, so slices that begin mid-sentence are covered.
+    const sliceDeadline = Date.now() + 45_000;
+    while (sliceReplies.length < MIN_LIVE_SLICES && Date.now() < sliceDeadline) await page.waitForTimeout(500);
+    await Promise.all(readingReplies.slice());
+    // Judged before Stop: Stop retries empty slices, which would add replies for the same audio.
+    const slices = sliceReplies.map((slice, index) => ({ ...slice, number: index + 1 }));
+    const errorsBeforeStop = sliceErrors.slice();
+    const silentSpeech = slices.filter(slice => slice.chars === 0 && slice.speechSeconds >= 2);
+    const fellBack = slices.filter(slice => slice.textFallback);
+    // Speech is judged from the reply's diarization. If no reply carries any, the empty-slice check
+    // below has nothing to go on and would pass whatever came back.
+    const judged = slices.filter(slice => slice.speechSeconds > 0);
+    const sliceSummary = slices
+      .map(s => `${s.chars}ch/${s.speechSeconds.toFixed(1)}s/${s.textEngine}${s.textFallback ? `(fallback: ${s.textFallback})` : ''}`)
+      .join(', ');
+
     // Stop recording cleanly
     const stopBtn = page.getByRole('button', { name: /Stop/i }).first();
     if (await stopBtn.isVisible().catch(() => false)) await stopBtn.click();
@@ -118,7 +172,25 @@ try {
       return h ? [...h.querySelectorAll('p:not(.sr-only)')].map(p => p.textContent || '').join(' ').trim().slice(0, 90) : '';
     });
     if (!gotWords) throw new Error(`Expected live words from M5 streaming (livePosts=${livePosts}, preview="${preview}")`);
-    return `livePosts=${livePosts}, liveWords=${gotWords}, pins=2 (1 Returned), preview="${preview.replace(/\s+/g, ' ')}"`;
+    if (slices.length < MIN_LIVE_SLICES) {
+      throw new Error(`Expected ${MIN_LIVE_SLICES} live slice replies before Stop, got ${slices.length} [chars/speech/engine: ${sliceSummary}]`);
+    }
+    if (errorsBeforeStop.length) {
+      throw new Error(`${errorsBeforeStop.length} live slice upload(s) failed: ${errorsBeforeStop.join(', ')} [chars/speech/engine: ${sliceSummary}]`);
+    }
+    if (silentSpeech.length) {
+      throw new Error(`Slice ${silentSpeech.map(s => s.number).join(', ')} of ${slices.length} held speech but returned no text [chars/speech/engine: ${sliceSummary}]`);
+    }
+    if (!judged.length) {
+      throw new Error(`No live slice reply carried diarization, so slices that held speech cannot be told from quiet ones [chars/speech/engine: ${sliceSummary}]`);
+    }
+    // One slice falling back (the live-text server was busy, or heard nothing where Parakeet heard a
+    // word) is the design working, and shows in the summary. Every slice falling back means the
+    // configured live-text engine is not being used at all.
+    if (slices.length && fellBack.length === slices.length) {
+      throw new Error(`No slice got its text from the configured live-text engine [chars/speech/engine: ${sliceSummary}]`);
+    }
+    return `livePosts=${livePosts}, liveWords=${gotWords}, slices [chars/speech/engine]: ${sliceSummary}, pins=2 (1 Returned), preview="${preview.replace(/\s+/g, ' ')}"`;
   });
 
   await check('3. /import-audio cold M5 STT + warm SHA-256 cache hit', async () => {

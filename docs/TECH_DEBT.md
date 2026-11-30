@@ -584,4 +584,17 @@ The request ownership repairs keep coverage on the public pages.
 
 ### 2026-11-25 — Windowed transcript import panel
 
+`lct_app/src/pages/SitesTranscriptImport.jsx` combines local file intake, transcript preview and windowed generation state. If the import flow grows, extract `MultiWindowPipelinePanel` and its readiness and cancellation handling into a focused component. The window splitting and artifact assembly already run independently in `longTranscriptPipeline.js`.
+
+## 2026-11-29 — fluidaudio-stt server is one 660-line script with no unit tests
+
+`lct_python_backend/local_stt/fluidaudio_stt/Sources/fluidaudio-stt/main.swift` holds configuration, segment
+building, speaker assignment, audio decoding, the diarizer and recognizer services, CORS and the whole
+transcription handler as top-level code in an executable target, which a test target cannot import. The
+live-text work added its client as a separate file (`LiveTextClient.swift`, depends on nothing in
+`main.swift`) and a behaviour check through HTTP (`scripts/check_live_text.py`), but pure logic such as
+`buildSegments`, `assignSpeaker`, `LiveTextClient.parse` and the text-selection rule still has no unit test.
+Suggested split: a library target (segments, speaker assignment, live-text client, text selection) plus a
+thin executable for the HTTP wiring, with an XCTest target for the library.
+
 `lct_app/src/pages/SitesTranscriptImport.jsx` combines local file intake, transcript preview and windowed generation state. If the import flow grows, extract `MultiWindowPipelinePanel` and its readiness and cancellation handling into a focused component. Window splitting already runs independently in `longTranscriptPipeline.js` (the old windowed pipeline was removed on 2026-11-27; generation runs through `glanceDetailPipeline.js`).
