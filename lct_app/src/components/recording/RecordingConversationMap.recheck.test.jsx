@@ -94,6 +94,16 @@ describe('an unavailable map panel asks again by itself', () => {
     expect(asked()).toBe(2);
   });
 
+  it('does not claim "busy" when the Site does not say what the reason is, and still asks again', async () => {
+    status = () => json({ ...yes, available: false, personal_available: undefined, attempt_limit_reached: undefined });
+    await mount();
+    expect(schedule.state).toBe('unavailable');
+    expect(container.textContent).not.toContain('Map making is busy');
+    expect(container.textContent).toContain('Shared generation capacity is unavailable');
+    await tick(10_000);
+    expect(asked()).toBe(2);
+  });
+
   it('does not ask while the tab is hidden, and asks at once when it comes back', async () => {
     status = () => json(busy);
     await mount();

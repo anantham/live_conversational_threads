@@ -92,9 +92,9 @@ describe('the status agrees with admission', () => {
   it('is unavailable on every order when the ledger cannot be read or generation is not set up', async () => {
     const ready = env.DB;
     env.DB = { prepare() { throw new Error('synthetic storage failure'); } };
-    for (const routes of [[own], [site]]) expect((await said(routes)).available).toBe(false);
+    for (const routes of [[own], [site]]) expect(await said(routes)).toMatchObject({ available: false, limitReached: undefined });
     env.DB = ready; delete env.LCT_OPENROUTER_AUDIENCE;
-    expect((await said([own])).available).toBe(false);
+    expect(await said([own])).toMatchObject({ available: false, limitReached: undefined });
   });
 });
 

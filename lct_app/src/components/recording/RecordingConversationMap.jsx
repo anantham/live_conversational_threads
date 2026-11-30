@@ -85,8 +85,9 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     : unavailable === 'capacity' ? (status.limitReached ? RECHECK_AT_LIMIT_MS : RECHECK_MS)
     : status || !setupFailed ? null : setupFailed === 'not-asked' ? RECHECK_NOT_ASKED_MS : RECHECK_MS;
   useMapStatusRecheck(recheckMs, async signal => {
+    const epoch = statusEpoch.current;
     const data = await readStatus(signal);
-    if (signal.aborted || !alive.current) return;
+    if (signal.aborted || !alive.current || epoch !== statusEpoch.current) return;
     setStatus({ selection: routeSelection, data });
     if (setupFailed) { setSetupFailed(null); setError(''); }
   });
@@ -189,7 +190,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   // The canvas shows this schedule while the panel is closed. It carries counts and times only, never transcript text.
   const scheduleState = activity === 'generate' ? 'mapping'
     : !status && activity === 'load' ? 'checking'
-    : unavailable === 'capacity' && !status.limitReached ? 'busy'
+    : unavailable === 'capacity' && status.limitReached === false ? 'busy'
     : !status?.enabled || !status.available ? 'unavailable'
     : !consent ? 'needs-consent'
     : error ? 'error'

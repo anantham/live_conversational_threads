@@ -662,7 +662,8 @@ async function handleMapSettings(request, env, path) {
     // at PERSONAL_PACING, any order that can reach the site key at the site key's. One answer at the site key's
     // pacing told people on their own key "unavailable" when their request would have been admitted.
     return openRouterJSON(200, { available: capacityAt(shared), personal_available: capacityAt(PERSONAL_PACING),
-      attempt_limit_reached: limitReached, shared_budget_available: budgetOpen,
+      // Absent when nothing is known about attempts, so a page cannot read a failed ledger as "only busy".
+      ...(configured ? { attempt_limit_reached: limitReached } : {}), shared_budget_available: budgetOpen,
       audience: shared.audience, attempt_limit_enabled: shared.attemptLimitEnabled,
       personal: env.LCT_PERSONAL_PROVIDERS_ENABLED === 'true',
       ...(budget ? { budget } : {}),
