@@ -374,6 +374,192 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     expect(events.failures).toEqual([]);
   });
 
+  // Test intent (slivers): Stop or Pause just after a 6 s cut leaves a slice of a fraction of a second.
+  // FluidAudio refuses audio under 300 ms with HTTP 500, which was retried and reported as lost speech.
+  // The server answers 200 for such a slice when its live-text engine is up (and may return a word from it),
+  // so the refusal is met on an older server, or while that engine is down.
+  // - A sliver is still uploaded, and words that come back for it are kept.
+  // - Refused as too short, it is an answered slice without words: no retry, no message, no gap; audio kept.
+  // - Stopped within about 50 ms, Chromium writes a file header and no sound, which the server refuses with 415
+  //   whatever its engines. That counts the same way, for a slice of under a tenth of a second only.
+  // - Only those refusals, and only for a slice that really was short: any other error on a sliver, and the
+  //   same refusals for a slice of normal length (its audio did not survive), stay a retry and a gap.
+  // - "Short" is the time recorded, up to the stop request, not up to the recorder's stop event, which a busy
+  //   page delivers late. (Measured in Chromium: audio length = that time, less 0 to 60 ms.)
+  const tooShort = () => Response.json(
+    { error: 'transcription failed: Invalid audio data provided. Must be at least 300ms of 16kHz audio.' }, { status: 500 });
+  const noAudio = () => Response.json({ error: 'the upload is not audio this server can decode' }, { status: 415 });
+  const said = text => Response.json({ segments: [{ start: 0, end: 0.1, speaker: '1', text }] });
+  const partsSent = fetchMock => transcriptionCalls(fetchMock).map(([, init]) => init.body.get('file').name.split('.')[0]);
+  /** Answers each upload by slice and attempt: `answers` maps 'slice-N' to its replies, in order (the last repeats). */
+  const answering = answers => {
+    const tries = {};
+    return async (u, init) => {
+      if (String(u).endsWith('/health')) return healthy();
+      const part = init.body.get('file').name.split('.')[0];
+      const at = tries[part] ?? 0;
+      tries[part] = at + 1;
+      const replies = answers[part] ?? [() => said('Said.')];
+      return replies[Math.min(at, replies.length - 1)]();
+    };
+  };
+
+  it('does not retry or report a sliver at Stop that the server refuses as too short, and keeps its audio', async () => {
+    vi.useFakeTimers({ now: 10_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, fetchImpl: answering({ 'slice-2': [tooShort] }) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000 + 140);
+    await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-2']);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.audio.at(-1).segments.map(segment => segment.number)).toEqual([1, 2]);
+    expect(events.transcripts.at(-1).finalText).toBe('Said.');
+    expect(events.metrics.map(m => m.chunksCompleted)).toEqual([1, 2]);
+    expect(events.stages.at(-1)).toBe('stopped');
+  });
+
+  it('treats a sliver before Pause the same way, and records on after Resume', async () => {
+    vi.useFakeTimers({ now: 11_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, fetchImpl: answering({ 'slice-1': [tooShort] }) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(140);
+    await session.pause();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.failures).toEqual([]);
+    await session.resume();
+    await vi.advanceTimersByTimeAsync(3000);
+    await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-2']);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.transcripts.at(-1).finalTokens.map(token => token.startMs)).toEqual([140]);
+  });
+
+  it('keeps the words the server finds in a sliver', async () => {
+    const { session, events, fetchMock } = setup({ fetchImpl: answering({ 'slice-1': [() => said('to')] }) });
+    await session.start(); await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1']);
+    expect(events.transcripts.at(-1).finalText).toBe('to');
+  });
+
+  it('does not report a sliver that failed to upload and whose retry is refused as too short', async () => {
+    const busy = () => new Response('busy', { status: 503 });
+    const { session, events, fetchMock } = setup({ fetchImpl: answering({ 'slice-1': [busy, tooShort] }) });
+    const failures = [];
+    session.onFailure = failure => failures.push(failure);
+    await session.start(); await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-1']);
+    expect(failures.map(failure => failure.recoverable)).toEqual([true]); // marked as one the page may clear
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+  });
+
+  it.each([
+    ['another error', () => Response.json({ error: 'transcription failed: CoreML timeout' }, { status: 500 })],
+    ['an invalid-audio error that says nothing of length', () => Response.json({ error: 'transcription failed: Invalid audio data provided.' }, { status: 500 })],
+    ['an error without text', () => Response.json({ error: null }, { status: 500 })],
+    ['an error that is not an object', () => Response.json(null, { status: 500 })],
+    ['a reply that is not JSON', () => new Response('Must be at least 300ms of 16kHz audio.', { status: 502 })],
+    ['a busy server', () => new Response('busy', { status: 503 })],
+  ])('still retries and reports a sliver that gets %s', async (_label, answer) => {
+    const { session, events, fetchMock } = setup({ fetchImpl: answering({ 'slice-1': [answer] }) });
+    await session.start(); await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-1']);
+    expect(events.failures[0]).toMatch(/returned HTTP 50[023]/);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures.at(-1)).toMatch(/^One part of this recording could not be transcribed/);
+  });
+
+  it.each([
+    ['too short', tooShort, 499, 0], ['too short', tooShort, 500, 1], ['too short', tooShort, 6000, 1],
+    ['not audio', noAudio, 99, 0], ['not audio', noAudio, 100, 1], ['not audio', noAudio, 499, 1], ['not audio', noAudio, 6000, 1],
+  ])('refused as %s (%s), a slice of %i ms counts as %i gaps', async (_label, refusal, length, gaps) => {
+    vi.useFakeTimers({ now: 12_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 60_000, fetchImpl: answering({ 'slice-1': [refusal] }) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(length);
+    await session.stop();
+    expect(partsSent(fetchMock)).toHaveLength(gaps + 1);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: gaps });
+    expect(events.failures).toEqual(gaps ? [
+      expect.stringMatching(/returned HTTP (500|415)/),
+      expect.stringMatching(/^One part of this recording could not be transcribed/),
+    ] : []);
+  });
+
+  /** Delivers each recorder's stop event `late` ms after the stop request, as a busy page does. */
+  function lateRecorder(late) {
+    class LateRecorder extends FakeMediaRecorder {
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        setTimeout(() => {
+          this.ondataavailable?.({ data: new Blob([new Uint8Array([1])], { type: 'audio/webm' }) });
+          this.onstop?.();
+        }, late);
+      }
+    }
+    LateRecorder.isTypeSupported = () => true;
+    vi.stubGlobal('MediaRecorder', LateRecorder);
+  }
+
+  it('measures a sliver up to the stop request, so a late stop event does not turn it into a gap', async () => {
+    vi.useFakeTimers({ now: 13_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, fetchImpl: answering({ 'slice-2': [tooShort] }) });
+    lateRecorder(900);
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000 + 900 + 140);
+    const stopping = session.stop();
+    await vi.advanceTimersByTimeAsync(900);
+    await stopping;
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-2']);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.metrics.at(-1).audioSeconds).toBe(8); // positions still run to the stop event: 6.9 s + 1.04 s
+  });
+
+  it('does not mistake a full slice for a sliver when Stop arrives while its stop event is still on the way', async () => {
+    vi.useFakeTimers({ now: 14_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, fetchImpl: answering({ 'slice-1': [tooShort] }) });
+    lateRecorder(900);
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000 + 100); // cut requested, not delivered
+    const stopping = session.stop();
+    await vi.advanceTimersByTimeAsync(900);
+    await stopping;
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-1']);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+  });
+
+  it('measures each slice on its own when one is still stopping as the next records', async () => {
+    vi.useFakeTimers({ now: 15_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 60_000, fetchImpl: answering({ 'slice-1': [tooShort], 'slice-2': [tooShort] }) });
+    lateRecorder(5200); // longer than Pause waits
+    await session.start();
+    await vi.advanceTimersByTimeAsync(140);
+    const pausing = session.pause();
+    await vi.advanceTimersByTimeAsync(5000);
+    await pausing;
+    await session.resume();
+    await vi.advanceTimersByTimeAsync(2000); // slice 1's stop event arrives during slice 2
+    const { recordedMs } = [...session.untranscribed][0] ?? { recordedMs: 'answered' };
+    expect(recordedMs).toBe('answered');
+    expect(partsSent(fetchMock)).toEqual(['slice-1']);
+    expect(events.failures).toEqual([]);
+    session.cancel();
+  });
+
+  it('gives up on a refusal whose body never arrives, and reports the part, sliver or not', async () => {
+    const { session, events } = setup({ sliceTimeoutMs: 30, fetchImpl: async (u, init) => String(u).endsWith('/health') ? healthy() : ({
+      ok: false, status: 500,
+      json: () => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
+    }) });
+    await session.start(); await session.stop();
+    expect(events.failures[0]).toMatch(/did not answer within/);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.stages.at(-1)).toBe('stopped');
+  });
+
   it('marks every upload as a live slice, with or without speaker labels', async () => {
     for (const diarize of [true, false]) {
       // The first reply is empty with speech in it, so the slice goes out twice: once live, once at Stop.

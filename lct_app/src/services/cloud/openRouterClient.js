@@ -265,11 +265,14 @@ export async function getOrderedMapStatus(signal, routes) {
   const value = await readJSON(response, signal, 8192);
   if (typeof value.available !== 'boolean' || typeof value.personal !== 'boolean' || !value.providers) throw unreadable();
   // A Site without a shared budget, or one deployed before the flag existed, does not send it: that is a yes.
-  if (!['undefined', 'boolean'].includes(typeof value.shared_budget_available)) throw unreadable();
+  if (['shared_budget_available', 'personal_available', 'attempt_limit_reached'].some(key => !['undefined', 'boolean'].includes(typeof value[key]))) throw unreadable();
   const ready = routes.filter(({ backend, key, model }) => key
     ? value.personal && model
     : value.providers[backend]?.enabled);
-  // `available` is capacity for every route. The shared budget concerns only routes that use the site key,
+  // Capacity is admission's own rule: an order that can reach the site key is paced like the site key, and only
+  // one made entirely of the visitor's own keys is paced as theirs. An older Site sends one answer for both.
+  const capacity = ready.every(({ key }) => key) ? value.personal_available ?? value.available : value.available;
+  // The shared budget concerns only routes that use the site key,
   // so a route on the visitor's own key stays usable when that budget is used up.
   const usable = ready.filter(({ key }) => key || value.shared_budget_available !== false);
   const models = routes.flatMap(({ backend, key, model, provider }) => {
@@ -281,8 +284,8 @@ export async function getOrderedMapStatus(signal, routes) {
   // on the visitor's own key, an unavailable order can only be short of capacity.
   const sharedBudget = !(value.shared_budget_available === false && ready.length > 0 && usable.length === 0);
   // `personal` is the Site's own word that it accepts personal keys, for pages that point to one.
-  return { enabled: Boolean(ready.length), available: Boolean(usable.length && value.available), audience: value.audience, models,
-    sharedBudget, personal: value.personal };
+  return { enabled: Boolean(ready.length), available: Boolean(usable.length && capacity), audience: value.audience, models,
+    sharedBudget, personal: value.personal, limitReached: value.attempt_limit_reached };
 }
 
 // Bounds one SSE event (in UTF-16 units, about its byte size for JSON) like a JSON reply body: the

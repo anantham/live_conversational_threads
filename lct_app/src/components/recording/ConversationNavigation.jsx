@@ -7,7 +7,7 @@ export const iconButton = 'inline-flex h-11 w-11 shrink-0 items-center justify-c
 // The map panel is closed most of the time, so its state shows on the map button: a quiet dot while it updates,
 // a rose dot (and a screen-reader announcement) when it failed and needs the user.
 const MAP_LABELS = { updating: 'AI map · Updating', attention: 'AI map · Needs attention' };
-export default function ConversationNavigation({ panel, onPanelChange, title = 'New conversation', mapUpdating = false, mapError = '' }) {
+export default function ConversationNavigation({ panel, onPanelChange, title = 'New conversation', mapUpdating = false, mapError = '', children = null }) {
   // Updating wins over an old error: a new attempt clears the previous error when it starts.
   const mapStatus = mapUpdating ? 'updating' : mapError ? 'attention' : null;
   const [open, setOpen] = useState(false), root = useRef(null), trigger = useRef(null), first = useRef(null);
@@ -22,10 +22,11 @@ export default function ConversationNavigation({ panel, onPanelChange, title = '
   }, [open]);
   function show(name) { close(); onPanelChange(name); }
   const item = 'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-700';
-  return <header className="flex items-center justify-between px-3 py-2 sm:px-4">
+  return <header className="flex min-w-0 items-center gap-2 px-3 py-2 sm:px-4">
     <h1 className="sr-only">{title}</h1>
     <Link to="/" aria-label="Back to home" title="Back" className={iconButton}><ArrowLeft size={21} aria-hidden="true" /></Link>
-    <nav aria-label="Conversation navigation" className="flex items-center gap-1">
+    <div className="flex min-w-0 flex-1 justify-end">{children}</div>
+    <nav aria-label="Conversation navigation" className="flex shrink-0 items-center gap-1">
       <button type="button" className={`${iconButton} relative`} aria-label={MAP_LABELS[mapStatus] || 'AI map'} title={MAP_LABELS[mapStatus] || 'AI map'} aria-expanded={panel === 'map'} onClick={() => onPanelChange(panel === 'map' ? null : 'map')}><Network size={21} aria-hidden="true" />
         {mapStatus && <span aria-hidden="true" className={`absolute right-2 top-2 h-2 w-2 rounded-full ${mapStatus === 'attention' ? 'bg-rose-600' : 'bg-slate-400 motion-safe:animate-pulse'}`} />}</button>
       <span role="status" className="sr-only">{mapStatus === 'attention' ? 'The AI map needs attention. Open it to see why.' : ''}</span>
@@ -44,6 +45,6 @@ export default function ConversationNavigation({ panel, onPanelChange, title = '
     </nav>
   </header>;
 }
-ConversationNavigation.propTypes = { title: PropTypes.string, panel: PropTypes.string, onPanelChange: PropTypes.func.isRequired, mapUpdating: PropTypes.bool, mapError: PropTypes.string };
+ConversationNavigation.propTypes = { title: PropTypes.string, panel: PropTypes.string, onPanelChange: PropTypes.func.isRequired, mapUpdating: PropTypes.bool, mapError: PropTypes.string, children: PropTypes.node };
 export function CloseConversationTools({ onClose }) { return <button type="button" aria-label="Close tools" title="Close" className={`${iconButton} sticky top-0 float-right bg-white`} onClick={onClose}><X size={18} aria-hidden="true" /></button>; }
 CloseConversationTools.propTypes = { onClose: PropTypes.func.isRequired };

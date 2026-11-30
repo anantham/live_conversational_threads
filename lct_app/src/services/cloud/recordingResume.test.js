@@ -96,4 +96,5 @@ it('a damaged report is read as far as it makes sense, and never as a claim', ()
   expect(savedRecording(value({ recording: { id: 'c', recipients: 'x' } })).recipients).toBeNull();
   expect(savedRecording(value({ recording: { id: 'c', recipients: ['a', 3] } })).recipients).toEqual(['a']);
   expect(savedRecording(value({ resume: info({ pending: [{ number: 2, offsetMs: -5 }] }) })).pending).toEqual([{ number: 2, offsetMs: 0 }]);
+  for (const [recordedMs, read] of [[300, 300], [-1, 0], ['x', undefined], [null, undefined]]) expect(savedRecording(value({ resume: info({ pending: [{ number: 2, offsetMs: 0, recordedMs }] }) })).pending[0].recordedMs).toBe(read);
 });

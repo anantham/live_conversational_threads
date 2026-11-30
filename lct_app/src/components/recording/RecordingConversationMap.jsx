@@ -4,6 +4,7 @@ import PropTypes from 'prop-types';
 import { describeModelRoute, getRecordingMapStatus, generateRecordingMap, getOrderedMapStatus, generateOrderedRecordingMap, configuredMapRoutes, mapUnavailableReason, sharedBudgetNotice, afterSharedBudgetRefusal, isSharedBudgetBusy, isSharedBudgetRefusal, MAP_PROVIDERS } from '../../services/cloud/openRouterClient.js';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
 import { useCloudTask } from '../../hooks/useCloudTask.js';
+import { useMapStatusRecheck } from '../../hooks/useMapStatusRecheck.js';
 import PublicTaskStatus from '../PublicTaskStatus.jsx';
 import PrivateRetentionNotice from '../PrivateRetentionNotice.jsx';
 import { createRecordingThreads } from '../../services/cloud/recordingThreads.js';
@@ -11,7 +12,14 @@ import { stageGeneratedMap } from '../../services/cloud/generatedMapHandoff.js';
 import { MIN_NEW_MAP_CHARS } from './liveMapHeartbeatModel.js';
 
 const button = 'inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
+// How often an unavailable panel asks again by itself. A request limit clears slowly or not at all.
+const RECHECK_MS = 10_000, RECHECK_AT_LIMIT_MS = 60_000, RECHECK_NOT_ASKED_MS = 500;
 const interrupted = 'Waiting stopped. The attempt may still be running or counted; stopping this view does not confirm billing stopped. Keep your transcript and check setup before a deliberate retry.';
+
+const capacityNotice = ({ limitReached }) => limitReached === false
+  ? 'Map making is busy: a request just started, or earlier ones failed or have not finished. This page checks again by itself.'
+  : limitReached ? 'This Site has reached its limit on map requests. This page checks again by itself; the owner may need to raise the limit.'
+    : 'Shared generation capacity is unavailable. This page checks again by itself; unresolved attempts may need owner review.';
 
 export default function RecordingConversationMap({ localOnly = false, source, savedBundle, retention = 'ephemeral', backend: selectedBackend, onBackendChange, onHealthChange, privateEnabled, saving, onPrivateSave, onGeneratingChange, onMapChange, onMapStatusChange, liveActive = false, recordingBusy = false, onMapAttempt, stopSignal, onScheduleChange, mapNowRequest = 0, onExplore, usedAttempts = 0, onAttemptsChange }) {
   const runtime = useSitesRuntime();
@@ -48,20 +56,41 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     ? [...new Set(routes.map(({ backend }) => MAP_PROVIDERS[backend].recipient))].join(', ')
     : MAP_PROVIDERS[backend].recipient;
   const [result, setResult] = useState(null), [error, setError] = useState(''), [url, setURL] = useState('');
+  // Why nothing is known: the setup check 'failed', or was 'not-asked' because the one before it was still closing.
+  const [setupFailed, setSetupFailed] = useState(null);
   const { run, cancel, activity, elapsed } = useCloudTask('recording-map');
   const alive = useRef(true), currentSource = useRef(source), statusEpoch = useRef(0);
   currentSource.current = source;
   const navigate = useNavigate();
+  const readStatus = useCallback(signal => latestRoutes.current
+    ? getOrderedMapStatus(signal, latestRoutes.current) : getRecordingMapStatus(signal, latestBackend.current), []);
   const checkStatus = useCallback(async () => {
-    setError('');
+    setError(''); setSetupFailed(null);
     const epoch = ++statusEpoch.current;
-    const current = latestRoutes.current;
-    const response = await run('load', signal => current ? getOrderedMapStatus(signal, current) : getRecordingMapStatus(signal, latestBackend.current));
+    const response = await run('load', readStatus);
     if (!alive.current || epoch !== statusEpoch.current) return;
     if (response.data) setStatus({ selection: routeSelection, data: response.data });
-    else { setStatus(null); setError(response.outcome === 'cancelled' || response.outcome === 'timeout'
+    else {
+      setStatus(null);
+      // Without an outcome nothing was asked, which is no error. A check the user cancelled stays cancelled.
+      if (!response.outcome) { setSetupFailed('not-asked'); return; }
+      setSetupFailed(response.outcome === 'cancelled' ? null : 'failed');
+      setError(response.outcome === 'cancelled' || response.outcome === 'timeout'
       ? 'Generation setup stopped or timed out. Keep the transcript and retry setup.' : 'Generation setup is unavailable. Recording and local downloads remain available. Retry generation setup.'); }
-  }, [run, routeSelection]);
+  }, [run, readStatus, routeSelection]);
+  // Capacity comes back by itself (a moment after another request, five minutes after one that failed), so the
+  // panel asks again instead of staying "unavailable" until someone presses Retry. Not for the shared budget:
+  // status cannot see that a longer request would be refused, so only a deliberate check clears that.
+  const recheckMs = activity ? null
+    : unavailable === 'capacity' ? (status.limitReached ? RECHECK_AT_LIMIT_MS : RECHECK_MS)
+    : status || !setupFailed ? null : setupFailed === 'not-asked' ? RECHECK_NOT_ASKED_MS : RECHECK_MS;
+  useMapStatusRecheck(recheckMs, async signal => {
+    const epoch = statusEpoch.current;
+    const data = await readStatus(signal);
+    if (signal.aborted || !alive.current || epoch !== statusEpoch.current) return;
+    setStatus({ selection: routeSelection, data });
+    if (setupFailed) { setSetupFailed(null); setError(''); }
+  });
   useEffect(() => {
     alive.current = true; setConsent(null); setStatus(null); void checkStatus();
     return () => { alive.current = false; cancel(); };
@@ -167,6 +196,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   // The canvas shows this schedule while the panel is closed. It carries counts and times only, never transcript text.
   const scheduleState = activity === 'generate' ? 'mapping'
     : !status && activity === 'load' ? 'checking'
+    : unavailable === 'capacity' && status.limitReached === false ? 'busy'
     : !status?.enabled || !status.available ? 'unavailable'
     : !consent ? 'needs-consent'
     : error ? 'error'
@@ -213,7 +243,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     {status?.model && <p className="mt-3 break-words text-sm text-slate-600">{describeModelRoute(status)}</p>}
     {!activity && !status?.enabled && <p className="mt-3 text-sm leading-6 text-slate-600">Generation is waiting for provider setup and confirmed spending limits. Transcript download remains available.</p>}
     {unavailable === 'budget' && <p className="mt-3 text-sm leading-6 text-slate-600">{sharedBudgetNotice(status)} Use “Retry generation setup” to check again.</p>}
-    {unavailable === 'capacity' && <p className="mt-3 text-sm leading-6 text-slate-600">Shared generation capacity is unavailable. Check setup again before retrying; unresolved attempts may need owner review.</p>}
+    {unavailable === 'capacity' && <p className="mt-3 text-sm leading-6 text-slate-600">{capacityNotice(status)}</p>}
     {status?.audience === 'authenticated' && <p className="mt-3 text-sm text-slate-600">This generation test requires sign-in. <Link className="underline underline-offset-4" to="/private-files">Sign in from Private files</Link></p>}
     <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={consent} disabled={Boolean(activity) || saving || !status?.enabled} onChange={event => { const agreed = event.target.checked; setConsent(agreed ? routeSelection : null); setDeclined(!agreed); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
     <label className="mt-3 flex items-start gap-3 text-sm leading-6"><input type="checkbox" aria-label="Update map while I speak" className="mt-1" checked={automatic} disabled={!consent || !status?.available || attempts.current >= maxAutoAttempts} onChange={event => { userToggledAuto.current = true; if (event.target.checked) setError(''); setAutomatic(event.target.checked); }} />Update map while I speak</label>

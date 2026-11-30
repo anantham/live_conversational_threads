@@ -58,6 +58,8 @@ describe('live map heartbeat', () => {
       .toEqual({ label: 'Live map is off', busy: false, action: 'open', actionLabel: 'Set up' });
     expect(liveMapHeartbeat(schedule({ state: 'unavailable', canMapNow: false }), mapped, 1))
       .toEqual({ label: 'Map making is unavailable', busy: false, action: 'open', actionLabel: 'See why' });
+    expect(liveMapHeartbeat(schedule({ state: 'busy', canMapNow: false }), mapped, 1))
+      .toEqual({ label: 'Map is busy · checking again', busy: false, action: 'open', actionLabel: 'See why' });
   });
 
   it('offers a retry after a failed attempt even though that attempt recorded its words as sent', () => {

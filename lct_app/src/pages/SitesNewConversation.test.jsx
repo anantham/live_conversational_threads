@@ -1003,6 +1003,9 @@ describe('Sites recording page: canvas map status, speaker names and Explore', (
     expect(beat()).toBeNull();
     await deliverTranscript();
     expect(beat().textContent).toContain('Live map is off');
+    // One pill, in the top bar and never over the canvas (tests/intent/live-map-availability.md).
+    expect(container.querySelectorAll('[aria-label="Live map"]')).toHaveLength(1);
+    expect(container.querySelector('[aria-label="Conversation canvas"]').contains(beat())).toBe(false);
     await permit();
     expect(beat().textContent).toContain('3 new words');
     await act(async () => beatButton('Map now').click());

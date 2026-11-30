@@ -18,6 +18,7 @@ async function site(page, server = { up: true, uploads: [] }) {
     const body = request.postDataBuffer().toString('latin1');
     const number = Number(/filename="slice-(\d+)\./.exec(body)[1]);
     if (server.hang) return undefined; // answered by nobody
+    if (server.refuse?.(number, body)) return route.fulfill({ status: 400, headers: cors, contentType: 'application/json', body: JSON.stringify({ error: 'Audio must be at least 300ms long' }) });
     server.uploads.push(number);
     return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 2, text: `Words of slice ${number}.`, speaker: '1' }], _session_tracked: true, _session_tracking_epoch: 'epoch-1' }) });
   });
@@ -416,5 +417,23 @@ test('leaving and coming back three times in one recording keeps every part once
   expect(done.parts.every(p => p.indexes.every((index, i) => index === i))).toBe(true);
   // The saved time is the audio's own length, not the time away.
   expect(Math.abs(done.parts.reduce((sum, p) => sum + p.seconds, 0) - done.resume.elapsedMs / 1000)).toBeLessThan(1);
+  await api.expectClean();
+});
+
+test('leaving just after a cut: the sliver the server refuses keeps its audio and is no part without words', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [], refuse: number => number === 2 }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await expect.poll(() => server.uploads.length, { timeout: 15_000, intervals: [10] }).toBe(1);
+  await back(page);
+  await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  const left = await stored(page, id);
+  test.skip(left.parts.length < 2 || !(left.resume.pending.at(-1)?.recordedMs < 500), 'the browser was too slow to leave within half a second of the cut');
+  await page.evaluate(() => history.forward());
+  await button(page, 'Finish recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 15_000 }).toBe('stopped'); // and it asked nothing
+  const done = await stored(page, id);
+  expect(done.parts.map(p => p.number)).toEqual([1, 2]); expect(done.resume).toMatchObject({ pending: [], gaps: 0 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
   await api.expectClean();
 });

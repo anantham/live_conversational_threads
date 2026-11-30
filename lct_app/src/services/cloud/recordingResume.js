@@ -1,11 +1,12 @@
 // What a saved recording needs to go on where it stopped. Test intent: tests/intent/pause-and-resume.md
 //
 // A session reports `resume` with every chunk and stage, and it is stored in the same transaction as that chunk:
-// { v: 1, provider, elapsedMs, countedMs, segment, base, gaps, pending: [{ number, offsetMs }], speakers: { sessionId, epochs } }
+// { v: 1, provider, elapsedMs, countedMs, segment, base, gaps, pending: [{ number, offsetMs, recordedMs? }], speakers: { sessionId, epochs } }
 // - segment: the highest part number begun, stored or not. The next part is the one after it.
 // - countedMs: how much of that time counts against the other engine's limit.
 // - base: how many leading transcript tokens an M5 session must leave exactly as they are (another engine's).
-// - pending: M5 parts recorded and not transcribed, the one being recorded included, with their place in time.
+// - pending: M5 parts recorded and not transcribed, the one being recorded included, with their place in time
+//   and how long they were recorded, if that is known: a server may refuse one that really was too short.
 // - gaps: parts that stay without words.
 
 const RECORDER_TYPES = /^audio\/(webm|ogg|mp4)(;|$)/i;
@@ -21,7 +22,7 @@ function readInfo(value) {
     elapsedMs: count(value.elapsedMs), segment: count(value.segment), base: count(value.base), gaps: count(value.gaps),
     countedMs: Number.isFinite(value.countedMs) ? count(value.countedMs) : null,
     pending: (Array.isArray(value.pending) ? value.pending : []).filter(part => count(part?.number) && Number.isFinite(part.offsetMs))
-      .map(({ number, offsetMs }) => ({ number, offsetMs: Math.max(0, offsetMs) })),
+      .map(({ number, offsetMs, recordedMs }) => ({ number, offsetMs: Math.max(0, offsetMs), ...(Number.isFinite(recordedMs) ? { recordedMs: Math.max(0, recordedMs) } : {}) })),
     speakers: typeof value.speakers?.sessionId === 'string' && Array.isArray(value.speakers.epochs)
       ? { sessionId: value.speakers.sessionId, epochs: value.speakers.epochs.filter(epoch => typeof epoch === 'string') } : null,
   };

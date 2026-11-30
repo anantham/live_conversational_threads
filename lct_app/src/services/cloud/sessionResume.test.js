@@ -45,15 +45,24 @@ describe('M5: leaving', () => {
     await done;
     expect(log.chunks.map(c => [c.segment, c.index])).toEqual([[1, 0], [1, 1]]);
     expect(log.stages.at(-1)).toMatchObject({ stage: 'paused', elapsedOffsetMs: 2500 });
-    expect(session.resumeInfo()).toMatchObject({ v: 1, provider: 'm5_tailnet', elapsedMs: 2500, segment: 1, pending: [{ number: 1, offsetMs: 0 }] });
+    expect(session.resumeInfo()).toMatchObject({ v: 1, provider: 'm5_tailnet', elapsedMs: 2500, segment: 1, pending: [{ number: 1, offsetMs: 0, recordedMs: 2500 }] });
     await settle(); expect(uploads).toEqual([]);
+  });
+  it('a sliver left just after a cut is known to be one later: refused as too short, it is no part without words', async () => {
+    const log = seen(), session = m5(log); await session.start(); now += 300; await session.leave();
+    const [left] = session.resumeInfo().pending; expect(left).toEqual({ number: 1, offsetMs: 0, recordedMs: 300 });
+    answer = async () => Response.json({ error: 'Audio must be at least 300ms long' }, { status: 400 });
+    const later = m5(seen(), { resumeFrom: from({ segment: 1, segments: from().segments.slice(0, 1), pending: [left] }) });
+    expect(await later.fillSaved()).toBe(0); expect(uploads).toHaveLength(1);
+    const long = m5(seen(), { resumeFrom: from({ segment: 1, segments: from().segments.slice(0, 1), pending: [{ ...left, recordedMs: 4000 }] }) });
+    expect(await long.fillSaved()).toBe(1); // a longer part refused the same way is a loss
   });
   it('gives up the upload that is running, which stays to be done', async () => {
     let signal; answer = (_, s) => { signal = s; return new Promise((_resolve, reject) => s.addEventListener('abort', () => reject(new Error('aborted')))); };
     const log = seen(), session = m5(log); await session.start(); await session.pause(); await settle();
     expect(uploads).toHaveLength(1);
     await session.leave(); expect(signal.aborted).toBe(true); await settle();
-    expect(session.resumeInfo().pending).toEqual([{ number: 1, offsetMs: 0 }]); expect(log.failures).toEqual([]);
+    expect(session.resumeInfo().pending).toEqual([{ number: 1, offsetMs: 0, recordedMs: 0 }]); expect(log.failures).toEqual([]);
   });
   it('goes on in the same page, with what was not transcribed first', async () => {
     const log = seen(), session = m5(log); await session.start(); await session.leave();
@@ -83,7 +92,7 @@ describe('M5: leaving', () => {
   });
   it('reports the slice being recorded as still to be done, and the time up to now', async () => {
     const session = m5(seen()); await session.start(); now += 4200;
-    expect(session.resumeInfo()).toMatchObject({ elapsedMs: 4200, segment: 1, pending: [{ number: 1, offsetMs: 0 }] });
+    expect(session.resumeInfo()).toMatchObject({ elapsedMs: 4200, segment: 1, pending: [{ number: 1, offsetMs: 0, recordedMs: 4200 }] });
     await session.stop(); expect(session.resumeInfo()).toMatchObject({ elapsedMs: 4200, pending: [] });
   });
 });
