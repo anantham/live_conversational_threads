@@ -205,6 +205,9 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     }
   }
   generateLatest.current = generate;
+  // Updates run while recording and once it is complete. A recording that ended with a gap is neither, and a retry
+  // that was promised before it ended still comes; in a pause it waits.
+  const updatesRun = liveActive || source.complete || (retryCount > 0 && !recordingBusy);
   // The canvas shows this schedule while the panel is closed. It carries counts and times only, never transcript text.
   const scheduleState = activity === 'generate' ? 'mapping'
     : !status && activity === 'load' ? 'checking'
@@ -214,7 +217,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     : error ? 'error'
     : attemptCount >= maxAutoAttempts ? 'limit'
     // The timer below is held while a save or a setup check runs, so no countdown is promised then.
-    : automatic && !saving && !activity && (liveActive || source.complete) ? 'scheduled' : 'manual';
+    : automatic && !saving && !activity && updatesRun ? 'scheduled' : 'manual';
   const canMapNow = Boolean(consent && status?.enabled && status.available && !activity && !saving);
   useEffect(() => {
     onScheduleChange?.({ state: scheduleState, canMapNow, complete: source.complete, lastAttemptAt: lastAttempt.current,
@@ -230,7 +233,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     void generateLatest.current();
   }, [mapNowRequest]);
   useEffect(() => {
-    if (!automatic || !consent || !status?.available || activity || saving || attempts.current >= maxAutoAttempts || (!liveActive && !source.complete)) return;
+    if (!automatic || !consent || !status?.available || activity || saving || attempts.current >= maxAutoAttempts || !updatesRun) return;
     const timer = window.setInterval(() => {
       const text = currentSource.current.finalTokens.map(t => t.text).join('');
       const enough = retryCount ? true : currentSource.current.complete ? text !== lastText.current : text.length - lastText.current.length >= MIN_NEW_MAP_CHARS;
@@ -238,7 +241,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     }, 1000);
     return () => window.clearInterval(timer);
   // Transcript events update the snapshot without restarting the scheduling clock.
-  }, [automatic, consent, status, activity, saving, liveActive, source.recordingId, source.complete, backend, attemptCount, retryCount, maxAutoAttempts, autoIntervalMs]);
+  }, [automatic, consent, status, activity, saving, updatesRun, source.recordingId, source.complete, backend, attemptCount, retryCount, maxAutoAttempts, autoIntervalMs]);
   return <section aria-label="Conversation map" className="mt-8 border-t border-slate-200 pt-6">
     <h2 className="text-lg font-medium">AI map</h2>
     <p className="mt-3 max-w-[65ch] text-sm leading-6 text-slate-600">Turn finalized words into a map linked to their source. {source.complete ? 'The recording is complete.' : 'This is a partial transcript; unfinished words are excluded.'} {retention === 'local' ? 'The map saves in this browser; it is never published automatically.' : 'Generation does not save or publish it.'}</p>

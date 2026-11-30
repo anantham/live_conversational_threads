@@ -182,14 +182,32 @@ describe('a badly formed map while recording, on the visitor\'s own key', () => 
     expect(schedule.mappedChars).toBe(words(source(' Bye.')).length);
   });
 
+  it('still comes when the recording ended with a gap, which is neither live nor complete', async () => {
+    replies = [bad, bad, good];
+    await mount();
+    await tick(1_100);
+    expect(sent).toHaveLength(1);
+    await render({ liveActive: false, recordingBusy: true }); // stopping
+    await tick(5_000);
+    expect(sent).toHaveLength(1);
+    await render({ source: source(' Bye.'), recordingBusy: false });
+    expect(schedule.state).toBe('scheduled');
+    await tick(8_000);
+    expect(sent.map(call => call.text)).toEqual([words(source()), words(source(' Bye.')), words(source(' Bye.'))]);
+    expect(schedule.mappedChars).toBe(words(source(' Bye.')).length);
+    await render({ source: source(' Bye.' + more) });
+    await tick(60_000);
+    expect(sent).toHaveLength(3); // no ordinary update follows, as before
+  });
+
   it('waits while the recording is paused and goes on when it resumes', async () => {
     replies = [bad];
     await mount();
     await tick(1_100);
-    await render({ liveActive: false });
+    await render({ liveActive: false, recordingBusy: true });
     await tick(60_000);
     expect(sent).toHaveLength(1);
-    await render({ liveActive: true });
+    await render({ liveActive: true, recordingBusy: true });
     await tick(2_000);
     expect(sent).toHaveLength(2);
   });

@@ -17,5 +17,6 @@ Owner's ruling, 2026-12-01: retry a badly formed map automatically, up to twice.
   shown, as before.
 - Switching updates off, taking permission back or changing the model ends it, also while the map is being
   made. A pause holds it until the recording resumes. It sends the words there are by then.
+  A recording that ended with a gap is neither live nor complete; a retry promised before that still comes.
 - No new line on the recording screen. The pill counts down as usual, and the Map making status says what went
   wrong and that another try follows.
