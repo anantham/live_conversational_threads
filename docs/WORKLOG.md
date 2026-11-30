@@ -1,3 +1,11 @@
+## 2026-11-30 07:56 IST — #291 brought up to date with `main` (Claude Code)
+
+- Owner: "Yes, update them". Merge `e7e0c7be` (main `82c00b73`) and fix `8550a9d3`; nothing merged into `main`, nothing installed.
+- A plain merge was not enough [instrument]: `scripts/check_forwarding.py` (written by the session that built the running M5 binary, not committed until now) passed 15 of 26 on it. The server handed `:5095` the uploader's bytes, among them a file that is an MP3 to CoreAudio and an ffconcat script to ffmpeg; `main` also refused a piped FLAC and Opus in MP4. `8550a9d3` ports the running binary's behaviour, plus a `not_converted` reason where a slice could not be converted. 28 of 28 now.
+- `m5TailnetLiveSession.js`: a slice with speech and no text stays in `main`'s `untranscribed` set, so it is one gap, also when Stop's 20 s deadline cuts its retry off. Failed uploads are retried before such slices (a television would otherwise use up the deadline). Two new tests; the ordering test was red before its change, and two mutations of the gap rule were caught. Two of `main`'s tests now expect the `live_slice` field.
+- Evidence [instrument], this branch combined with #292 (tree `8017f9dd`, binary `d48cde97…`), loopback copies and synthetic audio: check_live_text 31/31, check_forwarding 28/28, check_upload_safety 42/42; 79 slices with the real Whisper server at load 28 to 50: 1,098/1,201 words (91%), 0 empty, median 1.76 s; 12 of 12 ordinary uploads equal to the running service. This branch alone: 2,539 frontend tests in 229 files pass under Node 26 (CI pins 24 and 22), ESLint clean on the touched files.
+- Not done: independent review of any of this; installing it. It differs from the running build by `main`'s connection handling, size and length limits and strict settings. Real voices still untested.
+
 ## 2026-11-30 00:25 IST — Quiet-machine repeat on the installed M5 build (Claude Code)
 
 - The build installed at 21:49 IST on 29 Nov (`b77a21a8…`) was replaced at 22:47 by another session with one that also closes the playlist hole (SHA-256 `1743c2ab906fee71…`, source tarball in `~/Documents/archive/fluidaudio-stt-20261129-pre-hole-fix/`). It hung at start, by that session's diagnosis on macOS's privacy check for `~/Documents`, and came up at 00:15:44 IST. A repeat queued by this session ran at 22:53, in that outage, and measured nothing.
