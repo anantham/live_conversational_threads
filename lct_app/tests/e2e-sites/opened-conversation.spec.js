@@ -50,9 +50,11 @@ for (const [name, width, height] of [['desktop', 1280, 800], ['phone', 375, 812]
     await expect(status).toHaveText('Opened from this device. Your microphone is off.');
     const drawn = await status.evaluate(node => { const box = node.getBoundingClientRect(); return { width: box.width, height: box.height }; });
     expect(drawn.width).toBeLessThanOrEqual(1); expect(drawn.height).toBeLessThanOrEqual(1);
-    // Only its padding is left of the strip that held the line.
-    const strip = await status.evaluate(node => node.parentElement.getBoundingClientRect().height);
-    expect(strip).toBeLessThanOrEqual(16);
+    // The words cannot run out of that box, and there is no second copy of them.
+    expect(await status.evaluate(node => { const style = getComputedStyle(node); return `${style.overflow} ${style.clipPath}`; })).toBe('hidden inset(50%)');
+    await expect(page.getByText('Opened from this device')).toHaveCount(1);
+    // Only its padding is left of the strip that held the line (polled: the saved keys are read a moment later).
+    await expect.poll(() => status.evaluate(node => node.parentElement.getBoundingClientRect().height)).toBeLessThanOrEqual(16);
     await expect(page.getByRole('button', { name: 'Start session' })).toBeEnabled();
     expect(await page.evaluate(() => window.__micAsked)).toBe(0);
     await site.expectClean();
