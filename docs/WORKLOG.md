@@ -1,4 +1,10 @@
 ## 2026-11-30 21:06 IST — Ten open PRs combined into one branch (Claude Code)
+## 2026-11-30 20:34 IST — `main` `74f962a2` (#289) merged into `feat/collapse-live-tags` (PR #300)
+
+- Clean; both sides change `SitesNewConversation.jsx`, in different places. No line of this file missing from either side.
+- On the merged code: full suite three times, 2761 of 2762 (`publicDrive`: the sandbox refuses a local port); lint 0 errors; app and Sites builds ok; the 35 deliberate breaks each fail a test (229 tests of the page and its parts). Not looked at again in a browser after the merge.
+
+## 2026-11-30 20:06 IST — The live tags are collapsed into one button, and pins can be removed (`feat/collapse-live-tags`)
 
 Branch `claude/combine-ten-prs-de1976` on `main` `74f962a2`. Owner: "Yes, combine ten", which waives the missing outside review for these ten heads in this combination. Merged one at a time with merge commits, so each head is an ancestor: #292 `d0fd70f2`, #299 `eae5d430`, #301 `0570ce70`, #300 `8c20442a`, #295 `7460f850`, #287 `962915de`, #275 `414dd93a`, #281 `0ce4a953`, #280 `3390aa3f`, #293 `e7c1bf48`. Nothing merged into `main`, published, deployed or installed.
 
