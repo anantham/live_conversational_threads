@@ -470,6 +470,19 @@ describe('Sites recording page', () => {
         expect(lines(true)).toEqual([]); expect(lines(false)).toEqual([OPENED]);
       });
 
+      // Reading a long recording takes a moment, and the page can be used meanwhile.
+      it.each([['Settings', 'Settings'], ['AI map', 'AI map']])('leaves %s open when it was opened while the recording was being read', async (_name, heading) => {
+        let read;
+        fixture.restored = new Promise(resolve => { read = resolve; });
+        window.history.replaceState(null, '', '/new?local=synthetic-restored'); await mount(true);
+        expect(container.textContent).toContain('Opening saved conversation');
+        if (heading === 'Settings') { await click('More options'); await click('Settings'); } else await click('AI map');
+        const chosen = shownPanel();
+        await act(async () => { read({ id: 'synthetic-restored', version: 1, recording: recordingOf(false), transcript: wordless, map: null, audio: audio(true), stage: 'stopped', updatedAt: 1, segments: [] }); await Promise.resolve(); });
+        expect(container.textContent).not.toContain('Opening saved conversation');
+        expect(shownPanel()).toBe(chosen); expect(shownPanel().querySelector('audio')).toBeNull();
+      });
+
       it('closes the files again when a new recording starts', async () => {
         await open({ recording: recordingOf(false), transcript: wordless, audio: audio(true) });
         expect(shownPanel()).toBeTruthy();

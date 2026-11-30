@@ -163,7 +163,7 @@ export default function SitesNewConversation() {
       setActivity({ stage: value.stage === 'stopped' ? 'stopped' : 'recovered', startedAt: value.updatedAt, message: 'Opened from this device. Your microphone is off.', quiet: true });
       archive.restored(value);
       // Audio only, or cut off before its first word: the canvas would look like a new page, so open what there is.
-      if (value.audio && !value.map && !value.transcript.finalTokens.length && !value.transcript.partialText) setPanel('files');
+      if (value.audio && !value.map && !value.transcript.finalTokens.length && !value.transcript.partialText) setPanel(current => current || 'files');
       if (value.mapUnreadable) setNotice('Your audio and transcript are available. This saved map could not be read; its stored copy has not been changed. You can generate another map.');
     }).catch(failure => { if (!cancelled) setError(failure.message); }).finally(() => { if (!cancelled) setRestoring(false); });
     return () => { cancelled = true; };
