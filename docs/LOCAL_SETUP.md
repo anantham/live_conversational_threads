@@ -53,27 +53,30 @@ FRONTEND_PORT=44173 BACKEND_PORT=44180 ./start.command
 `start.command`, `start.sh` and `npm run dev` listen on `127.0.0.1`: only this computer can connect. The app has no login
 unless you set one, and whoever can connect can read, play, change and delete every conversation.
 
-From a phone or another computer, there are three ways. The first two leave the app on `127.0.0.1`:
+**From another computer**, keep the app on `127.0.0.1` and use an SSH tunnel for both ports, because the page that
+`start.command` and `npm run dev` serve calls the backend at `http://localhost:43180`:
 
-- **An SSH tunnel** from the other computer: `ssh -L 43173:localhost:43173 <this computer>`, then open
-  `http://localhost:43173` there. The microphone works, because the browser sees `localhost`.
-- **Tailscale Serve** on this computer, pointed at port `43173`. The page then has HTTPS, which a phone needs for the
-  microphone. Every device that your tailnet lets reach this one gets in **without a login**.
-- **The whole network**, in `lct_python_backend/.env`:
+```bash
+ssh -L 43173:localhost:43173 -L 43180:localhost:43180 <this computer>
+```
 
-  ```text
-  LCT_LISTEN_ON_NETWORK=1
-  AUTH_TOKEN=<long random text>
-  AUDIO_DOWNLOAD_TOKEN=<another one>
-  ```
+Then open `http://localhost:43173` there. The microphone works, because the browser sees `localhost`.
 
-  Without both tokens the launcher refuses to start. `AUTH_TOKEN` alone leaves the recordings open. An empty line in that
-  file beats a value given on the command line, so set them in the file. The connection is plain HTTP, so anyone who
-  can watch the network can read the token.
+**For programs on other devices**, the app can listen on every network. In `lct_python_backend/.env`:
 
-  With `AUTH_TOKEN` set, the web page cannot reach the backend by itself: it has no place to type the token, and
-  `VITE_AUTH_TOKEN`, which would put it into the page, hands it to everyone who can open the page (the launcher warns).
-  So this way is for programs that send the token themselves. For people, use one of the first two.
+```text
+LCT_LISTEN_ON_NETWORK=1
+AUTH_TOKEN=<long random text>
+AUDIO_DOWNLOAD_TOKEN=<another one>
+```
+
+Without both tokens the launcher refuses to start: `AUTH_TOKEN` alone leaves the recordings open. Set them in that file,
+because an empty line there beats a value given on the command line. The connection is plain HTTP, so anyone who can
+watch the network can read the token.
+
+This does not make the web page usable from another device. Its calls go to `localhost`, which there is the other device,
+and it has no place to type the token. `VITE_AUTH_TOKEN` would put the token into the page and so hand it to everyone who
+can open it (the launcher warns).
 
 These settings do not change `start_services.ps1` (Windows), which still listens on every network, nor a backend that is
 started by other means.
