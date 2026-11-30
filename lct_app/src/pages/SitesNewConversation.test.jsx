@@ -883,6 +883,28 @@ describe('Sites recording page', () => {
     expect(generationCalls()).toHaveLength(1);
   });
 
+  // Owner, 2026-11-30: a live map arrives every minute or so, and the line announcing it stayed for the whole recording.
+  it('adds no line above the canvas when a live map arrives', async () => {
+    transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permitMap();
+    // Outside the tools panel: the map's own panel says what it needs to, and is closed unless asked for.
+    const lines = () => [...container.querySelectorAll('p[role="status"]')].filter(line => !line.closest('[aria-label="Conversation tools"]')).map(line => line.textContent);
+    const before = lines();
+    await click('Generate conversation map');
+    expect(JSON.parse(container.querySelector('#recording-map-json').value).conversation_title).toBe('Synthetic generated recording');
+    expect(lines()).toEqual(before);
+    expect(container.textContent).not.toMatch(/map updated/i);
+  });
+
+  it('drops the notice about an unreadable saved map once a new map arrives', async () => {
+    const id = 'synthetic-restored';
+    fixture.restored = { id, version: 1, recording: { id, startedAt: 1, transcribe: true, retention: 'local' }, transcript, map: null, mapUnreadable: true, audio: null, stage: 'stopped', updatedAt: 1, segments: [] };
+    generation = true; window.history.replaceState(null, '', `/new?local=${id}`); await mount(true);
+    expect(container.textContent).toContain('This saved map could not be read');
+    await permitMap(); await click('Generate conversation map');
+    expect(container.querySelector('#recording-map-json')).toBeTruthy();
+    expect(container.textContent).not.toContain('This saved map could not be read');
+  });
+
 });
 
 it('starts a fresh ephemeral conversation after opening a saved one without restoring over the new session', async () => {
