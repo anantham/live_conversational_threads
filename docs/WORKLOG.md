@@ -1,3 +1,10 @@
+## 2026-11-30 22:15 IST — `main` `7baa8ee3` merged into PR #281; what is left in it
+
+- #305 carries this branch up to `0ce4a953` into `main`. Left in #281: the finished-map check (`178a90bf`, one line of code), its four tests, and records. `main` still has that hole until this merges.
+- Merge `ed7aad37`: clean. Two lines are gone on purpose: the open-issue line this branch marks fixed, and the entry #287 corrects. On the merged code: full suite three times, 3083 of 3084 (`publicDrive`: the sandbox refuses a local port); lint 0 errors; app and Sites builds ok; without the check, one of the four tests fails.
+- **`particle-1` finished and meets the pass mark written before any run:** planted bugs caught in 3 of 3 (budget, late), 2 of 2 (lost, guard) and 1 of 1 (tie; two runs never got through the rate limit) replies, so at least 4 of 5 in 2 of 3 whatever the missing ones say. On the real code (2 replies) its High findings were real: the finished map, and names left behind, part of which is kept on purpose. Judged by the session that wrote the code. Its own earlier verdict on `244c8561` was NOT SAFE for those two. A run on the current code was started; its result is not in this entry. Whether it counts for the gate is the owner's call. No paid calls.
+- Its reading of #289 (already on `main`), checked by reading only: editing the M5 address while off the tailnet saves the order on screen as chosen, so Soniox can stay first once back on it; the status indicator falls back to Soniox when no live provider is enabled (older than #289). Not changed here.
+
 ## 2026-11-30 20:26 IST — The finished map is held back once the panel is gone, and the merge of #289 (PR #281)
 
 Owner, in this session: "Yes, fix it" (the hole recorded at 19:32 today).
