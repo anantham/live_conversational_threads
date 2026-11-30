@@ -12,6 +12,7 @@
 - Two tabs: a save's read and write are one transaction, so a save in another tab is wholly before or wholly
   after it, and the file name and Drive link that other tab stored are kept.
 - A later save keeps when the map was first opened, its file name and its Drive link.
+- A save given a function asks it when its write runs, so an edit queued behind the opening save knows how that ended.
 - The same map open in two tabs from two files: an edit keeps the file name and Drive link that were stored last, in
   whichever tab. The tab's own are used only until one save that gives them is stored, or when nothing is stored any
   more (the map was removed meanwhile).

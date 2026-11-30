@@ -234,6 +234,26 @@ test('an edit keeps the file name and Drive link another tab stored, and gives i
   expect(await origin()).toEqual(['edited again', 'first.threads', 'first-file']);
 });
 
+test('a save asks what to give when its write runs, not when it was asked for', async ({ context, baseURL }) => {
+  const [first, second] = [await openLibrary(context, baseURL), await openLibrary(context, baseURL)];
+  const writing = first.evaluate(async () => {
+    window.slowOpens([0, 800]); // the edit's write is held up, with the opening already stored
+    const source = { sourceName: 'first.threads', driveFileId: 'first-file' };
+    let kept = false;
+    const give = () => (kept ? { fallbackSource: source } : source); // as ThreadsViewer.jsx does
+    const opening = window.library.rememberThreadsArtifact(window.map('opened'), give).then(() => { kept = true; });
+    const edit = window.library.rememberThreadsArtifact(window.map('edited'), give);
+    await opening;
+    window.openingStored = true;
+    await edit;
+  });
+  await first.waitForFunction(() => window.openingStored);
+  await second.evaluate(() => window.library.rememberThreadsArtifact(window.map('opened again'), { sourceName: 'second.threads', driveFileId: 'second-file' }).then(() => {}));
+  await writing;
+  const record = await stored(second);
+  expect([record.bundle.edit, record.sourceName, record.driveFileId]).toEqual(['edited', 'second.threads', 'second-file']);
+});
+
 // The same through the real viewer: one map open in two tabs, from two files.
 test('an edit in one tab does not put back an old file name', async ({ context }) => {
   const threads = edit => Buffer.from(JSON.stringify({ format: 'lct.threads', format_version: 2, conversation_id: 'map-1', conversation_title: edit,

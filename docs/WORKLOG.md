@@ -5,7 +5,8 @@ Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix
 - **Pin list.** Closing "Checks" left the pin list open for the next time; the intent says it closes too. `LiveChecksBar.jsx`: it does now.
 - **File name and Drive link.** With one map open in two tabs, an edit gave its tab's opening file name and Drive link again and so put back an old one. `ThreadsViewer.jsx`, `threadsArtifact.js`: until a save that gives them is stored, an edit's save stands in for the opening one, as before; after that they are only a fallback, used when nothing is stored. Not "give nothing after the first save", which the review suggested: a map removed in another tab and then edited here would lose its name.
 - **Test intent changed.** `ThreadsViewer.claimCheck.test.jsx` said every edit gives the source again. That was the fault; it now says until one save of it is stored.
-- **Checked.** New tests fail on `main`'s code, among them a real two-tab browser test (Chromium, real storage). 13 deliberate breaks: 11 caught at first, two tests added, 13 caught. Full suites: see the PR.
+- **Review.** Codex (`gpt-6.1-terra`, commit hook) on `e5aa92aa`: No-Go, accepted. An edit queued behind a pending opening save decided what to give when it was asked for. `rememberThreadsArtifact` now also takes a function and asks it when the write runs; reproduced first, in a unit test and in Chromium. Grok: balance exhausted (402), Gemini: quota.
+- **Checked.** New tests fail on `main`'s code, among them a real two-tab browser test (Chromium, real storage). 15 deliberate breaks, all caught (two only after tests were added).
 - **Found, not changed** (`ISSUES.md`): flagging a card does nothing, silently, in a map whose nodes are stored in nested lists.
 
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
