@@ -10,6 +10,7 @@ import PrivateRetentionNotice from '../PrivateRetentionNotice.jsx';
 import { createRecordingThreads } from '../../services/cloud/recordingThreads.js';
 import { stageGeneratedMap } from '../../services/cloud/generatedMapHandoff.js';
 import { MIN_NEW_MAP_CHARS } from './liveMapHeartbeatModel.js';
+import { mapRecipients, OWN_KEY_MAPS, ownKeysOnly, readMapConsent, rememberMapConsent } from '../../services/cloud/mapConsent.js';
 
 const button = 'inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
 // How often an unavailable panel asks again by itself. A request limit clears slowly or not at all.
@@ -24,11 +25,12 @@ const capacityNotice = ({ limitReached }) => limitReached === false
 export default function RecordingConversationMap({ localOnly = false, source, savedBundle, retention = 'ephemeral', backend: selectedBackend, onBackendChange, onHealthChange, privateEnabled, saving, onPrivateSave, onGeneratingChange, onMapChange, onMapStatusChange, liveActive = false, recordingBusy = false, onMapAttempt, stopSignal, onScheduleChange, mapNowRequest = 0, onExplore, hasAudio = false }) {
   const runtime = useSitesRuntime();
   const routes = useMemo(() => runtime ? configuredMapRoutes(runtime) : null, [runtime]);
-  // Every route in the chain must use a personal key before words may go out without the tick box below.
-  // One site-key fallback in the chain is still a recipient the user has not agreed to, on a shared allowance.
-  const personalOnly = useMemo(() => Boolean(routes?.length && routes.every(route => route.key)), [routes]);
-  const maxAutoAttempts = personalOnly ? 20 : 6;
-  const autoIntervalMs = personalOnly ? 25_000 : 45_000;
+  // Only an order of the visitor's own keys has an answer that is remembered (mapConsent.js). One Site-key fallback in it
+  // is on a shared allowance, and the box below is then ticked by hand each time.
+  const personalOnly = useMemo(() => ownKeysOnly(routes), [routes]);
+  const wouldReceive = useMemo(() => mapRecipients(routes), [routes]);
+  const maxAutoAttempts = personalOnly ? OWN_KEY_MAPS.times : 6;
+  const autoIntervalMs = personalOnly ? OWN_KEY_MAPS.everySeconds * 1000 : 45_000;
   const [served, setServed] = useState(null);
   const [localBackend, setLocalBackend] = useState('openrouter');
   const backend = selectedBackend ?? localBackend;
@@ -49,9 +51,9 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   const status = checkedStatus?.selection === routeSelection ? checkedStatus.data : null;
   // Why a set-up route cannot be used: the Site's shared budget, or capacity. The panel says which.
   const unavailable = mapUnavailableReason(status);
-  // With personal keys only, permission is assumed until the user unticks the box; unticking always wins.
+  // With personal keys only, a yes given before to these recipients counts; unticking the box always wins.
   // Unticking holds for the whole recording: a later change of model or key in Settings does not undo it.
-  const consent = consentedBackend === routeSelection || (personalOnly && Boolean(status?.enabled) && !declined);
+  const consent = consentedBackend === routeSelection || (personalOnly && Boolean(status?.enabled) && !declined && readMapConsent(wouldReceive) === true);
   const recipients = routes
     ? [...new Set(routes.map(({ backend }) => MAP_PROVIDERS[backend].recipient))].join(', ')
     : MAP_PROVIDERS[backend].recipient;
@@ -241,7 +243,8 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     {unavailable === 'budget' && <p className="mt-3 text-sm leading-6 text-slate-600">{sharedBudgetNotice(status)} Use “Retry generation setup” to check again.</p>}
     {unavailable === 'capacity' && <p className="mt-3 text-sm leading-6 text-slate-600">{capacityNotice(status)}</p>}
     {status?.audience === 'authenticated' && <p className="mt-3 text-sm text-slate-600">This generation test requires sign-in. <Link className="underline underline-offset-4" to="/private-files">Sign in from Private files</Link></p>}
-    <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={consent} disabled={Boolean(activity) || saving || !status?.enabled} onChange={event => { const agreed = event.target.checked; setConsent(agreed ? routeSelection : null); setDeclined(!agreed); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
+    <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={consent} disabled={Boolean(activity) || saving || !status?.enabled} onChange={event => { const agreed = event.target.checked; if (personalOnly && liveActive) rememberMapConsent(wouldReceive, agreed); setConsent(agreed ? routeSelection : null); setDeclined(!agreed); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
+    {personalOnly && liveActive && <p className="mt-1 text-xs leading-5 text-slate-500">Your answer is remembered in this browser for these recipients. While it is ticked, maps start by themselves in later recordings too.</p>}
     <label className="mt-3 flex items-start gap-3 text-sm leading-6"><input type="checkbox" aria-label="Update map while I speak" className="mt-1" checked={automatic} disabled={!consent || !status?.available || attempts.current >= maxAutoAttempts} onChange={event => { userToggledAuto.current = true; if (event.target.checked) setError(''); setAutomatic(event.target.checked); }} />Update map while I speak</label>
     <p className="mt-1 text-xs leading-5 text-slate-500">Updates use new confirmed words, at most once every {Math.round(autoIntervalMs / 1000)} seconds. Automatic updates stop after {maxAutoAttempts} attempts per conversation. {attemptCount > 0 && `${attemptCount} attempts used.`}</p>
     {attemptCount >= maxAutoAttempts && <p role="status" className="mt-2 text-xs text-slate-600">Automatic updates have reached their limit. You can still request a map deliberately if shared capacity is available.</p>}

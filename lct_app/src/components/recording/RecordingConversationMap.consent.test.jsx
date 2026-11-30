@@ -1,6 +1,6 @@
 // Test intent (review fixes, 2026-11-27):
-// - With personal keys on every route, permission to send words is assumed and live updates start by
-//   themselves, once. The permission box can still be unticked, and unticking stops everything.
+// - Changed 2026-12-01 (tests/intent/map-words-permission.md): with personal keys on every route nothing is sent before a
+//   yes to the recipients. After one, live updates start by themselves, once. The box can be unticked, which stops everything.
 // - A chain that includes a site-key route is not "personal": it needs the tick box, as a site key always has.
 // - A failed automatic update switches automatic updates off, and they stay off.
 // - A map opened from this device counts as covering its own transcript.
@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RecordingConversationMap from './RecordingConversationMap.jsx';
+import { readMapConsent, rememberMapConsent } from '../../services/cloud/mapConsent.js';
 import { SitesRuntimeContext } from '../../contexts/SitesRuntimeContext';
 import { createRecordingThreads } from '../../services/cloud/recordingThreads.js';
 
@@ -55,7 +56,9 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('live map permission and automatic updates', () => {
-  it('assumes permission and starts automatic updates once when every route uses a personal key', async () => {
+  beforeEach(() => rememberMapConsent(['anthropic'], true));
+
+  it('after a yes, starts automatic updates once when every route uses a personal key', async () => {
     await mount(personal);
     expect(permission().checked).toBe(true);
     expect(automatic().checked).toBe(true);
@@ -141,5 +144,71 @@ describe('live map permission and automatic updates', () => {
     expect(permission().checked).toBe(false);
     expect(automatic().checked).toBe(false);
     expect(generateCalls()).toHaveLength(0);
+  });
+});
+
+// tests/intent/map-words-permission.md
+describe('words are sent for maps only after a yes to the recipients', () => {
+  const two = { ...personal, keys: { ...personal.keys, gemini: 'synthetic-gemini-key' }, preferences: { ...personal.preferences, mapChain: [...personal.preferences.mapChain, { backend: 'gemini', model: 'gemini-test' }] } };
+  const rerender = (runtime, props = {}) => act(async () => root.render(<SitesRuntimeContext.Provider value={runtime}><MemoryRouter>
+    <RecordingConversationMap source={source()} saving={false} liveActive onPrivateSave={() => {}} onGeneratingChange={() => {}} onScheduleChange={value => { schedule = value; }} {...props} /></MemoryRouter></SitesRuntimeContext.Provider>));
+
+  it.each([['was never asked', null], ['said no', false]])('sends nothing when the person %s, however long the recording', async (_, answer) => {
+    if (answer !== null) rememberMapConsent(['anthropic'], answer);
+    await mount(personal);
+    expect([permission().checked, automatic().checked, automatic().disabled]).toEqual([false, false, true]);
+    await tick(600_000);
+    expect(generateCalls()).toHaveLength(0);
+    expect(schedule.state).toBe('needs-consent');
+  });
+
+  it('a tick while words come in is the answer: maps start, and the next recording does not ask', async () => {
+    await mount(personal);
+    await act(async () => permission().click());
+    expect(readMapConsent(['anthropic'])).toBe(true);
+    await tick(1500);
+    expect(generateCalls()).toHaveLength(1);
+    await rerender(personal, { source: { ...source(), recordingId: '00000000-0000-4000-8000-0000000000bb' } }); await tick(50);
+    expect(permission().checked).toBe(true);
+  });
+
+  it('an untick is an answer too, for later recordings', async () => {
+    rememberMapConsent(['anthropic'], true); generate.mockImplementation(() => new Promise(() => {}));
+    await mount(personal);
+    await act(async () => permission().click());
+    expect(readMapConsent(['anthropic'])).toBe(false);
+    await rerender(personal, { source: { ...source(), recordingId: '00000000-0000-4000-8000-0000000000bb' } }); await tick(60_000);
+    expect(permission().checked).toBe(false); expect(generateCalls()).toHaveLength(0);
+  });
+
+  it('new recipients in the middle of a recording get nothing without a yes of their own', async () => {
+    rememberMapConsent(['anthropic'], true);
+    await mount(personal); await tick(1500); expect(generateCalls()).toHaveLength(1);
+    await rerender(two, { source: source(' A further stretch of synthetic words arrives after the order was changed, long enough to count as new material for another update of it.') });
+    await tick(600_000);
+    expect(permission().checked).toBe(false); expect(generateCalls()).toHaveLength(1); expect(schedule.state).toBe('needs-consent');
+    await act(async () => permission().click());
+    expect(readMapConsent(['anthropic', 'gemini'])).toBe(true);
+  });
+
+  it('a tick for one request is not an answer for later recordings', async () => {
+    await mount(personal, { liveActive: false });
+    expect(permission().checked).toBe(false);
+    await act(async () => permission().click());
+    expect(permission().checked).toBe(true); expect(readMapConsent(['anthropic'])).toBeNull();
+    expect(container.textContent).not.toContain('remembered in this browser');
+  });
+
+  it('an order with a Site key is ticked each time, whatever was answered', async () => {
+    rememberMapConsent(['anthropic'], true); rememberMapConsent(['anthropic', 'openrouter'], true);
+    await mount(mixed);
+    expect(permission().checked).toBe(false); await tick(120_000); expect(generateCalls()).toHaveLength(0);
+    await act(async () => permission().click());
+    localStorage.clear(); await act(async () => permission().click()); expect(localStorage.length).toBe(0);
+  });
+
+  it('says that the answer is remembered, where it is', async () => {
+    await mount(personal);
+    expect(container.textContent).toContain('Your answer is remembered in this browser for these recipients. While it is ticked, maps start by themselves in later recordings too.');
   });
 });

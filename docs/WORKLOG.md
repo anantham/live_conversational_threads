@@ -1,3 +1,13 @@
+## 2026-12-01 03:14 IST — Words go to a map provider only after a yes (Claude Code)
+
+Branch `fix/ask-before-map-words` from `main` `3ab35055`, a draft PR. From a documentation audit: with only personal map keys a live recording sent its words to those companies without anyone ticking anything, while the recording box said that nothing is uploaded unless you choose it. Verified on `main` first (a browser test that fails there). Nothing merged or published. Intent: `tests/intent/map-words-permission.md`. Decision: amendment in `docs/adr/2026-10-03-recording-map-client.md`.
+
+- **Looked for an owner ruling first; there is none.** `ISSUES.md` of 27 November asked for a confirmation that was never given.
+- **Asked once per set of recipients** (`mapConsent.js`), in the recording dialog, apart from the recording promise, optional and unticked. Yes: maps start by themselves in later recordings, meetings and audio imports. No: they do not, and it is not asked again. Other recipients: asked again, and in the middle of a recording the maps stop until then.
+- **The box under AI map shows the answer** and changes it while words are coming in. A tick for one request is not remembered.
+- **Texts made true:** the dialog ("Nothing is uploaded…"), the panel, the Privacy page, `sites/README.md`.
+- **Test intent changed.** `RecordingConversationMap.consent.test.jsx` said that permission is assumed with personal keys. That was the fault.
+
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
 
 Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.

@@ -3564,6 +3564,8 @@ Still open:
 
 ## 2026-11-27 — Live maps start without the permission checkbox when a personal key is set (owner should confirm)
 
+> 2026-12-01: changed on `fix/ask-before-map-words` (draft). No owner ruling was found that made this deliberate. The recording dialog now asks once per set of recipients; see the amendment in `docs/adr/2026-10-03-recording-map-client.md`.
+
 - **What:** in the uncommitted Antigravity batch, `RecordingConversationMap.jsx` treats a configured personal key as consent (`consent = … || (hasPersonalRoute && status.enabled)`) and turns on "Update map while I speak" by itself. The checkbox still reads "I have permission to send these finalized words to …", and it now appears ticked without anyone ticking it. The site-key path is unchanged.
 - **Impact:** confirmed words go to the map provider every 25 s without that explicit step. The recording dialog still asks before capture starts. This was the owner's request ("why are the tangents not forming in real time"), so it is recorded for confirmation and for the next independent review, not reverted.
 - **Next step:** either keep it and reword the checkbox for personal keys, or move the permission into the recording dialog.

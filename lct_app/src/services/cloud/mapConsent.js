@@ -1,0 +1,42 @@
+// Remembers, in this browser only, whether maps may be made by themselves while a conversation is recorded, for an order
+// of map providers that all use the visitor's own keys. (With a Site key in the order, the box under AI map is ticked
+// each time.) The question is asked once for a set of recipients, and again when the set changes
+// (tests/intent/map-words-permission.md).
+//
+// What is stored: `lct.map_consent.v1`, with the wording version and, per set of recipients, yes or no and when. No
+// words, names or keys. Where storage is blocked, the answer holds for this page.
+const KEY = 'lct.map_consent.v1';
+// Raise this when the question changes meaning: everyone is asked again.
+export const MAP_CONSENT_VERSION = 1;
+// What the question says about how often, so it is kept beside it.
+export const OWN_KEY_MAPS = { everySeconds: 25, times: 20 };
+
+let here = {};
+
+/** Who would receive the words. For OpenRouter that includes the model provider it passes them to. */
+export function mapRecipients(routes) {
+  return [...new Set((routes || []).map(({ backend, provider }) => (backend === 'openrouter' && provider ? `openrouter:${provider}` : backend)))].sort();
+}
+/** Only when every route uses a personal key are the visitor's own keys the whole order. */
+export const ownKeysOnly = routes => Boolean(routes?.length && routes.every(route => route.key));
+
+function readAnswers() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(KEY));
+    return stored?.version === MAP_CONSENT_VERSION && stored.answers && typeof stored.answers === 'object' ? stored.answers : {};
+  } catch { return here; }
+}
+
+/** true, false, or null when it has not been asked about these recipients. */
+export function readMapConsent(recipients) {
+  if (!recipients?.length) return null;
+  const answer = readAnswers()[JSON.stringify(recipients)]?.yes;
+  return typeof answer === 'boolean' ? answer : null;
+}
+
+export function rememberMapConsent(recipients, yes) {
+  if (!recipients?.length) return;
+  const answers = { ...readAnswers(), [JSON.stringify(recipients)]: { yes: yes === true, at: Date.now() } };
+  here = answers;
+  try { localStorage.setItem(KEY, JSON.stringify({ version: MAP_CONSENT_VERSION, answers })); } catch { /* it holds for this page */ }
+}
