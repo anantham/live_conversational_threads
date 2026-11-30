@@ -1,3 +1,12 @@
+## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
+
+- **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.
+- **The check matches the server's wording (OPEN, small).** It looks for FluidAudio's "Must be at least … ms" in the error text, because the reply has no error code. If the wording changes, the false gap comes back; nothing is hidden. A code in the server's reply would be better, the next time that server is changed.
+- **The 0.5 s and 0.1 s limits were measured in Chromium only (OPEN, small).** A browser whose recorder runs further ahead of its audio would still show the false gap; one that returns almost no audio for a slice under 0.5 s would lose it without a message.
+- **An empty slice the server heard nobody in is not reported (OPEN, older).** Parakeet drops some speech without its diarizer noticing either. The live-text engine (#291) is the remedy; a page built before it still gets Parakeet's text.
+- **The canvas offers "Try again" when the attempt limit is used up (OPEN, not from this change).** "Last map did not finish · Try again" and the popover's "Map generation did not complete" read the same for a 429 that retrying cannot clear; the reason is only in the map panel. Seen on 2026-11-30 on a local preview with a lifetime cap of 30, by elimination (its counter cannot be read).
+- **Parakeet may invent a word for near-silence (OPEN, older).** Half a second of synthetic noise came back as one word, marked or not: with an empty live-text reply the server falls back to Parakeet's words.
+
 ## 2026-11-30 — Left open by imports without Soniox (branch `fix/import-without-soniox-4h`)
 
 - **OpenAI, Gemini and OpenRouter refuse long files instead of splitting them (OPEN, second change).** Speaker labels restart in each piece, so joined pieces must say "not identified" rather than reuse a number, and a missing piece must not pass for a whole transcript.
