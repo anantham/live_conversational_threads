@@ -145,7 +145,7 @@ describe('"Check again" on the transcript-import panel', () => {
   it('cannot be pressed during the visitor\'s own run', async () => {
     let finish;
     replies['/api/cloud/map/status'] = () => json(status({}));
-    replies['/api/cloud/map/generate'] = () => new Promise(resolve => { finish = () => resolve(json({ error: 'server text', code: 'attempt_limit' }, 429)); });
+    replies['/api/cloud/map/generate'] = () => new Promise(resolve => { finish = () => resolve(json({ error: 'server text', code: 'provider_refused', upstream_status: 400 }, 502)); });
     await mount();
     await act(async () => consent().click());
     await act(async () => button('Build map').click());

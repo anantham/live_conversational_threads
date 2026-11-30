@@ -6,6 +6,41 @@
 - **A comment in `fluidaudio-stt/main.swift` says browsers send at most 20 MiB (OPEN, text only).** Not touched here: the file is the speech server's.
 - **Someone who chose Soniox alone gets the M5 for files (owner's rule, stated here).** It is named in the agreement.
 
+## 2026-11-29 — Left open by the review of the overview re-ask (PR #281)
+
+A fresh Claude review read `1b144d99` (reported by the session that ran it: no P1). The findings the owner approved fixing are fixed in PR #281. These are open. None blocks the PR.
+
+- **A 429 at the shared limit is retried for about 300 s (checked).** A first overview call refused because the shared attempt limit is reached waits out the whole admission backoff, which cannot help. It cannot fail at once: with the attempt limit on, the Worker sends one code (`attempt_limit`) and one message for "limit reached", "every slot is busy" and "another attempt just started" (`lct_app/sites/openRouter.js:51` and `:387`), and the browser client drops the code and the text of that 429 (`failure()` in `lct_app/src/services/cloud/openRouterClient.js`). Detail calls behave the same. The shared-budget 429s that #294 added carry their own codes and are not retried on an overview. Next step: give the limit its own code in the Worker, pass it through the client, and fail at once on it.
+  - **The waits add up (reviewer, fake timers; the figures were recomputed here from the backoff and pacing).** If every call after an accepted first overview gets a 429, the coverage re-ask waits out its whole admission budget and the first detail call then waits out its own: 656 s and 29 requests before the run stops, against about 300 s on `main`. "About 300 s" above is one call's wait.
+- **Decided 2026-11-30 (owner: "keep it"): an overview that arrives after the cancel is kept when detail is on.** Implemented in PR #281: a run with detail on shows it and rejects with it as its partial map; an overview-only run still does not use it. The owner was asked with the history (`main` kept it with detail on; `1262cbe8` discarded it). It cannot be reached by a click in the browser as far as a probe shows: see the WORKLOG entry of that day. A cancel that does stop the request still loses an overview the provider may bill for.
+- **Where the import consent line is not exact (checked by reading).** Owner's wording, kept as approved.
+  - It undercounts detail: a topic group whose reply is refused is sent once more, and one cut off at the output limit is sent again in halves.
+  - "Refuses" is narrower than it reads: the Worker moves on only for HTTP 401, 403, 404 and 429, and for 503 only between models of the OpenRouter route. Any other refusal ends the request.
+  - "The next one listed" can be another model of the same provider, which the line does not list. After a 401 or 403, routes with the same key are skipped, and a route on the Site's key is passed over when the shared budget cannot cover it. The last route listed has no next.
+  - For a route on the Site's OpenRouter key, the page shows neither the model nor its fallback models, so "the next one listed" has no list there (reported by the reviewer, read here; already on `main`).
+  - It does not say that the owner's guidance from Settings goes with each request; only learned preferences are shown on the page (reported by the reviewer, read here; already on `main`).
+- **`budget_busy` on an overview (owner decision).** #294 shows it at once on the overview ("This matches the admission refusal, as asked"). This PR makes admission refusals on an overview wait, so the two no longer match. The merge kept what `main` tests: `budget_busy` is still shown at once, and on a coverage re-ask it keeps the first overview. The alternative is to wait it out as detail segments do: drop `isSharedBudgetBusy` from the check in `glanceWithReask` and change the tests that pin it.
+  - **A run can be refused `budget_busy` by its own reservation (by reading only, not run).** A site-key call whose provider reports no cost is never settled (`reconcileSharedBudget` in `lct_app/sites/openRouter.js`), so its full reservation counts as held for five minutes, longer than a Worker can run (`held`, `heldOnly` in `lct_app/sites/sharedBudget.js`). If the budget has no room for a second one, a re-ask soon after is refused `budget_busy`. After a refused overview that fails the map; on a coverage re-ask the first overview is kept. This belongs to the same decision.
+  - **`lct_app/sites/README.md:101` says the browser waits on `budget_busy` and tries again.** That is true only of detail segments. Correct it with the decision.
+- **The stop alert is untrue before the first overview (checked by reading; already on `main`).** A cancel before any overview shows "The overview and any detailed topics are preserved in your partial map" beside the correct "Stopped before the overview finished".
+- **Overview-only runs end on "Preparing detail…" at 10% (checked by reading; already on `main`).** With detail set to "Overview only" the pipeline sends no `done` event.
+
+Confirmed by the second fresh Claude review (it read `eb2e63d4`; reported by the session that ran it: GO, no P1 or P2):
+
+- Regenerating while drilled into the live canvas shows "No nodes at this level yet" (already on `main`). The canvas key (`overviewVersion`) changes when an overview is replaced, not when a new run starts, so a new run keeps the old drill-down (cause by reading, not reproduced here).
+- The rule for keeping the second overview counts uncovered turns only, so a worse map that covers one more turn wins.
+
+Found while fixing that review's findings, left as it is:
+
+- A run stopped before any overview (by an error or a cancel in the first call, or while a refused overview is asked again) keeps the names that call streamed in "Live nodes emerging" and on the draft canvas, beside "Stopped before the overview finished" (checked by reading; the first-call case is already on `main`). A test pins the first-call case as it is. **Narrowed 2026-11-30:** an overview that is refused twice no longer leaves its names. A re-ask of a refused overview that ends in a provider error, a cut-off reply or a cancel still does; tests pin those as they are.
+- **A finished map can reach the page after the panel is gone, in a window of 4 microtasks (OPEN, owner decision; reproduced; already on `main`).** `publishBundle(result.bundle)` in `SitesTranscriptImport.jsx` is not behind the run-id check that the partial maps have. Unmounting at microtask 0 to 60 after the last detail reply published the finished map at 4 of 61 timings (3 to 6); with `if (runIdRef.current === runId)` before it, at none. Unmounting by a timer, as a click is, gave 0 of 40. Found by free OpenRouter models (`nemotron-3.5-lightning`, `particle-1`), confirmed with a probe.
+
+Reported by the first reviewer, not checked for this entry:
+
+- A rejected reply can hold one of the Worker's two slots for up to 300 s, so its own re-ask can wait that long.
+- The import page's intro says "One overview call reads the whole conversation".
+- A copy saved while the re-ask runs stays the first overview until it is saved again.
+
 ## 2026-11-29 — Left open after merging `codex/anthropic-sites` `bcba7a5d` (shared budget, OpenRouter audio, live speaker tracking, M5 speech server)
 
 What was fixed is in `docs/WORKLOG.md` (2026-11-29 19:03 IST). These are not fixed. Sources: the seventh review (one Gemini round, packet `61c4415c…`, and six lenses of agents, each finding challenged by a skeptic), a second agent review of the budget fixes (three lenses), and two rounds of source mutation against the budget tests.
