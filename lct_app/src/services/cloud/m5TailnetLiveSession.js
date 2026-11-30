@@ -27,6 +27,10 @@
 //   silently: it is retried at Stop, and stays a gap if it is still empty. The diarization is the
 //   only evidence of speech in a reply, so with speaker labels off an empty slice cannot be told from
 //   a quiet one and is not reported.
+// - A sliver (Stop or Pause just after a cut) that the server refuses as too short to transcribe is an
+//   answered slice without words: no retry, no message, no gap, and its audio is kept. It is still uploaded,
+//   because the server's live-text engine can return a word from it. Any other error, or that refusal for a
+//   slice of a second or more, is a failure as before.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
@@ -47,6 +51,18 @@ const TERMINAL = new Set(['stopped', 'cancelled', 'error']);
 // An empty reply counts as lost speech only when the server's diarizer heard at least this much talking
 // in the slice. Below it, a cough or a one-word reply would be reported as a gap.
 const UNTRANSCRIBED_SPEECH_SECONDS = 2;
+
+// FluidAudio refuses audio under 300 ms. The recorder's clock runs a little longer than the audio it
+// produces, so a slice counts as a sliver below this, not below 300 ms. A longer slice refused as too short
+// is audio that did not survive, which is a loss.
+const SLIVER_MS = 1000;
+
+/** True when an error reply only says that a slice which really was short is too short to transcribe. */
+async function refusedAsTooShort(response, slice) {
+  if (!(slice.durationMs < SLIVER_MS)) return false;
+  const reply = await response.json().catch(() => null);
+  return /must be at least \d+ ?ms/i.test(String(reply?.error ?? ''));
+}
 
 /** Seconds of the slice in which the server's diarizer heard anyone speaking; overlapping speakers count once. */
 function diarizedSpeechSeconds(payload) {
@@ -216,10 +232,11 @@ export class M5TailnetLiveSession {
       finish();
       // Late: the recording already finished without it. Nothing more may change.
       if (this.state === 'stopped' || this.state === 'error') return;
-      this.elapsedOffsetMs += Math.max(0, Date.now() - startedAt);
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      this.elapsedOffsetMs += durationMs;
       if (chunks.length) {
         const blob = new Blob(chunks, { type: mimeType() });
-        const slice = { number, blob, mimeType: mimeType(), offsetMs };
+        const slice = { number, blob, mimeType: mimeType(), offsetMs, durationMs };
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
         this.emitAudio(false);
         if (!this.controller.signal.aborted) {
@@ -277,8 +294,8 @@ export class M5TailnetLiveSession {
       }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
-      if (!response.ok) throw new Error(`returned HTTP ${response.status}`);
-      const payload = await response.json();
+      if (!response.ok && !await refusedAsTooShort(response, slice)) throw new Error(`returned HTTP ${response.status}`);
+      const payload = response.ok ? await response.json() : {}; // refused as too short: answered, without words
       if (uploads.aborted) return; // cancelled, or already reported as a gap at Stop's deadline
       // When speakers were asked for, a reply that names nobody is a passage nobody was identified for.
       const passages = parseM5Segments(payload, { diarizationRequested: Boolean(this.diarize) });

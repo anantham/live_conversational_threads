@@ -374,6 +374,107 @@ describe('M5TailnetLiveSession: endings, races and failures', () => {
     expect(events.failures).toEqual([]);
   });
 
+  // Test intent (slivers): Stop or Pause just after a 6 s cut leaves a slice of a fraction of a second.
+  // FluidAudio refuses audio under 300 ms with HTTP 500, which was retried and reported as lost speech.
+  // The server answers 200 for such a slice when its live-text engine is up (and may return a word from it),
+  // so the refusal is met on an older server, or while that engine is down.
+  // - A sliver is still uploaded, and words that come back for it are kept.
+  // - Refused as too short, it is an answered slice without words: no retry, no message, no gap; audio kept.
+  // - Only that refusal, and only for a slice that really was short: any other error on a sliver, and the
+  //   same refusal for a slice of normal length (its audio did not survive), stay a retry and a gap.
+  const tooShort = () => Response.json(
+    { error: 'transcription failed: Invalid audio data provided. Must be at least 300ms of 16kHz audio.' }, { status: 500 });
+  const said = text => Response.json({ segments: [{ start: 0, end: 0.1, speaker: '1', text }] });
+  const partsSent = fetchMock => transcriptionCalls(fetchMock).map(([, init]) => init.body.get('file').name.split('.')[0]);
+  /** Answers each upload by slice and attempt: `answers` maps 'slice-N' to its replies, in order (the last repeats). */
+  const answering = answers => {
+    const tries = {};
+    return async (u, init) => {
+      if (String(u).endsWith('/health')) return healthy();
+      const part = init.body.get('file').name.split('.')[0];
+      const at = tries[part] ?? 0;
+      tries[part] = at + 1;
+      const replies = answers[part] ?? [() => said('Said.')];
+      return replies[Math.min(at, replies.length - 1)]();
+    };
+  };
+
+  it('does not retry or report a sliver at Stop that the server refuses as too short, and keeps its audio', async () => {
+    vi.useFakeTimers({ now: 10_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, fetchImpl: answering({ 'slice-2': [tooShort] }) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(6000 + 140);
+    await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-2']);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.audio.at(-1).segments.map(segment => segment.number)).toEqual([1, 2]);
+    expect(events.transcripts.at(-1).finalText).toBe('Said.');
+    expect(events.metrics.map(m => m.chunksCompleted)).toEqual([1, 2]);
+    expect(events.stages.at(-1)).toBe('stopped');
+  });
+
+  it('treats a sliver before Pause the same way, and records on after Resume', async () => {
+    vi.useFakeTimers({ now: 11_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 6000, fetchImpl: answering({ 'slice-1': [tooShort] }) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(140);
+    await session.pause();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.failures).toEqual([]);
+    await session.resume();
+    await vi.advanceTimersByTimeAsync(3000);
+    await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-2']);
+    expect(events.failures).toEqual([]);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+    expect(events.transcripts.at(-1).finalTokens.map(token => token.startMs)).toEqual([140]);
+  });
+
+  it('keeps the words the server finds in a sliver', async () => {
+    const { session, events, fetchMock } = setup({ fetchImpl: answering({ 'slice-1': [() => said('to')] }) });
+    await session.start(); await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1']);
+    expect(events.transcripts.at(-1).finalText).toBe('to');
+  });
+
+  it('does not report a sliver that failed to upload and whose retry is refused as too short', async () => {
+    const busy = () => new Response('busy', { status: 503 });
+    const { session, events, fetchMock } = setup({ fetchImpl: answering({ 'slice-1': [busy, tooShort] }) });
+    const failures = [];
+    session.onFailure = failure => failures.push(failure);
+    await session.start(); await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-1']);
+    expect(failures.map(failure => failure.recoverable)).toEqual([true]); // the page clears it at Stop
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 0 });
+  });
+
+  it.each([
+    ['another error', () => Response.json({ error: 'transcription failed: CoreML timeout' }, { status: 500 })],
+    ['an error without text', () => Response.json({ error: null }, { status: 500 })],
+    ['an error that is not an object', () => Response.json(null, { status: 500 })],
+    ['a reply that is not JSON', () => new Response('Must be at least 300ms of 16kHz audio.', { status: 502 })],
+    ['a busy server', () => new Response('busy', { status: 503 })],
+  ])('still retries and reports a sliver that gets %s', async (_label, answer) => {
+    const { session, events, fetchMock } = setup({ fetchImpl: answering({ 'slice-1': [answer] }) });
+    await session.start(); await session.stop();
+    expect(partsSent(fetchMock)).toEqual(['slice-1', 'slice-1']);
+    expect(events.failures[0]).toMatch(/returned HTTP 50[023]/);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: 1 });
+    expect(events.failures.at(-1)).toMatch(/^One part of this recording could not be transcribed/);
+  });
+
+  it.each([[999, 0], [1000, 1], [6000, 1]])('counts a slice of %i ms refused as too short as %i gaps', async (length, gaps) => {
+    vi.useFakeTimers({ now: 12_000_000 });
+    const { session, events, fetchMock } = setup({ sliceMs: 60_000, fetchImpl: answering({ 'slice-1': [tooShort] }) });
+    await session.start();
+    await vi.advanceTimersByTimeAsync(length);
+    await session.stop();
+    expect(partsSent(fetchMock)).toHaveLength(gaps + 1);
+    expect(events.audio.at(-1)).toMatchObject({ complete: true, transcriptGaps: gaps });
+    expect(events.failures.length).toBe(gaps ? 2 : 0);
+  });
+
   it('marks every upload as a live slice, with or without speaker labels', async () => {
     for (const diarize of [true, false]) {
       // The first reply is empty with speech in it, so the slice goes out twice: once live, once at Stop.
