@@ -1,6 +1,6 @@
 // Test intent: tests/intent/pause-and-resume.md. Synthetic records only.
 import { describe, expect, it } from 'vitest';
-import { clock, savedRecording } from './recordingResume.js';
+import { clock, partsWithoutWords, savedRecording } from './recordingResume.js';
 
 const part = (number, extra = {}) => ({ number, blob: new Blob([`part ${number}`]), mimeType: 'audio/webm;codecs=opus', complete: true, chunks: 6, ...extra });
 const info = (extra = {}) => ({ v: 1, provider: 'm5_tailnet', elapsedMs: 14_000, segment: 3, base: 0, gaps: 0, pending: [], speakers: { sessionId: 's', epochs: ['e1'] }, ...extra });
@@ -57,11 +57,23 @@ describe('time', () => {
   it.each([[0, '0:00'], [9_999, '0:09'], [61_000, '1:01'], [3_661_000, '1:01:01']])('%d ms is shown as %s', (ms, text) => { expect(clock(ms)).toBe(text); });
 });
 
+describe('time that counts against the other engine\'s limit', () => {
+  it.each([
+    ['as reported', info({ countedMs: 4000 }), 4000], ['none for an M5 recording that did not report it', info(), 0],
+    ['all of it for the other engine', info({ provider: 'soniox' }), 14_000], ['all of it when nothing was reported', undefined, 4500],
+  ])('%s', (_, resume, counted) => { expect(savedRecording(value({ resume })).countedMs).toBe(counted); });
+});
+
+it('counts the parts without words of a finished recording', () => {
+  expect(partsWithoutWords(value({ resume: info({ gaps: 2, pending: [{ number: 1, offsetMs: 0 }] }) }))).toBe(3);
+  for (const none of [null, value({ resume: undefined }), value()]) expect(partsWithoutWords(none)).toBe(0);
+});
+
 describe('what is missing', () => {
-  it('lists only parts whose audio is here, and only for the M5', () => {
+  it('lists only parts whose audio is here, also when another engine recorded last', () => {
     const pending = [{ number: 3, offsetMs: 12_000 }, { number: 4, offsetMs: 18_000 }];
     expect(savedRecording(value({ resume: info({ pending }) })).pending).toEqual([{ number: 3, offsetMs: 12_000 }]);
-    expect(savedRecording(value({ resume: info({ provider: 'soniox', pending }) })).pending).toEqual([]);
+    expect(savedRecording(value({ resume: info({ provider: 'soniox', pending }) })).pending).toEqual([{ number: 3, offsetMs: 12_000 }]);
   });
   it('keeps words that were never confirmed', () => {
     const saved = savedRecording(value({ transcript: { finalText: 'One.', finalTokens: [{ text: 'One.', endMs: 1 }], partialTokens: [{ text: ' Two', endMs: 900 }], partialText: ' Two' } }));
@@ -69,12 +81,17 @@ describe('what is missing', () => {
     expect(saved.transcript.finalTokens.map(t => t.text)).toEqual(['One.', ' Two']);
   });
   it('without a report, no word may be moved or rewritten', () => { expect(savedRecording(value({ resume: undefined })).base).toBe(1); });
+  it('only an M5 session\'s own words may be moved: another engine\'s stay, confirmed or not', () => {
+    const transcript = { finalText: 'Hello ', finalTokens: [{ text: 'Hello ' }], partialTokens: [{ text: 'un' }, { text: 'believ' }, { text: 'able' }], partialText: 'unbelievable' };
+    expect(savedRecording(value({ transcript, resume: info({ provider: 'soniox', base: 1 }) }))).toMatchObject({ base: 4, transcript: { finalText: 'Hello unbelievable' } });
+    expect(savedRecording(value({ transcript, resume: info({ base: 1 }) })).base).toBe(1);
+  });
   it('a base beyond the words is cut to them', () => { expect(savedRecording(value({ resume: info({ base: 99 }) })).base).toBe(1); });
 });
 
 it('a damaged report is read as far as it makes sense, and never as a claim', () => {
   const saved = savedRecording(value({ resume: { v: 1, provider: 'other', elapsedMs: 'x', segment: -3, base: null, gaps: NaN, pending: [{ number: 'a' }, { number: 2, offsetMs: -5 }, null], speakers: { sessionId: 4, epochs: 'x' } } }));
-  expect(saved).toMatchObject({ provider: null, segment: 3, gaps: 0, base: 0, pending: [], speakers: null });
+  expect(saved).toMatchObject({ provider: null, segment: 3, gaps: 0, base: 1, pending: [{ number: 2, offsetMs: 0 }], speakers: null });
   expect(savedRecording(value({ resume: info({ v: 2 }) })).known).toBe(false);
   expect(savedRecording(value({ recording: { id: 'c', recipients: 'x' } })).recipients).toBeNull();
   expect(savedRecording(value({ recording: { id: 'c', recipients: ['a', 3] } })).recipients).toEqual(['a']);

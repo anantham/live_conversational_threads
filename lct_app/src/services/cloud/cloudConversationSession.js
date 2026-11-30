@@ -14,14 +14,22 @@ export class CloudConversationSession {
     this.usedMs = 0;
     this.segmentNumber = 0;
     this.gaps = 0;
+    this.otherMs = 0;
+    this.pending = [];
+    this.speakers = null;
     if (resumeFrom) {
       // A resumed conversation goes on with the next part number, after the time already used.
       this.segments = [...resumeFrom.segments];
       this.transcript = resumeFrom.transcript;
       this.usedMs = resumeFrom.elapsedMs;
+      // The limit counts this engine's own time, not what another engine recorded.
+      this.otherMs = resumeFrom.elapsedMs - (resumeFrom.countedMs ?? resumeFrom.elapsedMs);
+      this.resumed = true;
       this.segmentNumber = resumeFrom.segment;
-      // Slices of another engine that were not transcribed stay without words here.
-      this.gaps = resumeFrom.gaps + resumeFrom.pending.length;
+      this.gaps = resumeFrom.gaps;
+      // The M5's, for a later session on it: slices without words, and who its speakers are.
+      this.pending = resumeFrom.pending;
+      this.speakers = resumeFrom.speakers;
     }
   }
   /** Everything a later session needs to go on from here (recordingResume.js). */
@@ -29,11 +37,14 @@ export class CloudConversationSession {
     return {
       v: 1, provider: this.options?.transcribe ? 'soniox' : null,
       elapsedMs: Math.round(this.usedMs + (this.captureStarted == null ? 0 : Math.max(0, Date.now() - this.captureStarted))),
-      segment: this.segmentNumber, base: this.transcript.finalTokens.length, gaps: this.gaps, pending: [], speakers: null,
+      segment: this.segmentNumber, base: this.transcript.finalTokens.length, gaps: this.gaps, pending: this.pending, speakers: this.speakers,
+      countedMs: Math.max(0, Math.round(this.usedMs - this.otherMs + (this.captureStarted == null ? 0 : Math.max(0, Date.now() - this.captureStarted)))),
     };
   }
   stage(value) {
     this.state = value.stage;
+    const missing = value.stage === 'stopped' ? this.gaps + this.pending.length : 0;
+    if (missing) this.callbacks.onFailure?.(new Error(`${missing === 1 ? 'One part' : `${missing} parts`} of this recording could not be transcribed, so the transcript has gaps. The audio is kept.`));
     this.callbacks.onStage?.({ ...value, elapsedOffsetMs: this.usedMs });
   }
   async start(options) {
@@ -44,8 +55,10 @@ export class CloudConversationSession {
     return this.beginSegment();
   }
   async beginSegment() {
-    const remaining = Math.floor(this.options.maxSessionSeconds - this.usedMs / 1000);
+    const remaining = Math.floor(this.options.maxSessionSeconds - (this.usedMs - this.otherMs) / 1000);
     if (remaining < (this.options.transcribe ? 15 : 1)) {
+      // Resuming a saved recording must not end it: nothing has been recorded, and it can be finished as it is.
+      if (this.resumed && this.state === 'idle') throw new Error('This conversation has reached the duration limit of this transcription service, so it was not resumed. Your recording is kept. You can finish it.');
       this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation duration limit reached. Download or save your conversation.' });
       return;
     }
@@ -96,7 +109,7 @@ export class CloudConversationSession {
   }
   emitAudio() {
     if (!this.segments.length) return;
-    this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments], ...(this.gaps ? { transcriptGaps: this.gaps } : {}) });
+    this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments], ...(this.gaps + this.pending.length ? { transcriptGaps: this.gaps + this.pending.length } : {}) });
   }
   pause() {
     if (this.state !== 'recording') return Promise.resolve();
@@ -108,15 +121,21 @@ export class CloudConversationSession {
     if (this.state === 'recording') return Promise.resolve(this.pause());
     if (['idle', 'stopped', 'cancelled', 'error', 'paused'].includes(this.state)) return Promise.resolve();
     if (this.state === 'finalizing') return Promise.resolve(this.current?.stop());
-    this.cancel();
+    // Pausing again before the microphone was open: what was recorded before is paused, not cancelled.
+    if (this.segments.length) {
+      this.epoch++;
+      this.current?.cancel();
+      this.stage({ stage: 'paused', startedAt: Date.now(), message: 'Paused. Microphone off.' });
+    } else this.cancel();
     return Promise.resolve();
   }
   /** Ends a paused recording that was opened from this browser. No microphone, and nothing is sent. */
-  finishSaved(options) {
+  async finishSaved({ accept = () => true, ...options } = {}) {
+    if (this.pending.length && !await accept(this.pending.length)) return false;
     this.options = options;
     this.emitAudio();
     this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation complete.' });
-    return Promise.resolve();
+    return true;
   }
   resume() {
     if (this.state !== 'paused') return Promise.resolve();

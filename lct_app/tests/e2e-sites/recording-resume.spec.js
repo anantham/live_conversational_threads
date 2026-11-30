@@ -371,3 +371,50 @@ test('a finished recording opens with Start, not Resume', async ({ page }) => {
   await expect(page.getByText('Your microphone is off.')).toBeVisible();
   await api.expectClean();
 });
+
+test('leaving while Finish waits for a server that does not answer ends nothing; it can be finished on return', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  await page.evaluate(() => history.forward());
+  server.hang = true;
+  await button(page, 'Finish recording').click();
+  await page.waitForTimeout(800);
+  await back(page);
+  server.hang = false;
+  await page.evaluate(() => history.forward());
+  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('open in another tab')).toHaveCount(0);
+  expect(await stored(page, id)).toMatchObject({ stage: 'paused', resume: { pending: [{ number: 1 }] } });
+  await button(page, 'Finish recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 15_000 }).toBe('stopped');
+  expect(await words(page)).toEqual([1]);
+  await api.expectClean();
+});
+
+test('leaving and coming back three times in one recording keeps every part once, in order', async ({ page }) => {
+  test.setTimeout(90_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  const digests = new Map();
+  for (let round = 1; round <= 3; round++) {
+    await page.waitForTimeout(1800);
+    await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+    for (const part of (await stored(page, id)).parts) { if (digests.has(part.number)) expect(part.digest).toBe(digests.get(part.number)); digests.set(part.number, part.digest); }
+    expect([...digests.keys()]).toEqual(Array.from({ length: round }, (_, i) => i + 1));
+    await page.evaluate(() => history.forward());
+    await button(page, 'Resume recording').click();
+    await expect(page.locator('section[data-stage=recording]')).toBeVisible({ timeout: 10_000 });
+  }
+  await page.waitForTimeout(1500);
+  await button(page, 'Stop recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 25_000 }).toBe('stopped');
+  const done = await stored(page, id);
+  expect(done.parts.map(p => p.number)).toEqual([1, 2, 3, 4]); expect(server.uploads).toEqual([1, 2, 3, 4]); expect(await words(page)).toEqual([1, 2, 3, 4]);
+  expect(done.parts.every(p => p.indexes.every((index, i) => index === i))).toBe(true);
+  // The saved time is the audio's own length, not the time away.
+  expect(Math.abs(done.parts.reduce((sum, p) => sum + p.seconds, 0) - done.resume.elapsedMs / 1000)).toBeLessThan(1);
+  await api.expectClean();
+});

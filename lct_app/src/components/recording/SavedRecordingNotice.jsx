@@ -13,12 +13,12 @@ export default function SavedRecordingNotice({ saved, elsewhere, busy, onTranscr
   return <div role="status">
     <p className="font-medium text-slate-800">{saved.interrupted ? 'Interrupted' : 'Paused'} · {clock(saved.elapsedMs)} saved</p>
     {saved.interrupted && <p>It ended without being paused, so up to about {saved.known ? 'a second' : 'six seconds'} before that may be missing. Your microphone is off.</p>}
-    {missing > 0 && <p>{missing === 1 ? 'One part was saved' : `${missing} parts were saved`} without words. Resume and Finish transcribe {missing === 1 ? 'it' : 'them'} first. <button type="button" className={action} aria-disabled={busy || undefined} onClick={() => { if (!busy) onTranscribe(); }}>{busy ? 'Transcribing…' : 'Transcribe now'}</button></p>}
+    {missing > 0 && <p>{missing === 1 ? 'One part was saved' : `${missing} parts were saved`} without words. {saved.provider === 'm5_tailnet' ? 'Resume and Finish transcribe' : 'Finish transcribes'} {missing === 1 ? 'it' : 'them'} first. <button type="button" className={action} aria-disabled={busy || undefined} onClick={() => { if (!busy) onTranscribe(); }}>{busy ? 'Transcribing…' : 'Transcribe now'}</button></p>}
     {tail && <p>The last {clock(saved.tailMs)} of the saved audio may have no words. The audio is here; it cannot be transcribed afterwards.</p>}
     {saved.gaps > 0 && <p>{saved.gaps === 1 ? 'One part stays' : `${saved.gaps} parts stay`} without words.</p>}
   </div>;
 }
 SavedRecordingNotice.propTypes = {
-  saved: PropTypes.shape({ interrupted: PropTypes.bool, known: PropTypes.bool, elapsedMs: PropTypes.number, tailMs: PropTypes.number, gaps: PropTypes.number, pending: PropTypes.array }),
+  saved: PropTypes.shape({ interrupted: PropTypes.bool, known: PropTypes.bool, elapsedMs: PropTypes.number, tailMs: PropTypes.number, gaps: PropTypes.number, pending: PropTypes.array, provider: PropTypes.string }),
   elsewhere: PropTypes.bool, busy: PropTypes.bool, onTranscribe: PropTypes.func.isRequired,
 };

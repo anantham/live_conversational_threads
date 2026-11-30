@@ -25,7 +25,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   const [localBackend, setLocalBackend] = useState('openrouter');
   const backend = selectedBackend ?? localBackend;
   const setBackend = value => { setLocalBackend(value); onBackendChange?.(value); };
-  const [automatic, setAutomatic] = useState(false), [attemptCount, setAttemptCount] = useState(0);
+  const [automatic, setAutomatic] = useState(false), [attemptCount, setAttemptCount] = useState(usedAttempts);
   const userToggledAuto = useRef(false), autoStarted = useRef(false);
   const generateLatest = useRef(null), downloadURLs = useRef(new Set());
   const lastAttempt = useRef(0), lastText = useRef(''), mappedText = useRef(''), generating = useRef(false), attempts = useRef(0);
@@ -67,9 +67,9 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     return () => { alive.current = false; cancel(); };
   }, [source.recordingId, checkStatus, cancel]);
   // A recording that was left and resumed goes on counting, so leaving does not buy more updates.
-  const startingAttempts = useRef(usedAttempts);
+  const startingAttempts = useRef(usedAttempts), reportedAttempts = useRef(usedAttempts);
   startingAttempts.current = usedAttempts;
-  useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; setDeclined(false); attempts.current = startingAttempts.current; setAttemptCount(attempts.current); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
+  useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; setDeclined(false); attempts.current = startingAttempts.current; reportedAttempts.current = attempts.current; setAttemptCount(attempts.current); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
   // A different chain means different recipients: automatic updates stop and do not start again by themselves.
   useEffect(() => { setAutomatic(false); }, [routeSelection]);
   // Automatic updates start by themselves once per recording. After a failure, the attempt limit, or the
@@ -94,7 +94,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     if (!mappedText.current && typeof savedBundle.full_transcript === 'string') { mappedText.current = savedBundle.full_transcript; lastText.current ||= savedBundle.full_transcript; }
     setResult({ bundle: savedBundle, json, filename, file: new File([json], filename, { type: 'application/json' }) });
   }, [savedBundle, source.recordingId, result?.bundle]);
-  useEffect(() => { onAttemptsChange?.(attemptCount); }, [attemptCount, onAttemptsChange]);
+  useEffect(() => { if (attemptCount === reportedAttempts.current) return; reportedAttempts.current = attemptCount; onAttemptsChange?.(attemptCount); }, [attemptCount, onAttemptsChange]);
   useEffect(() => { onMapStatusChange?.(error); }, [error, onMapStatusChange]);
   useEffect(() => { onGeneratingChange(activity === 'generate'); return () => onGeneratingChange(false); }, [activity, onGeneratingChange]);
   useEffect(() => {
