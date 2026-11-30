@@ -1,3 +1,13 @@
+## 2026-11-30 20:45 IST — Live fact checks refused each other at admission (Claude Code)
+
+Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "Yes, fix it".
+
+- **Cause [instrument: the real runner and Worker, real SQLite, stand-in provider].** Fact checks start two at a time; the Worker admits a personal-key call only 500 ms after the last one, so the second got a 429. The live checks did not retry, and the refused claim stayed marked as checked. 4 claims: 1 verified, 3 lost, and "The shared generation limit is reached … unresolved attempts may need owner review" on a Site with no limit.
+- **Change.** `liveChecksAdmission.js` (new): calls start 1.6 s apart (the detail pipeline's pacing) and a call the Worker says it did not admit (`attempt_limit`, `budget_busy`) is asked again with the pipeline's delays, cancellable. Only the Worker's code counts, never a bare 429. `liveChecksRunner.js`: a claim never admitted is given back and said so; `factsRefused` keeps the page from asking again until the transcript or the checks change. `openRouter.js` sends `attempt_limit_enabled` with the refusal; `openRouterClient.js` says "busy" when there is no limit and drops "owner review" from the 429 text.
+- **Checked.** 2,638 of 2,641 frontend tests; the other 3 tests and 2 files fail the same way on untouched `main` here (this worktree borrows another checkout's packages). 35 deliberate breaks: 34 caught, the 35th showed a guard that did nothing, removed. Existing live-check tests no longer wait for the pacing (mocked to 0); it is tested on its own.
+- **Independent review.** Grok (`grok-4.5`), code-only packets `0d4ed109…` (incomplete: no diff; NO-GO on a race this change did not add) and `7f5affe1…` (complete: GO). Its point about bare 429s was taken afterwards and not reviewed again. Gemini is out of quota until about 3 December.
+- **Not done.** Not run in a browser. The toolbar over the map title is #300's.
+
 ## 2026-11-30 16:58 IST — #291: `main` `8ac49a88` merged (Claude Code)
 
 - GitHub reported a conflict in `docs/WORKLOG.md` only: both sides add at the top, and GitHub did not apply this repo's `merge=union` (with the rule switched off, git reports the same single conflict). Every entry of both sides is kept, newest first. `main`'s #297 and #298 are unchanged, and so is the Swift server.

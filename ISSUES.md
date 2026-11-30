@@ -3548,6 +3548,12 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - With an empty full transcript, a controlled `sectionMode="gemini"` cannot be shown.
 - Settings: dragging text inside a field of a draggable row; preferences with a non-empty but invalid chain; a URL over 300 characters passes the address check but not the saved-preference check; the route-model test does not cover the status check; an empty route list while keys load.
 
+## 2026-11-30 — Found while fixing live fact checks (pre-existing, non-blocking)
+
+- **Stopping live checks can pay for a check twice.** A run stopped (a longer transcript, or a check turned off) after the Worker called the provider discards the reply, gives the claim back and asks again later; the analysis has the same shape. Next: decide whether a reply that has already arrived should be kept when its run is stopped.
+- **The Worker sends one code (`attempt_limit`) for a used-up limit, pacing and full slots**, so on a Site with a limit the page cannot say which, and waits about five minutes even when the limit is used up (nothing is sent or spent). Next: separate codes.
+- **"Shared generation capacity is unavailable … unresolved attempts may need owner review"** remains in `RecordingConversationMap.jsx` and `SitesTranscriptImport.jsx`; unfinished attempts release their slot by themselves after five minutes.
+
 ## 2026-11-29 — Found while fixing empty live M5 slices (non-blocking unless noted)
 
 - **The speech server handles every request at background priority (pre-existing; affects the installed service).** Swifter's `HttpServerIO.start` defaults to `priority: .background`, and `main.swift` calls `server.start(port, forceIPv4: true)`, so the accept loop, every handler and the CoreML work started from them run at background QoS. [instrument] A stack sample of a stalled scratch copy shows handlers on `com.apple.root.background-qos` and the recognizer on `background-qos.cooperative`; the installed service's thread sits on the same queue. With the Mac's load average between 80 and 240 (other sessions' VM and test runs), a scratch copy stopped answering, `/health` included; in a back-to-back run at load ~80, normal priority gave 62/62 replies within 1.6 s (twice), the default gave one reply at 21.2 s. Impact: under load, live slices and imports stall and the watchdog can see a healthy server as down. Next step: pass `priority: .userInitiated`; own small PR.

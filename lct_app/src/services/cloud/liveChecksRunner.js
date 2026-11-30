@@ -4,8 +4,10 @@
 // - Deduplicates checked claims so each claim is verified at most once per session, bounds
 //   concurrent fact-check requests (default 2) and total checks per session (default 12),
 //   and never lets a check failure interrupt recording or mapping.
+// - Starts calls one after another and waits out the Site's admission refusals (liveChecksAdmission.js).
 
 import { runEpistemicAnalysis } from './epistemicPipeline.js';
+import { createLiveChecksAdmission, isAdmissionRefusal, liveChecksIntervalMs, LIVE_CHECK_WAITING } from './liveChecksAdmission.js';
 import { verifyFactualClaim } from './openRouterClient.js';
 
 const DEFAULT_MAX_CONCURRENT_FACTS = 2;
@@ -52,7 +54,7 @@ export function decideLiveChecks({
   const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
     const key = liveClaimKey(claim);
     return key && !claim.external_verification && !checkedClaims.has(key);
-  }) && !(failedHere && failed.crashed); // a run that broke may not have marked its claims, so it would start again
+  }) && !(failedHere && (failed.crashed || failed.factsRefused)); // either run leaves claims unmarked, so it would start again
   if (!freshEpistemic && !uncheckedFacts) return { run: false, length };
   // A run is already working on this transcript. It verifies facts only if it was started with them; otherwise
   // the page decides again when it settles.
@@ -78,13 +80,16 @@ export function shouldStopLiveChecksRun(run, { wantEpistemic = false, wantFacts 
  * What to remember of a run that has finished, for the next decision (`failed` above). A failed analysis holds that
  * analysis back; a run that crashed holds everything back. Both are recorded against the checks wanted now, not when
  * the run started, and end when the transcript grows or the checks change (standingLiveChecksFailure). A failed fact
- * check needs no record: its claim is already marked as checked.
+ * check needs no record: its claim is already marked as checked. Fact checks the Site did not admit (factsRefused) do:
+ * their claims were given back, and without a record the page would ask for them again at once, without end.
  */
 export function nextLiveChecksFailure(previous, { decision, result, wants }) {
   const at = { length: decision.length, wantEpistemic: Boolean(wants?.wantEpistemic), wantFacts: Boolean(wants?.wantFacts) };
   if (result.crashed) return { ...at, message: result.epistemicError || result.factError, crashed: true };
-  if (decision.checkFallacies && result.epistemicError) return { ...at, message: result.epistemicError };
-  return previous?.crashed ? null : previous;
+  const refused = result.factsRefused ? { factsRefused: true } : {};
+  if (decision.checkFallacies && result.epistemicError) return { ...at, message: result.epistemicError, ...refused };
+  if (result.factsRefused) return { ...at, message: result.factError, ...refused };
+  return previous?.crashed || previous?.factsRefused ? null : previous;
 }
 
 /**
@@ -152,6 +157,9 @@ async function runLiveChecks({
   verifyClaim = verifyFactualClaim,
   maxConcurrentFacts = DEFAULT_MAX_CONCURRENT_FACTS,
   maxSessionFacts = DEFAULT_MAX_SESSION_FACTS,
+  intervalMs = liveChecksIntervalMs(routes),
+  admissionRetryMs,
+  admissionBudgetMs,
   onBundle,
   onStatus,
   onEpistemicDone,
@@ -162,13 +170,18 @@ async function runLiveChecks({
   let current = bundle;
   let epistemicError = '';
   let factError = '';
-  const report = status => reportStatus(onStatus, status);
+  let factsRefused = false;
+  let working = null; // the status being shown, which a long wait for admission adds a message to
+  let waiting = false;
+  const report = status => { working = status; waiting = false; reportStatus(onStatus, status); };
+  const admission = createLiveChecksAdmission({ routes, signal, intervalMs, retryMs: admissionRetryMs, budgetMs: admissionBudgetMs,
+    onWaiting: () => { if (!signal?.aborted && !waiting) { waiting = true; reportStatus(onStatus, { ...working, error: LIVE_CHECK_WAITING }); } } });
 
   const needsEpistemic = checkFallacies || (checkFacts && !current.epistemic?.factual_claims?.length);
   if (needsEpistemic && !signal?.aborted) {
     report({ epistemicRunning: true, factCheckRunning: false, error: '' });
     try {
-      const res = await runEpistemic({ source, bundle: current, routes, signal });
+      const res = await admission.call(() => runEpistemic({ source, bundle: current, routes, signal }));
       if (!signal?.aborted && res?.bundle) {
         // Preserve any already-attached external verifications on matching claim texts.
         const prevByText = new Map(
@@ -222,15 +235,17 @@ async function runLiveChecks({
     if (pending.length) {
       report({ epistemicRunning: false, factCheckRunning: true, error: epistemicError });
       let cursor = 0;
+      let refusal = null;
       const worker = async () => {
         while (cursor < pending.length && !signal?.aborted) {
           const item = pending[cursor];
           cursor += 1;
           try {
             // The conversation id only labels the local cost-ledger entry; the request still carries the claim alone.
-            const res = await verifyClaim(item.text, signal, routes, { conversationId: source?.recordingId });
+            const res = await admission.call(() => verifyClaim(item.text, signal, routes, { conversationId: source?.recordingId }));
             if (signal?.aborted) return;
             settled.add(item.key);
+            if (waiting) report(working); // in again: take back the word about waiting
             const verification = {
               ...res.factCheck,
               checked_at: new Date().toISOString(),
@@ -247,7 +262,14 @@ async function runLiveChecks({
             progress.bundle = current;
             onBundle?.(current);
           } catch (error) {
-            if (!signal?.aborted) {
+            if (signal?.aborted) return;
+            // Not admitted after the whole wait: nothing was sent, so the claim is still unchecked and goes back, and
+            // the other claims are not each waited out in turn. A call already in flight still finishes.
+            if (isAdmissionRefusal(error)) {
+              if (!factsRefused) refusal = error;
+              factsRefused = true;
+              admission.stop();
+            } else if (!factsRefused || error?.name !== 'AbortError') {
               settled.add(item.key);
               factError = error?.message || 'Live fact-check did not finish.';
             }
@@ -259,12 +281,18 @@ async function runLiveChecks({
       const workers = await Promise.allSettled(Array.from({ length: poolSize }, () => worker()));
       const broken = workers.find(outcome => outcome.status === 'rejected');
       if (broken) throw broken.reason;
-      if (signal?.aborted) giveBack();
+      if (signal?.aborted || factsRefused) giveBack();
+      if (factsRefused) {
+        const left = pending.filter(item => !settled.has(item.key)).length;
+        factError = `${left === 1 ? '1 claim was' : `${left} claims were`} not checked: ${refusal.message}${/Nothing was sent/.test(refusal.message) ? '' : ' Nothing was sent for them.'} `
+          + 'They are tried again when the conversation grows or you turn Fact-check off and on.'
+          + (factError ? ` Another check failed: ${factError}` : '');
+      }
       if (!signal?.aborted) {
         report({ epistemicRunning: false, factCheckRunning: false, error: factError || epistemicError });
       }
     }
   }
 
-  return { bundle: current, epistemicError, factError };
+  return { bundle: current, epistemicError, factError, ...(factsRefused ? { factsRefused } : {}) };
 }

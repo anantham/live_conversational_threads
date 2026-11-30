@@ -29,6 +29,8 @@ vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
   ...(await importOriginal()),
   verifyFactualClaim: async text => { fixture.verify.push(text); return { factCheck: { status: 'supported', summary: 'synthetic' }, backend: 'openrouter', model: 'fixture/model' }; },
 }));
+// How far apart live checks start is tested in liveChecksAdmission.test.js; these tests do not wait for it.
+vi.mock('../services/cloud/liveChecksAdmission.js', async importOriginal => ({ ...(await importOriginal()), liveChecksIntervalMs: () => 0 }));
 import SitesNewConversation from './SitesNewConversation.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';

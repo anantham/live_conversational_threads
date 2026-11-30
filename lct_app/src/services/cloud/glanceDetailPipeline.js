@@ -47,7 +47,7 @@ function log(event, details) {
 }
 
 /** Waits `ms`, rejecting with AbortError as soon as any of the given signals aborts. */
-function sleep(ms, ...signals) {
+export function sleep(ms, ...signals) {
   if (ms <= 0) return Promise.resolve();
   const live = signals.filter(Boolean);
   return new Promise((resolve, reject) => {
