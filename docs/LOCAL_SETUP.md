@@ -60,7 +60,9 @@ unless you set one, and whoever can connect can read, play, change and delete ev
 ssh -L 43173:localhost:43173 -L 43180:localhost:43180 <this computer>
 ```
 
-Then open `http://localhost:43173` there. The microphone works, because the browser sees `localhost`.
+Then open `http://localhost:43173` there. The microphone works, because the browser sees `localhost`. With other ports
+(`FRONTEND_PORT`, `BACKEND_PORT`), use those. The page of `start.sh` sends its calls through itself, so one port is
+enough: `ssh -L 5173:localhost:5173 <this computer>`, then `http://localhost:5173`.
 
 **For programs on other devices**, the app can listen on every network. In `lct_python_backend/.env`:
 

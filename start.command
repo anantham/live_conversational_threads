@@ -460,7 +460,9 @@ cleanup_on_exit() {
 }
 
 # Who may connect: this computer only, unless LCT_LISTEN_ON_NETWORK=1 and tokens are set (scripts/listen_host.py).
-# Asked before the trap, so a refusal leaves an earlier run alone.
+# Asked before the trap, so a refusal leaves an earlier run alone, and after the .env was sourced, so that it cannot
+# overwrite the answer.
+load_env_file
 [ -x "$VENV_PY" ] || fail "Missing Python venv at .venv. Run ./setup-once.command first."
 LISTEN_HOST="$("$VENV_PY" "$ROOT_DIR/scripts/listen_host.py")" && [ -n "$LISTEN_HOST" ] || fail "Not starting: no address to listen on (see above)."
 
@@ -468,7 +470,6 @@ trap cleanup_on_exit INT TERM EXIT
 
 log "Preparing clean start for Live Conversational Threads..."
 ensure_postgres_path
-load_env_file
 ensure_prereqs
 
 stop_pidfile_process "$PID_BACKEND" "backend"

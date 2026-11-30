@@ -175,6 +175,22 @@ def test_a_page_that_carries_the_token_is_warned_about(copy, launcher, name):
     assert "secret" not in done.stdout + done.stderr
 
 
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize("name", ["LISTEN_HOST", "HOST", "UVICORN_HOST"])
+def test_an_address_in_the_environment_or_the_env_file_changes_nothing(copy, launcher, name):
+    """start.command sources that file, so a variable of its own must not be decided before."""
+    _, servers = run(copy, launcher, f"AUTH_TOKEN=\n{name}=0.0.0.0\n", **{name: "0.0.0.0"})
+    assert hosts(servers) == ["127.0.0.1", "127.0.0.1"]
+
+
+def test_a_page_token_written_as_a_reference_to_another_file_is_warned_about(copy):
+    """Vite merges its files before it fills references in, so each file alone looks empty."""
+    (copy / "lct_app" / ".env").write_text("VITE_AUTH_TOKEN=${TOKEN}\n")
+    (copy / "lct_app" / ".env.local").write_text("TOKEN=secret-a\n")
+    done, _ = run(copy, "scripts/dev.js", TOKENS, LCT_LISTEN_ON_NETWORK="1")
+    assert "the web page carries the token" in done.stderr
+
+
 def test_a_refused_start_leaves_what_is_running_alone(copy):
     """start.command stops its earlier run before it starts again; a refusal comes before that."""
     running = subprocess.Popen(["/bin/sleep", "60"])

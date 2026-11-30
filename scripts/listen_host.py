@@ -23,9 +23,10 @@ ON, OFF = {"1", "true", "yes", "on"}, {"", "0", "false", "no", "off"}
 
 
 def page_token(root: Path, env: Mapping[str, str]) -> bool:
-    """Whether Vite's dev server will put a token into the page it serves."""
+    """Whether Vite's dev server may put a token into the page it serves. A reference counts as one: Vite fills it
+    in from all its files together, so what it stands for cannot be told from one file."""
     files = [".env", ".env.local", ".env.development", ".env.development.local"]
-    given = [dotenv_values(root / "lct_app" / name).get("VITE_AUTH_TOKEN") for name in files]
+    given = [dotenv_values(root / "lct_app" / name, interpolate=False).get("VITE_AUTH_TOKEN") for name in files]
     return any(str(value or "").strip() for value in [env.get("VITE_AUTH_TOKEN"), *given])
 
 
