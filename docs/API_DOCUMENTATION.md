@@ -39,6 +39,31 @@ Typical message sequence:
 
 Deprecated compatibility endpoint; returns HTTP `410` with guidance to use `/ws/transcripts`.
 
+## Calls That Overwrite
+
+These replace or remove what is stored, at once. None takes a snapshot and none can be undone: export the conversation
+or back up the database first. "Map" is the nodes and the links between them. Removing the map also removes the analyses
+tied to its nodes, unless the table says otherwise.
+
+| Call | Replaced or removed | Kept |
+| --- | --- | --- |
+| `POST /api/conversations/{id}/reprocess` | Every utterance (with its corrections, speaker names and word timings), the map, its analyses (claims, argument trees, is/ought, simulacra, bias, frame), the title, and the participants, which become a name and a count per speaker: the people picked, their contact links and their privacy choices are gone. Speaker-correction events and transcript events tied to an utterance go with it. | The recording. The edit log's before and after text, which nothing applies again. Bookmarks, whose utterance ids then point at nothing. |
+| `POST /api/conversations/{id}/revisions/{revision_id}/approve` | Nothing by itself, except that the revision stops being pending. It returns `next`, the reprocess call above, and the page calls it. The proposed segments are **not** applied. | Everything, until `next` is called. |
+| `POST /api/conversations/{id}/revisions` | A revision that was pending is superseded. | The conversation. |
+| `POST /api/import/turns` with a `group_id` already imported | Every utterance, the map, its analyses, and the conversation's name if one is sent. Speaker-correction and transcript events tied to an utterance go with it. | The conversation's id, and metadata fields that are not sent. |
+| `POST /api/import/turns/extract` | The map, its analyses, and the title and summary if new ones were made. | Utterances and their corrections. |
+| `POST /api/import/turns/repair-hierarchy` | The map is written again from the stored one with repaired levels; its upper levels are made new. The analyses are removed and not made again. | Utterances and their corrections. |
+| `POST /api/import/turns/repair-topology` | Argument links an earlier scan made. | Nodes, other links, analyses, utterances. |
+| `PATCH /conversations/{id}/graph` (deprecated) | The map, its analyses, and the name if one is sent. Does nothing without nodes. | Utterances and their corrections. |
+| `POST /api/graph/generate` with `save_to_db` | The map, by a plain one built from speaker turns. Simulacra, bias and frame analyses are not removed first, and may make the call fail. | Utterances and their corrections. |
+| `DELETE /api/graph/{id}` | The map. Same limit as above. | Utterances and their corrections. |
+| `POST /api/conversations/{id}/diarization/repair` | The speaker of utterances a model thinks are wrong, in place, and the speakers shown on nodes. Not written to the edit log. | Words, map, analyses. |
+| `PUT /api/conversations/{id}/participants` | The whole participants list. | Everything else. |
+| `POST /api/conversations/{id}/claims/analyze` | All claims of the conversation. | Everything else. |
+
+A reprocess that yields words but no map still removes the old map. In the app, "Re-transcribe" and "Approve and
+re-transcribe" ask first and name the losses (`lct_app/src/pages/confirmRetranscribe.js`). The calls themselves do not ask.
+
 ## Core REST Endpoints
 
 ### Import
