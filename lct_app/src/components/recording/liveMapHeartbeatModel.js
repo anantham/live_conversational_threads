@@ -45,6 +45,9 @@ export function liveMapHeartbeat(schedule, finalText = '', now = Date.now()) {
       return { label: 'Last map did not finish', busy: false, action: schedule.canMapNow ? 'map' : 'open', actionLabel: schedule.canMapNow ? 'Try again' : 'See why' };
     case 'needs-consent':
       return { label: 'Live map is off', busy: false, action: 'open', actionLabel: 'Set up' };
+    case 'busy':
+      // The panel asks again by itself; this says so without sending the reader there first.
+      return { label: 'Map is busy · checking again', busy: false, action: 'open', actionLabel: 'See why' };
     case 'unavailable':
       return { label: 'Map making is unavailable', busy: false, action: 'open', actionLabel: 'See why' };
     default:

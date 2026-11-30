@@ -2,7 +2,7 @@
 // - when a set-up route cannot be used because of the Site's shared budget, the panel says so, instead of
 //   the attempt-limit sentence ("unresolved attempts may need owner review"), which is untrue for a budget;
 // - the personal-key sentence appears only when the Site says it accepts personal keys;
-// - when capacity is the reason, the capacity sentence stays as it was.
+// - when capacity is the reason, the capacity sentence says so and that the page checks again by itself.
 // Latch (review round 8, STATUS-BAND, browser half): status tests the smallest request, so it can say yes for
 // a request the budget then refuses. After such a refusal the panel stops inviting the same call (button
 // disabled, budget sentence shown) until setup is checked again. A "budget_busy" refusal and an admission
@@ -78,7 +78,7 @@ describe('the map panel says why a set-up route is unavailable', () => {
   it('keeps the capacity sentence when capacity is the reason', async () => {
     replies['/api/cloud/map/status'] = () => json(orderedStatus({ available: false, shared_budget_available: true }));
     await mount(siteOnly);
-    expect(sentences()).toMatch(/Shared generation capacity is unavailable\. Check setup again before retrying; unresolved attempts may need owner review\./);
+    expect(sentences()).toMatch(/Shared generation capacity is unavailable\. This page checks again by itself; unresolved attempts may need owner review\./);
     expect(sentences()).not.toMatch(/shared budget/);
     expect(button('Generate conversation map').disabled).toBe(true);
   });

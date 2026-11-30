@@ -1230,8 +1230,9 @@ describe('glance re-ask', () => {
       expect(never.requests).toHaveLength(3);
       expect(never.outcome).toMatchObject({ status: 429 });
       expect(never.events.filter(e => e.phase === 'log' && /\(every slot is busy or another call was starting\); retrying in/.test(e.entry.text))).toHaveLength(2);
-      // ISSUES.md 2026-11-29: nothing the client passes on tells the attempt limit from a busy Site, so both are retried.
-      expect(never.outcome.code).toBeUndefined();
+      // ISSUES.md 2026-11-29: the Worker's one code for both says it was not admitted, but does not tell the attempt limit
+      // from a busy Site, so both are retried.
+      expect(never.outcome.code).toBe('attempt_limit');
       expect(never.outcome.message).toMatch(/limit is reached or another attempt is starting/);
     });
 

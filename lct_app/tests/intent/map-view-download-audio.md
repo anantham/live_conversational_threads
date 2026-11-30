@@ -10,6 +10,6 @@
 ## Joining
 
 - A live M5 recording is one WebM file per six-second slice, a paused one a file per stretch. Several WebM parts come out as one file: every Opus packet is copied, in order, without decoding; each part follows the audio before it; the file states its total length and can be sought. One part is in memory at a time.
-- Nothing is guessed. Other codecs, damage (also in the times), several tracks, two recordings in one part or different settings refuse the join, and then every part comes whole in one zip, with the reason said. A part that ends in the middle of a packet (a crash) is joined as far as it goes, and the person is told that some may be missing.
+- Nothing is guessed. Other codecs, damage (also in the times), several tracks, two recordings in one part or different settings refuse the join, and then every part comes whole in one zip, with the reason said. A part that ends in the middle of a packet (a crash) is joined as far as it goes, and the person is told that some may be missing. A sliver that holds no audio (Stop just after a cut) is skipped without a word.
 - Parts that cannot be joined without decoding (Safari's MP4, a meeting's WAV pieces) come as one zip, numbered so that names sort in order. A meeting's MP3 is the whole meeting and comes alone.
 - Files & export offers the same one file, for download and for private storage (never a zip, and never more than private storage takes: that is said before anything is sent). The separate parts are there when asked for, and no player or URL is made for them before that.
