@@ -17,7 +17,7 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () =
   : { generatedMapId: context.generatedMapId, remember: false } }) }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => false }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: async () => ({ id: 'fixture-saved' }),
+vi.mock('../services/threadsLibraryStore', () => ({ openThreadsArtifact: async bundle => ({ outcome: 'new', edited: false, record: { id: 'fixture-saved', bundle } }), rememberThreadsArtifact: async () => ({ id: 'fixture-saved' }),
   getThreadsLibraryRecord: () => null, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: (...args) => spies.ledger(...args) }));
 vi.mock('../services/cloud/boundaryLearningStore.js', async importOriginal => ({

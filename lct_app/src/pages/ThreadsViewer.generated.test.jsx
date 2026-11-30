@@ -13,7 +13,7 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () =
   : { generatedMapId: context.generatedMapId, remember: false } }) }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => context.compact }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: async bundle => { context.local = bundle; return { id: 'fixture-generated' }; },
+vi.mock('../services/threadsLibraryStore', () => ({ openThreadsArtifact: async bundle => { context.local = bundle; return { outcome: 'new', edited: false, record: { id: 'fixture-generated', bundle } }; }, rememberThreadsArtifact: async bundle => { context.local = bundle; return { id: 'fixture-generated' }; },
   getThreadsLibraryRecord: () => { throw new Error('No stored source should be read'); }, getThreadsLibraryRecordByDriveFileId: () => { throw new Error('No Drive source should be read'); } }));
 vi.mock('../components/MinimalGraph', () => ({ default: ({ graphData, diagnosticsEnabled }) => {
   const palette = buildSpeakerColorMapForNodes(graphData), ownership = buildSpeakerOwnershipMapForNodes(graphData);

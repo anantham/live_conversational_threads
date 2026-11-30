@@ -1,4 +1,4 @@
-import { buildThreadsLibraryRecord, validateThreadsArtifact } from "./threadsArtifact";
+import { artifactFingerprint, buildThreadsLibraryRecord, threadsArtifactId, validateThreadsArtifact } from "./threadsArtifact";
 
 const DB_NAME = "lct_threads_library";
 const DB_VERSION = 1;
@@ -142,6 +142,98 @@ export async function rememberThreadsArtifact(bundle, options = {}) {
   });
   void requestPersistentStorage();
   return record;
+}
+
+const sameMap = (record, version) => artifactFingerprint(record.bundle) === version;
+
+async function family(store, baseId) {
+  const rows = await requestToPromise(store.getAll());
+  return (rows || []).filter((row) => row?.bundle && (row.id === baseId || row.baseId === baseId));
+}
+
+/**
+ * Opens a map that is to be remembered here, without ever replacing a copy that is (intent: reopen-keeps-edited-copy.md).
+ * Resolves to { outcome, record, edited }:
+ * - 'new': it was not here, and is saved now. 'same': it is here as it is.
+ * - 'kept': the record is a changed copy of this very version, or this version was declined before. Show the record.
+ * - 'different': another version of it is here. Nothing was written; ask.
+ * `edited`: the record was changed since it was opened, as far as that is known.
+ */
+export async function openThreadsArtifact(bundle, options = {}) {
+  const validated = validateThreadsArtifact(bundle);
+  const version = artifactFingerprint(validated), baseId = threadsArtifactId(validated);
+  const result = await writeInOrder(async (store) => {
+    const rows = await family(store, baseId);
+    // Its own copy first: one that is this map, then one made from it, then whichever is under its id.
+    const record = rows.find((row) => sameMap(row, version)) || rows.find((row) => row.versions?.includes(version))
+      || rows.find((row) => row.id === baseId) || rows[0];
+    if (!record) {
+      const next = buildThreadsLibraryRecord(validated, { ...options, versions: [version] });
+      await requestToPromise(store.put(next));
+      return { outcome: "new", record: next, edited: false };
+    }
+    validateThreadsArtifact(record.bundle);
+    const same = sameMap(record, version), edited = !record.versions?.some((known) => sameMap(record, known));
+    if (!same && !record.versions?.includes(version)) return { outcome: "different", record, edited };
+    const next = buildThreadsLibraryRecord(record.bundle, { ...options, recordId: record.id, existing: record, versions: same ? [version] : [] });
+    await requestToPromise(store.put(next));
+    return { outcome: same ? "same" : "kept", record: next, edited };
+  });
+  void requestPersistentStorage();
+  return result;
+}
+
+/** The answer "keep my copy": the copy as it is stored now, with this version remembered as declined. */
+export async function keepSavedArtifact(recordId, declined) {
+  const version = artifactFingerprint(validateThreadsArtifact(declined));
+  return writeInOrder(async (store) => {
+    const record = await readRecord(store, recordId);
+    if (!record) throw new Error("This saved conversation is no longer on this device.");
+    const next = buildThreadsLibraryRecord(record.bundle, { recordId, existing: record, versions: [version] });
+    await requestToPromise(store.put(next));
+    return next;
+  });
+}
+
+/** The answer "keep both": this version beside the saved copy, as a record of its own. */
+export async function saveArtifactBeside(bundle, options = {}) {
+  const validated = validateThreadsArtifact(bundle), baseId = threadsArtifactId(validated);
+  return writeInOrder(async (store) => {
+    const taken = new Set(await requestToPromise(store.getAllKeys()));
+    let copy = 2;
+    while (taken.has(`${baseId}~${copy}`)) copy += 1;
+    const next = buildThreadsLibraryRecord(validated, { ...options, recordId: `${baseId}~${copy}`, baseId, copy, versions: [artifactFingerprint(validated)] });
+    await requestToPromise(store.put(next));
+    return next;
+  });
+}
+
+/**
+ * The first save of a map that was shown without the library's answer (it could not be read then). It is new here, or it
+ * goes beside what is: what it was made from may not be what is stored.
+ */
+export async function saveUnopenedArtifact(bundle, options = {}) {
+  const validated = validateThreadsArtifact(bundle), baseId = threadsArtifactId(validated);
+  return writeInOrder(async (store) => {
+    const taken = new Set(await requestToPromise(store.getAllKeys()));
+    const beside = taken.has(baseId);
+    let copy = 2;
+    while (beside && taken.has(`${baseId}~${copy}`)) copy += 1;
+    const next = buildThreadsLibraryRecord(validated, beside ? { ...options, recordId: `${baseId}~${copy}`, baseId, copy } : options);
+    await requestToPromise(store.put(next));
+    return next;
+  });
+}
+
+/** The answer "replace my copy", given explicitly. */
+export async function replaceSavedArtifact(bundle, { recordId, ...options }) {
+  const validated = validateThreadsArtifact(bundle);
+  return writeInOrder(async (store) => {
+    const existing = await readRecord(store, recordId);
+    const next = buildThreadsLibraryRecord(validated, { ...options, recordId, existing, versions: [artifactFingerprint(validated)] });
+    await requestToPromise(store.put(next));
+    return next;
+  });
 }
 
 export async function removeThreadsLibraryRecord(id) {

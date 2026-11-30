@@ -102,6 +102,26 @@ function stableTextHash(value) {
   return (hash >>> 0).toString(36);
 }
 
+const sorted = (value) => (Array.isArray(value) ? value.map(sorted)
+  : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
+
+/** The same for two maps with the same content, whatever the order of their keys. Not for security: two 53-bit hashes. */
+export function artifactFingerprint(bundle) {
+  const text = JSON.stringify(sorted(JSON.parse(JSON.stringify(bundle))));
+  const hash = (seed) => {
+    let a = 0xdeadbeef ^ seed, b = 0x41c6ce57 ^ seed;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      a = Math.imul(a ^ code, 2654435761);
+      b = Math.imul(b ^ code, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  };
+  return `${text.length.toString(36)}-${hash(0)}-${hash(1)}`;
+}
+
 function fallbackTitle(sourceName) {
   const cleaned = String(sourceName || "").replace(/\.threads$/i, "").trim();
   return cleaned || "Untitled conversation";
@@ -126,11 +146,20 @@ export function buildThreadsLibraryRecord(bundle, options = {}) {
   const sourceName = String(options.sourceName || options.existing?.sourceName || "").trim();
   const driveFileId = String(options.driveFileId || options.existing?.driveFileId || "").trim();
 
+  // A second copy of a conversation has its own id; an edit of it must not land on the first.
+  const id = options.recordId || threadsArtifactId(validated);
+  const baseId = options.existing?.baseId || options.baseId || id;
+  const copy = options.existing?.copy || options.copy || 0;
+  // The versions of the file this copy stands for: the one it was opened from, and those that were declined.
+  const versions = [...new Set([...(options.existing?.versions || []), ...(options.versions || [])])];
+  const title = String(validated.conversation_title || validated.conversation_name || "").trim() || fallbackTitle(sourceName);
+
   return {
-    id: threadsArtifactId(validated),
-    title:
-      String(validated.conversation_title || validated.conversation_name || "").trim() ||
-      fallbackTitle(sourceName),
+    id,
+    ...(baseId !== id ? { baseId } : {}),
+    ...(copy ? { copy } : {}),
+    ...(versions.length ? { versions } : {}),
+    title: copy ? `${title} (copy ${copy})` : title,
     sourceName,
     nodeCount: flattenThreadsGraph(validated.graph_data).length,
     firstOpenedAt: options.existing?.firstOpenedAt || now,
