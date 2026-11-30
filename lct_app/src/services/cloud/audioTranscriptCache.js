@@ -16,8 +16,12 @@ function readBlobBytes(file) {
   return null;
 }
 
+// The browser can only hash a whole buffer, so the file is read into memory first. Above this it is not hashed
+// (and its transcript is not reused): a phone's tab would be closed for memory before the import began.
+export const MAX_HASH_BYTES = 64 * 1024 * 1024;
+
 export async function hashAudioFile(file) {
-  if (!file || typeof crypto === 'undefined' || !crypto.subtle?.digest) return null;
+  if (!file || file.size > MAX_HASH_BYTES || typeof crypto === 'undefined' || !crypto.subtle?.digest) return null;
   try {
     const buffer = await readBlobBytes(file);
     if (!buffer) return null;

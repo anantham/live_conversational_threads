@@ -1,13 +1,17 @@
-export const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+// The largest file any import engine takes (the M5 speech server). Each engine's own limit is in importEngines.js.
+export const MAX_IMPORT_BYTES = 512 * 1024 * 1024;
+// Decoding holds the whole file and all its samples in memory, so it keeps its own, smaller limit. Only the
+// Soniox replay trial decodes; file imports do not.
+export const MAX_DECODE_BYTES = 20 * 1024 * 1024;
 export const IMPORT_RATE = 16000;
 const formats = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
 const failure = message => new Error('Audio import ' + message);
 export const cancelledImport = () => new DOMException('Aborted', 'AbortError');
 
-export function importFileType(file) {
+export function importFileType(file, maxBytes = MAX_IMPORT_BYTES) {
   const extension = typeof file?.name === 'string' ? file.name.split('.').at(-1).toLowerCase() : '';
   if (!formats[extension]) throw failure('supports MP3, WAV and M4A files.');
-  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_IMPORT_BYTES) throw failure('needs a nonempty file no larger than 20 MiB.');
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxBytes) throw failure(`needs a nonempty file no larger than ${maxBytes / 1024 / 1024} MiB.`);
   return formats[extension];
 }
 /**
@@ -56,7 +60,7 @@ async function durationOf(file, signal, AudioClass, urlAPI, milliseconds = 15000
 /** Length in seconds read from the file's metadata on this device, or null when it cannot be read. */
 export async function importAudioSeconds(file, { signal, AudioClass = globalThis.Audio, urlAPI = globalThis.URL } = {}) {
   try {
-    const seconds = await durationOf(file, signal, AudioClass, urlAPI, 4000);
+    const seconds = await durationOf(file, signal, AudioClass, urlAPI, 10_000);
     return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
@@ -66,7 +70,7 @@ export async function importAudioSeconds(file, { signal, AudioClass = globalThis
 /** Decode on this device before requesting any provider credential. No microphone. */
 export async function decodeAudioImport(file, { maxSeconds, signal, AudioClass = globalThis.Audio,
   ContextClass = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext, urlAPI = globalThis.URL, maxAllowedSeconds = 900 } = {}) {
-  const mimeType = importFileType(file);
+  const mimeType = importFileType(file, MAX_DECODE_BYTES);
   if (!Number.isInteger(maxSeconds) || maxSeconds < 15 || maxSeconds > maxAllowedSeconds || ![900, 1260].includes(maxAllowedSeconds)) throw failure('has no usable duration limit.');
   if (signal?.aborted) throw cancelledImport();
   const duration = await durationOf(file, signal, AudioClass, urlAPI);

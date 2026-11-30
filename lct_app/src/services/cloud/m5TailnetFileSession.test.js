@@ -256,7 +256,42 @@ describe('m5TailnetFileSession', () => {
     expect(m5TranscriptionLimitMs(30)).toBe(63_000);
     expect(m5TranscriptionLimitMs(300)).toBe(90_000);
     expect(m5TranscriptionLimitMs(3600)).toBe(420_000);
-    expect(m5TranscriptionLimitMs(36_000)).toBe(900_000);
+    expect(m5TranscriptionLimitMs(14_400)).toBe(1_500_000);
+    expect(m5TranscriptionLimitMs(36_000)).toBe(1_500_000);
+  });
+
+  it('adds the upload of a large file, and judges an unknown length by the size', () => {
+    const MIB = 1024 * 1024;
+    expect(m5TranscriptionLimitMs(14_400, 512 * MIB)).toBe(2_524_000);
+    expect(m5TranscriptionLimitMs(null, 512 * MIB)).toBe(2_524_000); // at least as long as the longest file takes
+    expect(m5TranscriptionLimitMs(null, 60 * MIB)).toBe(1_620_000);
+    expect(m5TranscriptionLimitMs(null, 1 * MIB)).toBe(180_000);
+    expect(m5TranscriptionLimitMs(60, NaN)).toBe(66_000);
+  });
+
+  it.each([
+    [{ error: 'too long', max_audio_seconds: 14_400 }, 'it takes up to 4 h of audio and this file is longer'],
+    [{ error: 'too large', max_upload_bytes: 512 * 1024 * 1024 }, 'it takes files up to 512 MiB and this one is larger'],
+    ['not JSON', 'it is larger or longer than the server takes'],
+  ])('says the limit the server refused a file for: %j', async (reply, words) => {
+    vi.stubGlobal('fetch', vi.fn(async url => String(url).endsWith('/health')
+      ? new Response('{"status":"healthy"}') : new Response(typeof reply === 'string' ? reply : JSON.stringify(reply), { status: 413 })));
+    const session = new M5TailnetFileSession({ readSeconds: async () => 60 });
+    await expect(session.start({ file: new File(['synthetic'], 'long.wav') })).rejects.toMatchObject({ message: `M5 Tailnet STT refused this file: ${words}. Your original audio is preserved.`, canTryNext: true });
+  });
+
+  it('never reads or decodes a large file in the tab: the file itself is uploaded, with the wait its size needs', async () => {
+    const file = new File(['synthetic'], 'long.wav', { type: 'audio/wav' });
+    Object.defineProperty(file, 'size', { value: 300 * 1024 * 1024 });
+    for (const method of ['arrayBuffer', 'text', 'stream', 'slice', 'bytes']) file[method] = () => { throw new Error(`read with ${method}`); };
+    let sent; const stages = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, options) => { if (String(url).endsWith('/health')) return new Response('{"status":"healthy"}'); sent = options.body; return new Response(JSON.stringify({ segments: [{ start: 0, end: 1, speaker: '1', text: 'Synthetic.' }] })); }));
+    class Form { entries = {}; append(key, value) { this.entries[key] = value; } }
+    vi.stubGlobal('FormData', Form);
+    await new M5TailnetFileSession({ readSeconds: async () => 9000, onStage: stage => stages.push(stage) }).start({ file });
+    expect(sent.entries.file).toBe(file);
+    const wait = stages.find(stage => stage.deadlineAt);
+    expect(wait.deadlineAt - wait.startedAt).toBe((60 + 900 + 600) * 1000);
   });
 
   it('sends no audio when the health check fails', async () => {

@@ -1,4 +1,5 @@
 import { importFileType, importWait } from './audioImportFile.js';
+import { engineRefusal } from './importEngines.js';
 import { transcribeAudio } from '../serverless/sttClient.js';
 
 export class OpenAIFileSession {
@@ -15,6 +16,8 @@ export class OpenAIFileSession {
       segments: [{ number: 1, blob: upload, mimeType, complete: true }] });
     this.onStage({ stage: 'transcribing', message: 'Transcribing your audio with OpenAI.', startedAt: Date.now() });
     try {
+      const refusal = engineRefusal('openai', { bytes: upload.size });
+      if (refusal) throw Object.assign(new Error(`OpenAI ${refusal}, so it was not sent. Your original audio is preserved.`), { reason: 'too_large', canTryNext: true });
       const response = await importWait(transcribeAudio(this.key, upload, { signal, redactErrors: true }), signal, 125_000);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       const finalTokens = response.segments.filter(row => row.text && Number.isFinite(row.start) && Number.isFinite(row.end)

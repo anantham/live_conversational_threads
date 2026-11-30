@@ -6,34 +6,45 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({ sessions: [], writes: [], restored: null, fail: false, signedIn: false, uploads: [], holdUpload: false, badReceipt: false }));
 vi.mock('../services/cloud/localConversationStore.js', () => ({
   readLocalConversation: async () => fixture.restored,
+  readCachedAudioTranscript: async key => fixture.cachedFor?.(key) ?? null,
   saveLocalConversation: async (snapshot, chunks) => { fixture.writes.push({ snapshot, chunks }); return 'revision-' + fixture.writes.length; },
 }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(node => <span key={node.id}>{node.node_name}</span>)}</div> }));
-const transcript = { finalText: 'Gardens need water.', partialText: '', partialTokens: [],
-  finalTokens: [{ text: 'Gardens need water.', speaker: '1', startMs: 0, endMs: 500 }] };
-vi.mock('../services/cloud/AudioImportSession.js', () => ({ AudioImportSession: class {
-  constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); }
+const { transcript } = vi.hoisted(() => ({ transcript: { finalText: 'Gardens need water.', partialText: '', partialTokens: [],
+  finalTokens: [{ text: 'Gardens need water.', speaker: '1', startMs: 0, endMs: 500 }] } }));
+// A controllable engine. It stands in for the M5 when the page has no provider settings, and for OpenAI when its
+// key is 'stub'; every other engine here is the real one with a synthetic network.
+const { StubEngine } = vi.hoisted(() => ({ StubEngine: class {
+  static fixture = null;
+  constructor(callbacks) { this.callbacks = callbacks; StubEngine.fixture.sessions.push(this); }
   async start({ file }) {
-    if (fixture.holdDecode) {
+    if (StubEngine.fixture.holdDecode) {
       this.callbacks.onStage({ stage: 'preparing', message: 'Opening audio.' });
-      await new Promise(resolve => { fixture.finishDecode = resolve; });
+      await new Promise(resolve => { StubEngine.fixture.finishDecode = resolve; });
       if (this.cancelled) throw new DOMException('Aborted', 'AbortError');
     }
     this.callbacks.onStage({ stage: 'transcribing', message: 'Transcribing your audio.' });
     const mimeType = file.name.endsWith('m4a') ? 'audio/mp4' : file.name.endsWith('wav') ? 'audio/wav' : 'audio/mpeg';
     const blob = file.slice(0, file.size, mimeType);
     this.callbacks.onAudio({ blob, mimeType, complete: true, segments: [{ number: 1, blob, mimeType, complete: true }] });
-    if (fixture.failAbort) throw new DOMException('Provider timed out', 'AbortError');
-    if (fixture.fail) { this.callbacks.onStage({ stage: 'error', message: 'Provider refused' }); throw new Error('Provider refused'); }
+    if (StubEngine.fixture.failAbort) throw new DOMException('Provider timed out', 'AbortError');
+    if (StubEngine.fixture.fail) { this.callbacks.onStage({ stage: 'error', message: 'Provider refused' }); throw new Error('Provider refused'); }
     this.callbacks.onTranscript(transcript);
-    if (fixture.holdTranscript) await new Promise(resolve => { fixture.finishTranscript = resolve; });
+    if (StubEngine.fixture.holdTranscript) await new Promise(resolve => { StubEngine.fixture.finishTranscript = resolve; });
     if (this.cancelled) throw new DOMException('Aborted', 'AbortError');
-    const words = fixture.liveTranscript || transcript;
+    const words = StubEngine.fixture.liveTranscript || transcript;
     this.callbacks.onTranscript(words); this.callbacks.onStage({ stage: 'stopped', message: 'Transcript ready.' });
     return words;
   }
-  cancel() { this.cancelled = true; this.callbacks.onStage({ stage: 'cancelled', message: 'Import stopped.' }); fixture.finishDecode?.(); }
+  cancel() { this.cancelled = true; this.callbacks.onStage({ stage: 'cancelled', message: 'Import stopped.' }); StubEngine.fixture.finishDecode?.(); }
 } }));
+StubEngine.fixture = fixture;
+vi.mock('../services/cloud/m5TailnetFileSession.js', async importOriginal => { const real = await importOriginal();
+  return { ...real, M5TailnetFileSession: function (options) { return fixture.stubM5 ? new StubEngine(options) : new real.M5TailnetFileSession(options); } }; });
+vi.mock('../services/cloud/openAiFileSession.js', async importOriginal => { const real = await importOriginal();
+  return { OpenAIFileSession: function (options) { return options.key === 'stub' ? new StubEngine(options) : new real.OpenAIFileSession(options); } }; });
+// An import never opens a Soniox session, whatever else these tests do.
+vi.mock('../services/cloud/AudioImportSession.js', () => ({ AudioImportSession: class { constructor() { fixture.sonioxImports += 1; } async start() { throw new Error('Soniox received an import'); } cancel() {} } }));
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
 import SitesAudioImport from './SitesAudioImport.jsx';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
@@ -64,7 +75,9 @@ beforeEach(() => {
   fixture.signedIn = false; fixture.uploads = []; fixture.holdUpload = false; fixture.badReceipt = false;
   fixture.holdDecode = false; fixture.finishDecode = null; fixture.sessionHTML = false; fixture.storagePatch = {}; fixture.uploadStatus = 201;
   finishUpload = null; fixture.holdTranscript = false; fixture.liveTranscript = null; fixture.finishTranscript = null; fixture.mapFailure = false;
-  fixture.m5Urls = []; fixture.failAbort = false;
+  fixture.m5Urls = []; fixture.failAbort = false; fixture.sonioxImports = 0; fixture.lengthReads = 0; fixture.seconds = 60;
+  vi.stubGlobal('Audio', class { addEventListener(type, listener) { if (type === 'loadedmetadata') this.loaded = listener; else this.failed = listener; } removeEventListener() {} removeAttribute() { this.src = ''; }
+    load() { if (this.src) { fixture.lengthReads += 1; queueMicrotask(() => (fixture.seconds === null ? this.failed : this.loaded)?.()); } } get duration() { return fixture.seconds; } });
   posts = []; holdMap = false; finishMap = null; localStorage.clear();
   vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:synthetic-import'; static revokeObjectURL() {} });
   vi.stubGlobal('fetch', vi.fn(async (url, options) => {
@@ -95,11 +108,14 @@ beforeEach(() => {
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
 });
 afterEach(async () => {
+  expect(fixture.sonioxImports).toBe(0);
+  expect(fetch.mock.calls.filter(([path]) => String(path).includes('soniox'))).toEqual([]);
   await act(async () => root?.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 const button = name => [...container.querySelectorAll('button')].find(value => (value.getAttribute('aria-label') || value.textContent) === name);
 const click = async name => { await act(async () => button(name).click()); };
 async function mount(path = '/import-audio', runtime = null) {
+  fixture.stubM5 = runtime === null;
   await act(async () => root.render(<MemoryRouter initialEntries={[path]}><SitesRuntimeContext.Provider value={runtime}>
     <SitesAudioImport />
   </SitesRuntimeContext.Provider></MemoryRouter>));
@@ -111,31 +127,13 @@ async function choose(name = 'garden.mp3') {
     Object.defineProperty(input, 'files', { configurable: true, value: [file] });
     input.dispatchEvent(new Event('change', { bubbles: true }));
   });
+  await act(async () => {}); // the file's length is read
   return file;
 }
 async function permit() { await act(async () => container.querySelector('form input[type=checkbox]').click()); }
 async function flushArchive() { await act(async () => new Promise(resolve => setTimeout(resolve, 250))); }
 
 describe('cloud audio import page', () => {
-  it('recovers from stalled transcription setup and ignores a late first response', async () => {
-    vi.useFakeTimers();
-    let resolveStatus;
-    const first = new Promise(resolve => { resolveStatus = resolve; });
-    const normal = fetch.getMockImplementation();
-    let checks = 0;
-    fetch.mockImplementation((path, options) => path === '/api/cloud/soniox/status' && ++checks === 1
-      ? first : normal(path, options));
-    await mount();
-    expect(container.textContent).toContain('Checking transcription setup');
-    await act(async () => vi.advanceTimersByTimeAsync(15_000));
-    await click('Check setup again');
-    await choose(); await permit();
-    expect(container.querySelector('button[type=submit]').disabled).toBe(false);
-    await act(async () => resolveStatus(response({ enabled: false, max_session_seconds: 300 })));
-    expect(container.querySelector('button[type=submit]').disabled).toBe(false);
-    expect(posts).toHaveLength(0);
-  });
-
   it('protects an active import and allows departure after an empty cancellation', async () => {
     fixture.holdDecode = true;
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
@@ -268,7 +266,7 @@ describe('cloud audio import page', () => {
     await permit();
     await act(async () => { const select = container.querySelector('#import-provider'); select.value = backend; select.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(container.querySelector('form input[type=checkbox]').checked).toBe(false);
-    expect(container.textContent).toContain('Soniox for transcription and its transcript to ' + recipient);
+    expect(container.textContent).toContain('my M5 Tailnet speech server for transcription and its transcript to ' + recipient);
     expect(button('Create transcript & threads').disabled).toBe(true);
     await permit(); await click('Create transcript & threads'); await flushArchive();
     expect(posts).toHaveLength(1); expect(posts[0].url).toBe(`/api/cloud/${backend}/generate`); expect(fixture.writes).toHaveLength(0);
@@ -303,7 +301,7 @@ describe('cloud audio import page', () => {
   });
 });
 
-// Intent: the asynchronous setup check must not erase a missing browser-local file explanation.
+// Intent: nothing that loads later may erase a missing browser-local file explanation.
 it('keeps a missing local import error visible after provider readiness finishes', async () => {
   await mount('/import-audio?local=00000000-0000-4000-8000-000000000003');
   expect(container.textContent).toContain('This import is not saved in this browser.');
@@ -410,32 +408,26 @@ it('uses the existing automatic cadence to catch up with the completed transcrip
 
 
 it.each([401, 502])('honors the speech provider order after OpenAI HTTP %i and passes Settings guidance to the map', async status => {
+  withOpenRouterAudio(async () => response({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ segments: [{ start: 0, end: 2, speaker: 'Speaker 1', text: 'Gardens need water.' }] }) } }] }));
   const oldFetch = fetch.getMockImplementation();
-  fetch.mockImplementation(async (path, options) => {
-    if (path === 'https://api.openai.com/v1/audio/transcriptions') return new Response('do not expose this', { status });
-    if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
-    if (path === '/api/cloud/map/generate') {
-      const input = JSON.parse(options.body);
-      posts.push(input);
-      return response({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'anthropic',
-        model: 'claude-test', artifact: mapped(input.source) });
-    }
-    return oldFetch(path, options);
-  });
-  await mount('/import-audio', { preferences: { speech: ['openai', 'soniox'], map: ['anthropic'],
+  fetch.mockImplementation(async (path, options) => path === 'https://api.openai.com/v1/audio/transcriptions'
+    ? new Response('do not expose this', { status }) : oldFetch(path, options));
+  await mount('/import-audio', { preferences: { speech: ['openai', 'soniox', 'openrouter'], map: ['anthropic'],
     models: { anthropic: 'claude-test' }, guidance: 'Surface changes of mind.' },
-    keys: { openai: 'synthetic-audio-key', anthropic: 'synthetic-map-key' } });
-  expect(container.textContent).toContain('OpenAI → Soniox');
+    keys: { openai: 'synthetic-audio-key', openrouter: 'synthetic-openrouter-key', anthropic: 'synthetic-map-key' } });
+  expect(container.textContent).toContain('Transcription OpenAI → OpenRouter Audio');
   await choose(); await permit(); await click('Create transcript & threads');
   expect(fetch.mock.calls.filter(([path]) => path === 'https://api.openai.com/v1/audio/transcriptions'), container.textContent).toHaveLength(1);
+  await flushArchive();
+  const second = fetch.mock.calls.filter(([path]) => path === OPENROUTER_AUDIO_URL);
   if (status === 401) {
-    expect(fixture.sessions).toHaveLength(1);
+    expect(second).toHaveLength(1);
     expect(posts).toEqual([expect.objectContaining({
       routes: [{ backend: 'anthropic', key: 'synthetic-map-key', model: 'claude-test' }],
       guidance: 'Surface changes of mind.',
     })]);
   } else {
-    expect(fixture.sessions).toHaveLength(0);
+    expect(second).toHaveLength(0);
     expect(posts).toHaveLength(0);
     expect(container.textContent).toContain('OpenAI did not complete transcription (HTTP 502).');
     expect(container.textContent).not.toContain('do not expose this');
@@ -456,16 +448,16 @@ it('says out loud when the tailnet provider fails and the audio goes to the next
   // use the address Settings shows: the build default, because Settings is empty here.
   const stale = new URL(DEFAULT_M5_TAILNET_URL); stale.hostname = 'another-machine.' + stale.hostname.split('.').slice(1).join('.');
   localStorage.setItem('lct_stt_edge_url', stale.href);
-  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
-    keys: { anthropic: 'synthetic-map-key' } });
-  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
-  expect(container.textContent).toContain(`${m5} → ${soniox}`);
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'openai'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { openai: 'stub', anthropic: 'synthetic-map-key' } });
+  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, next = SPEECH_PROVIDERS.openai.name;
+  expect(container.textContent).toContain(`${m5} → ${next}`);
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   expect(fixture.m5Urls).toEqual([new URL('/health', DEFAULT_M5_TAILNET_URL).href]);
   expect(fixture.sessions).toHaveLength(1);
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
   expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
-    + `It was transcribed by ${soniox} instead, the next provider in the order you agreed to.`);
+    + `It was transcribed by ${next} instead, the next provider in the order you agreed to.`);
   expect(container.textContent).toContain('Garden watering');
 });
 
@@ -476,13 +468,13 @@ it('replaces "Trying the next provider" with the outcome when the next provider 
     if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
     return oldFetch(path, options);
   });
-  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
-    keys: { anthropic: 'synthetic-map-key' } });
-  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'openai'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { openai: 'stub', anthropic: 'synthetic-map-key' } });
+  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, next = SPEECH_PROVIDERS.openai.name;
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
   expect(notice).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
-    + `${soniox} was tried next and could not transcribe it either.`);
+    + `${next} was tried next and could not transcribe it either.`);
   expect(notice).not.toContain('Trying');
   expect(container.querySelector('[role=alert]').textContent).toContain('Provider refused');
 
@@ -495,17 +487,17 @@ it('replaces "Trying the next provider" when the import is stopped while that pr
     if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
     return oldFetch(path, options);
   });
-  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
-    keys: { anthropic: 'synthetic-map-key' } });
-  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, soniox = SPEECH_PROVIDERS.soniox.name;
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'openai'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { openai: 'stub', anthropic: 'synthetic-map-key' } });
+  const m5 = SPEECH_PROVIDERS.m5_tailnet.name, next = SPEECH_PROVIDERS.openai.name;
   const notice = () => [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   // The second provider is running, and the notice says so.
   expect(fixture.sessions).toHaveLength(1);
-  expect(notice()).toContain(`Trying ${soniox} next`);
+  expect(notice()).toContain(`Trying ${next} next`);
   await click('Stop processing'); await flushArchive();
   expect(notice()).toBe(`${m5} could not transcribe this file (M5 Tailnet STT is still loading its models. Your audio was not sent to it). `
-    + `The import was stopped before ${soniox} finished, so it may have received part or all of the audio.`);
+    + `The import was stopped before ${next} finished, so it may have received part or all of the audio.`);
   expect(container.querySelector('[role=alert]')).toBeNull();
 });
 
@@ -516,18 +508,176 @@ it('reports a provider\'s own abort as a failure, not as the user stopping the i
     if (path === '/api/cloud/map/status') return response({ available: true, personal: true, providers: {} });
     return oldFetch(path, options);
   });
-  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
-    keys: { anthropic: 'synthetic-map-key' } });
-  const soniox = SPEECH_PROVIDERS.soniox.name;
+  await mount('/import-audio', { preferences: { speech: ['m5_tailnet', 'openai'], map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
+    keys: { openai: 'stub', anthropic: 'synthetic-map-key' } });
+  const next = SPEECH_PROVIDERS.openai.name;
   await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe'));
-  expect(notice).toContain(`${soniox} was tried next and could not transcribe it either.`);
+  expect(notice).toContain(`${next} was tried next and could not transcribe it either.`);
   expect(notice).not.toContain('stopped');
 });
 
+// 2026-11-30, owner's ruling: uploaded files never go to Soniox, and the limit is 4 hours (tests/intent/cloud-audio-import.md).
+const MIB = 1024 * 1024;
+const speechRuntime = (speech, keys = {}) => ({ preferences: { speech, map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' }, keys: { anthropic: 'synthetic-map-key', ...keys } });
+async function chooseLarge({ seconds, bytes, name = 'long.mp3' }) {
+  fixture.seconds = seconds;
+  const file = new File(['synthetic audio'], name);
+  Object.defineProperty(file, 'size', { value: bytes });
+  file.arrayBuffer = vi.fn(async () => { throw new Error('read into memory'); });
+  await act(async () => { const input = container.querySelector('#audio-import-file'); Object.defineProperty(input, 'files', { configurable: true, value: [file] }); input.dispatchEvent(new Event('change', { bubbles: true })); });
+  await act(async () => {});
+  return file;
+}
+const importOrder = () => [...container.querySelectorAll('p')].map(node => node.textContent).find(text => text.startsWith('Transcription '));
+const submit = () => container.querySelector('button[type=submit]');
+describe('imports without Soniox, up to 4 hours', () => {
+  beforeEach(() => { withM5(async path => path.endsWith('/health') ? response({ status: 'healthy', engine: 'fluidaudio-parakeet' }) : response({ segments: [{ start: 0, end: 1, speaker: '1', text: 'Gardens need water.' }] })); });
+
+  // afterEach also checks, for every test in this file, that nothing went to Soniox.
+  it.each([
+    ['nothing saved', undefined, {}, 'M5 Tailnet STT'],
+    ['an empty order', [], {}, 'M5 Tailnet STT'],
+    ['Soniox alone', ['soniox'], {}, 'M5 Tailnet STT'],
+    ['Soniox alone with a personal Soniox key', ['soniox'], { soniox: 'synthetic' }, 'M5 Tailnet STT'],
+    ['Soniox first', ['soniox', 'm5_tailnet'], { soniox: 'synthetic' }, 'M5 Tailnet STT'],
+    ['Soniox as the fallback', ['m5_tailnet', 'soniox'], { soniox: 'synthetic' }, 'M5 Tailnet STT'],
+    ['Soniox before an engine with no key', ['soniox', 'openai'], { soniox: 'synthetic' }, 'M5 Tailnet STT'],
+    ['Soniox between two engines', ['openai', 'soniox', 'm5_tailnet'], { openai: 'stub', soniox: 'synthetic' }, 'OpenAI → M5 Tailnet STT'],
+  ])('never sends a file to Soniox: %s', async (_, speech, keys, names) => {
+    await mount('/import-audio', speechRuntime(speech, keys));
+    expect(importOrder()).toBe('Transcription ' + names);
+    expect(consentText()).not.toContain('Soniox');
+    await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('Gardens need water.');
+  });
+
+  it('does not fall back to Soniox when every engine fails, and shows each failure', async () => {
+    fixture.fail = true;
+    withM5(async () => { throw new TypeError('Failed to fetch'); });
+    await mount('/import-audio', speechRuntime(['m5_tailnet', 'openai', 'soniox'], { openai: 'stub', soniox: 'synthetic' }));
+    await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('M5 Tailnet STT could not transcribe this file (M5 Tailnet STT did not answer this browser.');
+    expect(container.textContent).toContain('Provider refused');
+  });
+
+  it.each([['longer than 300 s', 301, 5 * MIB], ['over 20 MiB', 200, 20 * MIB + 1], ['4 hours to the second', 14_400, 400 * MIB], ['512 MiB to the byte', 7200, 512 * MIB], ['of unknown length', null, 100 * MIB]])('sends a file %s to the M5 without reading it into memory', async (_, seconds, bytes) => {
+    await mount('/import-audio', speechRuntime(['soniox']));
+    const file = await chooseLarge({ seconds, bytes });
+    expect(container.querySelector('form [role=alert]')).toBeNull();
+    await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(m5Calls('/v1/audio/transcriptions')).toHaveLength(1);
+    if (bytes > 64 * MIB) expect(file.arrayBuffer).not.toHaveBeenCalled();
+    expect(fixture.lengthReads).toBe(1); // the wait uses the length read when the file was chosen
+    expect(container.textContent).toContain('Gardens need water.');
+  });
+
+  it.each([['over 4 hours', 14_400.5, 5 * MIB, 'takes up to 4 h of audio, and this file is 4 h 1 s long'], ['over 512 MiB', 60, 512 * MIB + 1, 'no larger than 512 MiB']])('refuses a file %s before anything is sent, and says the limit', async (_, seconds, bytes, words) => {
+    await mount('/import-audio', speechRuntime(['soniox']));
+    await chooseLarge({ seconds, bytes });
+    expect(container.querySelector('form [role=alert]').textContent).toContain(words);
+    await permit();
+    expect(submit().disabled).toBe(true);
+    await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    expect(m5Calls('/health')).toHaveLength(0);
+    expect(container.querySelector('form')).toBeTruthy(); // no conversation was begun
+  });
+
+  it('leaves out an engine that cannot take the file, says why, and asks for permission for the others only', async () => {
+    await mount('/import-audio', speechRuntime(['openai', 'm5_tailnet'], { openai: 'stub' }));
+    expect(consentText()).toContain('send this audio to OpenAI, my M5 Tailnet speech server');
+    await permit();
+    await chooseLarge({ seconds: 3600, bytes: 30 * MIB });
+    expect(container.querySelector('form input[type=checkbox]').checked).toBe(false);
+    expect(container.textContent).toContain('Not used for this file: OpenAI takes files up to 25 MB (23.8 MiB), and this one is 30 MiB.');
+    expect(consentText()).toContain('send this audio to my M5 Tailnet speech server for transcription');
+    await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(fixture.sessions).toHaveLength(0);
+    expect(m5Calls('/v1/audio/transcriptions')).toHaveLength(1);
+    expect(container.textContent).toContain('Not used for this file: OpenAI');
+  });
+
+  it('refuses, with what to do, when the only engine cannot take the file, and adds no engine that was not chosen', async () => {
+    await mount('/import-audio', speechRuntime(['openai'], { openai: 'stub' }));
+    await chooseLarge({ seconds: 3600, bytes: 10 * MIB });
+    expect(container.querySelector('form [role=alert]').textContent).toContain('OpenAI takes up to 23 min 20 s of audio, and this file is 1 h long. Turn on M5 Tailnet STT in Settings');
+    await permit();
+    expect(submit().disabled).toBe(true);
+    expect(m5Calls('/health')).toHaveLength(0);
+  });
+
+  it('tells someone with no Tailscale and no key that nothing is set up here, without a Soniox error', async () => {
+    withM5(async () => { throw new TypeError('Failed to fetch'); });
+    await mount('/import-audio', speechRuntime(['soniox']));
+    await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    const alert = [...container.querySelectorAll('[role=alert]')].map(node => node.textContent).find(text => text.includes('No other way'));
+    expect(alert).toContain('M5 Tailnet STT did not answer this browser.');
+    expect(alert).toContain('add an OpenAI, Gemini or OpenRouter key in Settings.');
+    expect(container.textContent).not.toMatch(/Soniox|shared limit|300 seconds/);
+  });
+
+  it('does not say nothing else is set up when another key is, or when the M5 took the file and then failed', async () => {
+    withM5(async path => path.endsWith('/health') ? response({ status: 'healthy' }) : response({ error: 'x' }, 500));
+    await mount('/import-audio', speechRuntime(['m5_tailnet']));
+    await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('HTTP 500');
+    expect(container.textContent).not.toContain('No other way');
+  });
+
+  it('does not say nothing else is set up when an engine with a key is, outside the order', async () => {
+    withM5(async () => { throw new TypeError('Failed to fetch'); });
+    await mount('/import-audio', speechRuntime(['m5_tailnet'], { openai: 'stub' }));
+    await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('M5 Tailnet STT did not answer this browser.');
+    expect(container.textContent).not.toContain('No other way');
+  });
+
+  it('ignores the length of a file that was replaced while it was being read', async () => {
+    const answers = [];
+    vi.stubGlobal('Audio', class { addEventListener(type, listener) { if (type === 'loadedmetadata') answers.push({ listener, audio: this }); } removeEventListener() {} removeAttribute() {} load() {} get duration() { return this.seconds; } });
+    await mount('/import-audio', speechRuntime(['m5_tailnet']));
+    await choose('first.mp3'); await choose('second.mp3');
+    answers[1].audio.seconds = 60; await act(async () => { answers[1].listener(); }); await act(async () => {});
+    answers[0].audio.seconds = 20_000; await act(async () => { answers[0].listener(); }); await act(async () => {});
+    await permit();
+    expect(submit().disabled).toBe(false);
+    expect(container.querySelector('form [role=alert]')).toBeNull();
+  });
+
+  it('offers to re-transcribe only a file whose transcript can be reused', async () => {
+    await mount('/import-audio', speechRuntime(['m5_tailnet']));
+    await chooseLarge({ seconds: 60, bytes: 64 * MIB });
+    expect(container.textContent).toContain('Re-transcribe');
+    await chooseLarge({ seconds: 60, bytes: 64 * MIB + 1 });
+    expect(container.textContent).not.toContain('Re-transcribe');
+  });
+
+  it('reads only what it needs before Start, and waits for it', async () => {
+    let answer;
+    vi.stubGlobal('Audio', class { addEventListener(type, listener) { if (type === 'loadedmetadata') answer = listener; } removeEventListener() {} removeAttribute() {} load() {} get duration() { return 60; } });
+    await mount('/import-audio', speechRuntime(['m5_tailnet'])); await choose(); await permit();
+    expect(container.textContent).toContain('Reading the file’s length on this device');
+    expect(submit().disabled).toBe(true);
+    await act(async () => { answer(); }); await act(async () => {});
+    expect(submit().disabled).toBe(false);
+    expect(m5Calls('/health')).toHaveLength(0);
+  });
+
+  it('reuses a transcript Soniox made before the change, which sends nothing anywhere', async () => {
+    const { audioCacheKey } = await import('../services/cloud/audioTranscriptCache.js');
+    vi.stubGlobal('indexedDB', {});
+    fixture.cachedFor = key => (key.includes(':soniox:') ? transcript : null);
+    expect(audioCacheKey({ sha256: 'x', provider: 'soniox' })).toBe('x:soniox:d1');
+    await mount('/import-audio', speechRuntime(['m5_tailnet'])); await choose(); await permit(); await click('Create transcript & threads'); await flushArchive();
+    expect(container.textContent).toContain('Loaded cached Soniox transcript');
+    expect(m5Calls('/health')).toHaveLength(0);
+    fixture.cachedFor = null;
+  });
+});
+
 const m5 = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443';
-const m5Runtime = { preferences: { speech: ['m5_tailnet', 'soniox'], map: ['anthropic'], models: { anthropic: 'claude-test' } },
-  keys: { anthropic: 'synthetic-map-key' } };
+const m5Runtime = { preferences: { speech: ['m5_tailnet', 'openai'], map: ['anthropic'], models: { anthropic: 'claude-test' } },
+  keys: { openai: 'stub', anthropic: 'synthetic-map-key' } };
 function withM5(handler) {
   const oldFetch = fetch.getMockImplementation();
   fetch.mockImplementation(async (path, options) => {
@@ -545,13 +695,13 @@ const m5Calls = suffix => fetch.mock.calls.filter(([path]) => path === m5 + suff
 it('leaves M5 Tailnet STT at once when its health check fails, sends it no audio, and says why it moved on', async () => {
   withM5(async () => { throw new TypeError('Failed to fetch'); });
   await mount('/import-audio', m5Runtime);
-  expect(container.textContent).toContain('M5 Tailnet STT → Soniox');
+  expect(container.textContent).toContain('M5 Tailnet STT → OpenAI');
   await choose('garden.wav'); await permit(); await click('Create transcript & threads'); await flushArchive();
   expect(m5Calls('/health')).toHaveLength(1);
   expect(m5Calls('/v1/audio/transcriptions')).toHaveLength(0);
   expect(fixture.sessions).toHaveLength(1);
   expect(container.textContent).toContain('M5 Tailnet STT did not answer this browser.');
-  expect(container.textContent).toContain('It was transcribed by Soniox instead');
+  expect(container.textContent).toContain('It was transcribed by OpenAI instead');
   expect(container.textContent).toContain('Gardens need water.');
 });
 
@@ -574,13 +724,13 @@ it('shows when the M5 wait ends and moves to the next provider when asked', asyn
   await mount('/import-audio', m5Runtime);
   await choose('garden.wav'); await permit(); await click('Create transcript & threads');
   await act(async () => new Promise(resolve => setTimeout(resolve, 50)));
-  expect(container.textContent).toMatch(/Transcribing your audio on M5 Tailnet STT\. · \d+ s elapsed · Falls back to Soniox in (120|119) s/);
+  expect(container.textContent).toMatch(/Transcribing your audio on M5 Tailnet STT\. · \d+ s elapsed · Falls back to OpenAI in (120|119) s/);
   expect(fixture.sessions).toHaveLength(0);
-  await click('Use Soniox now'); await flushArchive();
+  await click('Use OpenAI now'); await flushArchive();
   expect(upload.aborted).toBe(true);
   expect(fixture.sessions).toHaveLength(1);
-  expect(container.textContent).toContain('Skipped M5 Tailnet STT). It was transcribed by Soniox instead');
-  expect(button('Use Soniox now')).toBeUndefined();
+  expect(container.textContent).toContain('Skipped M5 Tailnet STT). It was transcribed by OpenAI instead');
+  expect(button('Use OpenAI now')).toBeUndefined();
   expect(container.textContent).toContain('Gardens need water.');
 });
 
@@ -598,11 +748,11 @@ it('ignores an M5 address supplied by a link, so a crafted URL cannot redirect t
   expect(m5Calls('/health')[0][1].headers.Authorization).toBe('Bearer synthetic-m5-token');
 });
 
-// OpenRouter Audio runs for real here (only its network reply is synthetic); Soniox is the stub session above.
+// OpenRouter Audio runs for real here (only its network reply is synthetic); OpenAI is the stub engine above.
 const OPENROUTER_AUDIO_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const openRouterRuntime = (speech = ['openrouter', 'soniox']) => ({
+const openRouterRuntime = (speech = ['openrouter', 'openai']) => ({
   preferences: { speech, map: ['anthropic'], models: { anthropic: 'claude-test' }, guidance: '' },
-  keys: { openrouter: 'synthetic-openrouter-key', anthropic: 'synthetic-map-key' },
+  keys: { openrouter: 'synthetic-openrouter-key', openai: 'stub', anthropic: 'synthetic-map-key' },
 });
 function withOpenRouterAudio(reply) {
   const oldFetch = fetch.getMockImplementation();
@@ -630,11 +780,11 @@ it('records why OpenRouter Audio failed in the cost ledger and gives the file to
   expect(fetch.mock.calls.filter(([path]) => path === OPENROUTER_AUDIO_URL)).toHaveLength(1);
   expect(ledger('openrouter')).toEqual([{ kind: 'stt', model: OPENROUTER_AUDIO_MODEL, outcome: 'error', errorCode: 'http' }]);
   // Every other speech provider's row is recorded as before.
-  expect(ledger('soniox')).toEqual([{ kind: 'stt', model: 'soniox', outcome: 'ok', errorCode: undefined }]);
+  expect(ledger('openai')).toEqual([{ kind: 'stt', model: 'openai', outcome: 'ok', errorCode: undefined }]);
   expect(fixture.sessions).toHaveLength(1);
   const notice = [...container.querySelectorAll('[role=status]')].map(node => node.textContent).find(text => text.includes('could not transcribe this file'));
   expect(notice).toBe('OpenRouter Audio could not transcribe this file (OpenRouter audio transcription returned HTTP 429. Your original audio is preserved). '
-    + 'It was transcribed by Soniox instead, the next provider in the order you agreed to.');
+    + 'It was transcribed by OpenAI instead, the next provider in the order you agreed to.');
   expect(container.textContent).not.toContain('synthetic provider text');
 });
 
@@ -660,32 +810,23 @@ it('finishes an OpenRouter Audio import whose reply carries an over-long speaker
 const consentText = () => container.querySelector('form input[type=checkbox]').closest('label').textContent;
 
 it('names OpenRouter and the model host it passes the audio to in the import consent', async () => {
-  await mount('/import-audio', openRouterRuntime(['openrouter', 'soniox']));
-  expect(consentText()).toContain('send this audio to OpenRouter (which passes it to Google to run Gemini 2.5 Flash), Soniox for transcription and its transcript to Anthropic (Claude) in the configured order');
+  await mount('/import-audio', openRouterRuntime(['openrouter', 'soniox', 'openai']));
+  expect(consentText()).toContain('send this audio to OpenRouter (which passes it to Google to run Gemini 2.5 Flash), OpenAI for transcription and its transcript to Anthropic (Claude) in the configured order');
   expect(consentText()).not.toContain('the listed transcription providers');
 });
 
-it('names only the providers in the order, so Soniox alone does not mention OpenRouter or Google', async () => {
-  await mount('/import-audio', openRouterRuntime(['soniox']));
-  expect(consentText()).toContain('send this audio to Soniox for transcription and its transcript to Anthropic (Claude) in the configured order');
-  expect(consentText()).not.toMatch(/OpenRouter|Google/);
+it('names only the engines in the order', async () => {
+  await mount('/import-audio', openRouterRuntime(['openai']));
+  expect(consentText()).toContain('send this audio to OpenAI for transcription and its transcript to Anthropic (Claude) in the configured order');
+  expect(consentText()).not.toMatch(/OpenRouter|Google|M5|Soniox/);
 });
 
 it('names a recipient for every speech provider that can be in the order', async () => {
   const runtime = openRouterRuntime(Object.keys(SPEECH_PROVIDERS));
   runtime.keys = { ...runtime.keys, openai: 'synthetic-openai-key', gemini: 'synthetic-gemini-key' };
   await mount('/import-audio', runtime);
-  expect(consentText()).toContain('send this audio to Soniox, OpenAI, Google Gemini through Google AI Studio, '
+  expect(consentText()).toContain('send this audio to OpenAI, Google Gemini through Google AI Studio, '
     + 'OpenRouter (which passes it to Google to run Gemini 2.5 Flash), my M5 Tailnet speech server for transcription');
-});
-
-it('does not ask for consent to an unnamed provider while none is available', async () => {
-  const oldFetch = fetch.getMockImplementation();
-  fetch.mockImplementation(async (path, options) => path === '/api/cloud/soniox/status'
-    ? response({ enabled: false, max_session_seconds: 300 }) : oldFetch(path, options));
-  await mount('/import-audio', openRouterRuntime(['soniox']));
-  expect(container.textContent).toContain('Transcription unavailable');
-  expect(consentText()).toContain('send this audio to a transcription provider (none is available right now) for transcription');
 });
 
 // The change above is for OpenRouter Audio alone. Gemini also has a model of its own; its row still reads 'gemini'.
