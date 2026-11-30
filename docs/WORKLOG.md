@@ -10,6 +10,15 @@ Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by
 - **Review.** Grok (`grok-4.5`, code only: #304's session diff and tests as merged, and #302's unreviewed fix `c047b196`; sha256 `7d29e59e…`, `51af11af…`, `c9f0a1fe…`): **GO on both**, no data loss. One P2 on #304, confirmed by reading and logged in `ISSUES.md`.
 - **Not done:** Safari, Firefox, phones, a real microphone or M5, Node 24.
 
+## 2026-11-30 23:50 IST — Opening a saved conversation adds no line to the screen (branch `fix/no-opened-line`)
+
+Owner, about "Opened from this device. Your microphone is off.": "I don't like how this is written. Can we like remove this?"
+
+- `SitesNewConversation.jsx`: the activity set when a saved conversation opens is marked `quiet`, and a quiet activity's line is for screen readers only, like the status while recording. A slow connection check and a private save use the same line and still show.
+- Not changed: the lines after Stop ("Conversation complete.", "Recording finished (M5 Tailnet).") and "Opened from this device." on the audio and YouTube import pages.
+- Tests: 8 in `SitesNewConversation.test.jsx` (7 failed first; the eighth pins what stays), and `tests/e2e-sites/opened-conversation.spec.js` measures the drawn size in Chromium at two widths (4 failed first: the line was 728 and 335 px wide). 15 mutations of the change, all caught. Intent: `tests/intent/recording-screen-clean.md`.
+- The unpushed branch `claude/pause-on-leave-resume` edits the same two lines. To merge: keep its stage expression and its `!savedPause && !elsewhere`, and add `quiet: true` and the new class condition.
+
 ## 2026-11-30 20:45 IST — Live fact checks refused each other at admission (Claude Code)
 
 Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "Yes, fix it".

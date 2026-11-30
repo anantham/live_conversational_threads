@@ -378,6 +378,65 @@ describe('Sites recording page', () => {
     expect(container.textContent).not.toMatch(/\d+ s elapsed/);
   });
 
+  // Owner, 2026-11-30: "Opened from this device. Your microphone is off." comes off the screen. It stays a
+  // screen-reader announcement, like the status while recording. Everything else in that place still shows.
+  describe('opening a saved conversation', () => {
+    const OPENED = 'Opened from this device. Your microphone is off.';
+    const lines = visible => [...container.querySelectorAll('[aria-label="Conversation canvas"] [role=status], [role=alert]')]
+      .filter(node => !node.closest('[aria-label="Conversation tools"]') && node.classList.contains('sr-only') !== visible)
+      .map(node => node.textContent).filter(Boolean);
+    async function open(extra = {}) {
+      const id = 'synthetic-restored';
+      fixture.restored = { id, version: 1, recording: { id, startedAt: 1, transcribe: true, retention: 'local' }, transcript, map: null, audio: null, stage: 'stopped', updatedAt: 1, segments: [], ...extra };
+      window.history.replaceState(null, '', `/new?local=${id}`); await mount(true);
+    }
+
+    // A recording whose page closed before Stop was saved in one of the other stages.
+    it.each(['stopped', 'recording', 'paused', 'finalizing'])('adds no line to the screen, and announces it (saved as %s)', async stage => {
+      await open({ stage });
+      expect(container.textContent).toContain('Hello there.');
+      expect(lines(true)).toEqual([]);
+      expect(lines(false)).toEqual([OPENED]);
+      // What the line said about the microphone is true: nothing was opened.
+      expect(fixture.sessions).toEqual([]); expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+      expect(button('Start session').disabled).toBe(false);
+    });
+
+    it('still shows that a saved map could not be read', async () => {
+      await open({ mapUnreadable: true });
+      expect(lines(true)).toEqual(['Your audio and transcript are available. This saved map could not be read; its stored copy has not been changed. You can generate another map.']);
+    });
+
+    it('still shows a slow connection check, and drops back to nothing when it ends', async () => {
+      vi.useFakeTimers(); fetch.mockImplementation(() => new Promise(() => {}));
+      await open(); expect(lines(true)).toEqual([]);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(lines(true)).toEqual(['Checking connections']);
+      fetch.mockImplementation(async () => new Response(JSON.stringify({ enabled: true, synthetic_only: true })));
+      await click('Cancel connection check'); await click('Check connections');
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+      expect(lines(true)).toEqual([]); expect(lines(false)).toEqual([OPENED]);
+    });
+
+    it('still shows a private save of the opened audio', async () => {
+      privateUploads = true;
+      const blob = new Blob(['synthetic audio'], { type: 'audio/webm' });
+      await open({ audio: { blob, mimeType: 'audio/webm', complete: true, segments: [{ number: 1, blob, mimeType: 'audio/webm', complete: true }] } });
+      fetch.mockImplementationOnce(() => new Promise(() => {}));
+      await click('Save audio privately');
+      expect(lines(true)).toEqual(['Saving audio to your private files']);
+      await click('Cancel private save');
+      expect(lines(false)).toEqual([OPENED]);
+    });
+
+    it('shows what the next recording says once it ends', async () => {
+      await open(); await record(); expect(lines(true)).toEqual([]);
+      await click('Stop recording');
+      expect(lines(true)).toEqual(['Recording complete.']);
+      expect(container.textContent).not.toContain(OPENED);
+    });
+  });
+
   it('still asks for consent first, and starts one session when the confirm is pressed twice', async () => {
     await mount();
     await click('Start session');
