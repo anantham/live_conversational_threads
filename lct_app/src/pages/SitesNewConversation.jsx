@@ -149,6 +149,10 @@ export default function SitesNewConversation() {
   // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
   const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
   const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
+  // While a saved recording is being read, panels open from the top bar only. Opening one, even to close it
+  // again, is the person's choice, and reading keeps it.
+  const panelChosen = useRef(false);
+  const choosePanel = useCallback(next => { panelChosen.current = true; setPanel(next); }, []);
 
   useEffect(() => {
     // Route updates during Start must not reload the prior saved recording over a new session.
@@ -163,7 +167,7 @@ export default function SitesNewConversation() {
       setActivity({ stage: value.stage === 'stopped' ? 'stopped' : 'recovered', startedAt: value.updatedAt, message: 'Opened from this device. Your microphone is off.', quiet: true });
       archive.restored(value);
       // Audio only, or cut off before its first word: the canvas would look like a new page, so open what there is.
-      if (value.audio && !value.map && !value.transcript.finalTokens.length && !value.transcript.partialText) setPanel(current => current || 'files');
+      if (value.audio && !value.map && !value.transcript.finalTokens.length && !value.transcript.partialText && !panelChosen.current) setPanel('files');
       if (value.mapUnreadable) setNotice('Your audio and transcript are available. This saved map could not be read; its stored copy has not been changed. You can generate another map.');
     }).catch(failure => { if (!cancelled) setError(failure.message); }).finally(() => { if (!cancelled) setRestoring(false); });
     return () => { cancelled = true; };
@@ -597,7 +601,7 @@ export default function SitesNewConversation() {
   // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
   const shownVoiceProvider = !settled && activeVoiceProvider ? activeVoiceProvider : liveVoiceProvider;
   return <main onClickCapture={guardNavigation} className="grid h-[100dvh] w-full grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden bg-[#fdfdfb] font-sans text-slate-800">
-    <ConversationNavigation panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError}>
+    <ConversationNavigation panel={panel} onPanelChange={choosePanel} mapUpdating={generating} mapError={mapError}>
       {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
     </ConversationNavigation>
     <section aria-label="Conversation canvas" tabIndex={0} className="relative flex min-h-0 flex-col overflow-hidden focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-slate-400">

@@ -476,11 +476,25 @@ describe('Sites recording page', () => {
         fixture.restored = new Promise(resolve => { read = resolve; });
         window.history.replaceState(null, '', '/new?local=synthetic-restored'); await mount(true);
         expect(container.textContent).toContain('Opening saved conversation');
-        if (heading === 'Settings') { await click('More options'); await click('Settings'); } else await click('AI map');
+        if (heading === 'Settings') await click('More options');
+        await click(heading);
         const chosen = shownPanel();
         await act(async () => { read({ id: 'synthetic-restored', version: 1, recording: recordingOf(false), transcript: wordless, map: null, audio: audio(true), stage: 'stopped', updatedAt: 1, segments: [] }); await Promise.resolve(); });
         expect(container.textContent).not.toContain('Opening saved conversation');
         expect(shownPanel()).toBe(chosen); expect(shownPanel().querySelector('audio')).toBeNull();
+      });
+
+      it.each([
+        ['Settings, closed with Close tools', async () => { await click('More options'); await click('Settings'); await click('Close tools'); }],
+        ['AI map, closed with its own button', async () => { await click('AI map'); await click('AI map'); }],
+      ])('opens nothing when a panel was opened and closed while the recording was being read: %s', async (_name, openAndClose) => {
+        let read;
+        fixture.restored = new Promise(resolve => { read = resolve; });
+        window.history.replaceState(null, '', '/new?local=synthetic-restored'); await mount(true);
+        await openAndClose(); expect(shownPanel()).toBeNull();
+        await act(async () => { read({ id: 'synthetic-restored', version: 1, recording: recordingOf(false), transcript: wordless, map: null, audio: audio(true), stage: 'stopped', updatedAt: 1, segments: [] }); await Promise.resolve(); });
+        expect(container.textContent).not.toContain('Opening saved conversation');
+        expect(shownPanel()).toBeNull();
       });
 
       it('closes the files again when a new recording starts', async () => {
