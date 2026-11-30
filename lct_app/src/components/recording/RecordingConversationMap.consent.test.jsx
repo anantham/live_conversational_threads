@@ -231,6 +231,8 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     expect([permission().checked, generateCalls().length]).toEqual([false, 0]);
     await rerender(personal, { source: { ...source(), recordingId: '00000000-0000-4000-8000-0000000000bb' } }); await tick(1500);
     expect(generateCalls()).toHaveLength(1); // the next one does
+    rememberMapConsent(['anthropic'], false); await rerender(personal, { source: { ...source(), recordingId: '00000000-0000-4000-8000-0000000000bb' } });
+    expect(permission().checked).toBe(false); // at once
     rememberMapConsent(['anthropic'], false); await rerender(personal, { source: { ...source(' More words arrive, easily enough of them to count as new material for another update of the map, if there were one to be made.'), recordingId: '00000000-0000-4000-8000-0000000000bb' } }); await tick(120_000);
     expect([permission().checked, generateCalls().length]).toEqual([false, 1]);
   });
@@ -267,6 +269,50 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     await act(async () => permission().click());
     await rerender(personal); await tick(60_000);
     expect([automatic().checked, generateCalls().length]).toEqual([false, 0]);
+  });
+
+  it('unticking stops the request that is under way', async () => {
+    rememberMapConsent(['anthropic'], true); let signal;
+    const answer = fetch.getMockImplementation();
+    fetch.mockImplementation((path, options) => (path === '/api/cloud/map/generate' ? new Promise((_, reject) => { signal = options.signal; signal.addEventListener('abort', () => reject(new DOMException('', 'AbortError'))); }) : answer(path, options)));
+    await mount(personal); await tick(1500); expect(signal.aborted).toBe(false);
+    await act(async () => permission().click());
+    expect(signal.aborted).toBe(true); await tick(120_000); expect(generateCalls()).toHaveLength(1);
+  });
+
+  it.each([['an order with a Site key', mixed, ['anthropic', 'openrouter']], ['other recipients, with a yes', personal, ['anthropic']]])('begun with %s, an older yes to recipients that come in later does not start maps', async (_, first, firstSet) => {
+    rememberMapConsent(firstSet, true); rememberMapConsent(['anthropic', 'gemini'], true); generate.mockImplementation(() => new Promise(() => {}));
+    await mount(first); const before = generateCalls().length;
+    await rerender(two, { source: source(' A further stretch of synthetic words arrives after the order was changed, long enough to count as new material for another update of it.') }); await tick(120_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, before]);
+  });
+
+  it('waits for the saved keys before it takes an order for the one the recording began with', async () => {
+    rememberMapConsent(['anthropic'], true);
+    await mount({ ...personal, credentialsReady: false }); await rerender(personal); await tick(1500);
+    expect(generateCalls()).toHaveLength(1);
+  });
+
+  it('a no given in another tab stops an update that was already due, and a later yes there does not bring it back', async () => {
+    rememberMapConsent(['anthropic'], true);
+    await mount(personal); await tick(1500); expect(generateCalls()).toHaveLength(1);
+    await rerender(personal, { liveActive: false, source: { ...source(' And a last stretch of words that the final update would carry.'), complete: true } });
+    rememberMapConsent(['anthropic'], false); await tick(60_000); // nothing is rendered in between
+    expect(generateCalls()).toHaveLength(1);
+    rememberMapConsent(['anthropic'], true); await rerender(personal); await tick(60_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, 1]);
+  });
+
+  it('a tick here does not outlast a no given in another tab', async () => {
+    await mount(personal); await act(async () => permission().click()); await tick(1500); expect(generateCalls()).toHaveLength(1);
+    rememberMapConsent(['anthropic'], false); await rerender(personal);
+    expect(permission().checked).toBe(false);
+  });
+
+  it('unticking a tick for one request is no answer', async () => {
+    await mount(personal, { liveActive: false });
+    await act(async () => permission().click()); await act(async () => permission().click());
+    expect([permission().checked, readMapConsent(['anthropic'])]).toEqual([false, null]);
   });
 
   it('an order with a Site key is ticked each time, whatever was answered', async () => {

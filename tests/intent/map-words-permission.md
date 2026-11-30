@@ -14,11 +14,13 @@ providers that all used the visitor's own keys counted as permission: the words 
   behind OpenRouter. Another model or order of the same recipients is not a change.
 - A change of the recipients in the middle of a recording stops the maps until a person says yes to the new ones.
 - The box under AI map shows the answer while a recording, meeting or audio import runs, and ticking or unticking it then is
-  an answer too. Unticking withdraws a remembered yes at any time (paused, finished), also while a map is being made, and
-  nothing more is sent. A tick that is about one request only (a pause, an import, a finished recording) is not remembered,
+  an answer too. Unticking withdraws a remembered yes at any time (paused, finished), also while a map is being made: that
+  request is cancelled and nothing more is sent. A tick that is about one request only (a pause, an import, a finished recording) is not remembered,
   starts nothing by itself afterwards, and is never made beforehand by a remembered yes.
-- What was answered when a recording began binds it: a yes given in another tab, or an older yes to recipients that come in
-  later, does not start it. A no given in another tab stops it.
+- What was answered, for the recipients a recording began with, binds it: a yes given in another tab, or an older yes to recipients that come in
+  later, does not start it. A no given in another tab stops it, also an update
+  that is due, and a later yes there does not bring it back.
+- A finished meeting that is opened again is not live before its first answer arrives, so nothing starts by itself.
 - When only this question is open, the dialog asks only it. Cancel answers nothing and records nothing. What is
   remembered is what was shown, even if keys change while it is open.
 - Audio only: not asked, because there are no words. An order with a Site key: not asked, and the box is ticked by hand

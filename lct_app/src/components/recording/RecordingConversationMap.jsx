@@ -39,7 +39,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   const userToggledAuto = useRef(false), autoStarted = useRef(false);
   const generateLatest = useRef(null), downloadURLs = useRef(new Set());
   const lastAttempt = useRef(0), lastText = useRef(''), mappedText = useRef(''), generating = useRef(false), attempts = useRef(0);
-  const [checkedStatus, setStatus] = useState(null), [consentedBackend, setConsent] = useState(null), [declined, setDeclined] = useState(false);
+  const [checkedStatus, setStatus] = useState(null), [consentedBackend, setConsent] = useState(null);
   // Permission, the user's decline and the setup check are keyed on what the chain contains. The routes
   // array is rebuilt whenever saved keys are re-read (any Settings tab refreshing a model list), and keying
   // on its identity silently restored permission the user had just withdrawn.
@@ -52,13 +52,16 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   // Why a set-up route cannot be used: the Site's shared budget, or capacity. The panel says which.
   const unavailable = mapUnavailableReason(status);
   // With personal keys only, a yes given before counts while a recording, meeting or import runs: it was about that, so
-  // it does not tick the box for one request. What was answered when this recording began binds it: a yes given
-  // elsewhere since does not start it, and a no given elsewhere since stops it. Unticking the box always wins.
-  const begunWith = useRef({});
-  if (personalOnly && liveActive && begunWith.current.id !== source.recordingId) begunWith.current = { id: source.recordingId, yes: readMapConsent(wouldReceive) === true };
-  const answeredYes = personalOnly && begunWith.current.id === source.recordingId && begunWith.current.yes && readMapConsent(wouldReceive) === true;
-  // Unticking holds for the whole recording: a later change of model or key in Settings does not undo it.
-  const consent = consentedBackend === routeSelection || (answeredYes && Boolean(status?.enabled) && !declined);
+  // it does not tick the box for one request. What was answered for the recipients it began with binds a recording: other
+  // recipients need a tick of their own, a yes given elsewhere since does not start it, and a no given elsewhere stops it
+  // for good. Unticking the box always wins.
+  const begunWith = useRef({}), [, setAnswered] = useState(0); // the second only renders what the first now says
+  const recipientSet = JSON.stringify(wouldReceive), remembered = personalOnly ? readMapConsent(wouldReceive) : null;
+  if (liveActive && routes?.length && begunWith.current.id !== source.recordingId) begunWith.current = { id: source.recordingId, recipientSet, yes: remembered === true };
+  const sameAsBegun = personalOnly && begunWith.current.id === source.recordingId && begunWith.current.recipientSet === recipientSet;
+  if (sameAsBegun && remembered !== true) begunWith.current.yes = false;
+  const answeredYes = sameAsBegun && begunWith.current.yes;
+  const consent = consentedBackend === routeSelection || (answeredYes && Boolean(status?.enabled));
   const recipients = routes
     ? mapRecipientNames(routes, MAP_PROVIDERS)
     : MAP_PROVIDERS[backend].recipient;
@@ -102,7 +105,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     alive.current = true; setConsent(null); setStatus(null); void checkStatus();
     return () => { alive.current = false; cancel(); };
   }, [source.recordingId, checkStatus, cancel]);
-  useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; setDeclined(false); attempts.current = 0; setAttemptCount(0); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
+  useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; attempts.current = 0; setAttemptCount(0); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
   // A different chain means different recipients: automatic updates stop and do not start again by themselves.
   useEffect(() => { setAutomatic(false); }, [routeSelection]);
   // Automatic updates start by themselves once per recording. After a failure, the attempt limit, or the
@@ -145,6 +148,8 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   async function generate(fromTimer = false) {
     if (fromTimer && (!automatic || attempts.current >= maxAutoAttempts)) { setAutomatic(false); return; }
     if (stopSignal?.aborted || !consent || !status?.enabled || !status.available || activity || generating.current || saving) return;
+    // A no given in another tab counts now, not at the next words that arrive.
+    if (consentedBackend !== routeSelection && answeredYes && readMapConsent(wouldReceive) !== true) { begunWith.current.yes = false; setAnswered(n => n + 1); setAutomatic(false); return; }
     const requestedSource = source, requestedSelection = routeSelection;
     generating.current = true;
     onMapAttempt?.();
@@ -199,9 +204,11 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   // A tick or untick while words come in is the answer to the dialog's question. An untick at any other time withdraws a
   // yes that was given to these recipients; a tick then is about one request.
   function answer(yes) {
-    if (!personalOnly || (!liveActive && (yes || readMapConsent(wouldReceive) !== true))) return;
+    if (!personalOnly || (!liveActive && (yes || remembered !== true))) return false;
     rememberMapConsent(wouldReceive, yes);
-    if (yes) begunWith.current = { id: source.recordingId, yes };
+    setAnswered(n => n + 1);
+    if (yes) begunWith.current = { id: source.recordingId, recipientSet, yes };
+    return yes;
   }
   // The canvas shows this schedule while the panel is closed. It carries counts and times only, never transcript text.
   const scheduleState = activity === 'generate' ? 'mapping'
@@ -255,7 +262,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     {unavailable === 'budget' && <p className="mt-3 text-sm leading-6 text-slate-600">{sharedBudgetNotice(status)} Use “Retry generation setup” to check again.</p>}
     {unavailable === 'capacity' && <p className="mt-3 text-sm leading-6 text-slate-600">{capacityNotice(status)}</p>}
     {status?.audience === 'authenticated' && <p className="mt-3 text-sm text-slate-600">This generation test requires sign-in. <Link className="underline underline-offset-4" to="/private-files">Sign in from Private files</Link></p>}
-    <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={consent} disabled={!consent && (Boolean(activity) || saving || !status?.enabled)} onChange={event => { const agreed = event.target.checked; answer(agreed); setConsent(agreed ? routeSelection : null); setDeclined(!agreed); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
+    <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={consent} disabled={!consent && (Boolean(activity) || saving || !status?.enabled)} onChange={event => { const agreed = event.target.checked; const remembers = answer(agreed); setConsent(agreed && !remembers ? routeSelection : null); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); if (activity === 'generate') cancel(); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
     {personalOnly && liveActive && <p className="mt-1 text-xs leading-5 text-slate-500">Your answer is remembered in this browser for these recipients. While it is yes, maps start by themselves in later recordings, meetings and audio imports.</p>}
     <label className="mt-3 flex items-start gap-3 text-sm leading-6"><input type="checkbox" aria-label="Update map while I speak" className="mt-1" checked={automatic} disabled={!consent || !status?.available || attempts.current >= maxAutoAttempts} onChange={event => { userToggledAuto.current = true; if (event.target.checked) setError(''); setAutomatic(event.target.checked); }} />Update map while I speak</label>
     <p className="mt-1 text-xs leading-5 text-slate-500">Updates use new confirmed words, at most once every {Math.round(autoIntervalMs / 1000)} seconds. Automatic updates stop after {maxAutoAttempts} attempts per conversation. {attemptCount > 0 && `${attemptCount} attempts used.`}</p>
