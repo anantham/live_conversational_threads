@@ -60,3 +60,27 @@ test('a transcription key that fails authentication is shown as not reachable', 
   await expect(page.locator('#status-soniox details')).toContainText('could not authenticate this key');
   await site.expectClean();
 });
+
+// tests/intent/sites-tailnet-default.md: a real browser, off the tailnet. A unit test cannot see the console.
+test('a visitor off the tailnet is asked about once, silently, and sees no mention of the M5', async ({ page }) => {
+  const said = [];
+  page.on('console', message => said.push(message.text()));
+  const site = await mockSiteApi(page);
+  await page.goto('/new');
+  await expect.poll(() => site.tailnetQuestions()).toBe(1);
+  await page.waitForTimeout(300);
+  await page.getByRole('button', { name: 'Start session' }).click();
+  await expect(page.locator('#recording-consent-destination')).toHaveText('Audio goes to Soniox for live transcription.');
+  expect(await page.locator('body').innerText()).not.toMatch(/M5|tailnet/i);
+  expect(said.filter(text => /ts\.net|NAME_NOT_RESOLVED|CORS/i.test(text))).toEqual([]);
+  await site.expectClean();
+});
+
+test('reading a shared map asks nothing of the tailnet', async ({ page }) => {
+  const site = await mockSiteApi(page);
+  for (const path of ['/', '/view', '/privacy']) {
+    await page.goto(path);
+    await page.waitForTimeout(400);
+  }
+  expect(site.tailnetQuestions()).toBe(0);
+});

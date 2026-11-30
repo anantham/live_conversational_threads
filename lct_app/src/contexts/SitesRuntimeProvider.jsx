@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
-import { normalizeProviderPreferences, readProviderPreferences, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { SpeechDefaultContext } from './SpeechDefaultContext';
+import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { tailnetHealthUrl, tailnetReach } from '../services/cloud/tailnetReach';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
 
 export default function SitesRuntimeProvider({ children }) {
-  const [preferences, setPreferences] = useState(readProviderPreferences);
+  // What is saved. `preferences` below is what is in force: the same, with the default order resolved.
+  const [stored, setStored] = useState(readProviderPreferences);
   const [entries, setEntries] = useState({});
   const [credentialsReady, setCredentialsReady] = useState(false);
   const [storageError, setStorageError] = useState('');
@@ -40,6 +43,18 @@ export default function SitesRuntimeProvider({ children }) {
     };
   }, [reloadCredentials]);
 
+  // Settings changed in another tab reach this one at once. Without this, a recording page left open
+  // kept the provider order it loaded with until it was reloaded, and a later save from this tab wrote
+  // that stale order back. The browser fires `storage` only in the other tabs, never in the one that wrote.
+  useEffect(() => {
+    const sync = event => {
+      if (event.storageArea !== window.localStorage) return;
+      if (event.key === null || event.key === PROVIDER_PREFERENCES_KEY) setStored(readProviderPreferences());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+
   const refreshProvider = useCallback(async (id, revision) => {
     const { entries } = await readSavedProviderCredentials();
     const entry = entries[id];
@@ -61,6 +76,20 @@ export default function SitesRuntimeProvider({ children }) {
     return result.message;
   }, [reloadCredentials]);
 
+  // The server is asked only while the order is the default one, and only by the pages that use it.
+  const healthUrl = stored.speechChosen ? null : tailnetHealthUrl(stored.m5TailnetUrl);
+  const reach = useSyncExternalStore(tailnetReach.subscribe, tailnetReach.getSnapshot);
+  const known = healthUrl && reach.url === healthUrl ? reach : null;
+  // 'off': this build accepts no tailnet server, so nothing is ever asked.
+  const state = healthUrl || stored.speechChosen ? known?.state || 'unknown' : 'off', blocked = Boolean(known?.blocked);
+  const reachable = state === 'reachable';
+  const preferences = useMemo(() => ({ ...stored, speech: resolveSpeechOrder(stored, reachable) }), [stored, reachable]);
+  const watch = useCallback(() => tailnetReach.watch(healthUrl), [healthUrl]);
+  const checkForStart = useCallback(() => tailnetReach.checkForStart(healthUrl), [healthUrl]);
+  const check = useCallback(() => tailnetReach.check(healthUrl), [healthUrl]);
+  const automatic = !stored.speechChosen;
+  const speechDefault = useMemo(() => ({ automatic, state, blocked, watch, check, checkForStart }), [automatic, state, blocked, watch, check, checkForStart]);
+
   const runtime = useMemo(() => ({
     preferences,
     keys: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.key])),
@@ -70,10 +99,12 @@ export default function SitesRuntimeProvider({ children }) {
     storageError,
     credentialError,
     save(patch) {
-      const next = normalizeProviderPreferences({ ...preferences, ...patch });
+      // Built from what is saved, never from what the default resolved to. An order saved here is a
+      // chosen one, unless the patch says it is not ("Use the default order").
+      const next = normalizeProviderPreferences({ ...stored, ...('speech' in patch ? { speechChosen: true } : {}), ...patch });
       try { saveProviderPreferences(next); setStorageError(''); }
       catch { setStorageError('Browser storage is unavailable. Changes apply until you close or reload this tab.'); }
-      setPreferences(next);
+      setStored(next);
     },
     async setKey(id, key) {
       if (key) await writeSavedProviderKey(id, key);
@@ -82,9 +113,9 @@ export default function SitesRuntimeProvider({ children }) {
       await reloadCredentials();
     },
     refreshProvider,
-  }), [preferences, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
+  }), [preferences, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
 
-  return <SitesRuntimeContext.Provider value={runtime}>{children}</SitesRuntimeContext.Provider>;
+  return <SitesRuntimeContext.Provider value={runtime}><SpeechDefaultContext.Provider value={speechDefault}>{children}</SpeechDefaultContext.Provider></SitesRuntimeContext.Provider>;
 }
 
 SitesRuntimeProvider.propTypes = { children: PropTypes.node };

@@ -39,9 +39,18 @@ export async function mockSiteApi(page, overrides = {}) {
   const unexpected = [];
   const blocked = [];
   const pageErrors = [];
+  const tailnetQuestions = [];
   const origin = new URL(process.env.SITES_E2E_BASE_URL || 'http://127.0.0.1:4331').origin;
   page.on('pageerror', error => pageErrors.push(error.message));
-  await page.route(url => url.origin !== origin, route => {
+  await page.route(url => url.origin !== origin, async route => {
+    // The one request that may leave: "does the M5 speech server answer this device?" (tailnetReach.js). It must be
+    // a bare GET /health without a key. It is answered as for a visitor off the tailnet: the name is not found.
+    const request = route.request(), url = new URL(request.url());
+    if (request.method() === 'GET' && url.hostname.endsWith('.ts.net') && url.pathname === '/health' && !url.search
+      && !request.postData() && !(await request.allHeaders()).authorization) {
+      tailnetQuestions.push(request.url());
+      return route.abort('namenotresolved');
+    }
     blocked.push(`${route.request().method()} ${route.request().url()}`);
     return route.abort('blockedbyclient');
   });
@@ -58,6 +67,8 @@ export async function mockSiteApi(page, overrides = {}) {
     return route.fulfill({ status: answer.status || 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
   return {
+    /** How often the page asked whether the M5 speech server answers. */
+    tailnetQuestions: () => tailnetQuestions.length,
     /** Call at the end of a test: no uncaught page errors, no unknown /api call, no other origin. */
     async expectClean() {
       expect(pageErrors, `uncaught page errors:\n${pageErrors.join('\n')}`).toEqual([]);
