@@ -21,10 +21,11 @@
   A kept second reply replaces it whole; a kept first one is not emitted again. Detail starts only after the
   re-ask settles, on the kept overview. A cancel in the pacing wait, the 429 backoff or the call rejects with an
   AbortError that carries the first overview.
-- A reply to any overview call that arrives after the cancel is not used (2026-11-30): the run rejects with an AbortError,
-  emits no skeleton and reports no finished overview, also with `detail: 'none'`. With detail on, an overview that arrived
-  late used to be kept as the partial map; whether to keep it is open (`ISSUES.md`, 2026-11-29). No call starts for a cancelled run. A
-  cancelled pacing or admission wait ends at once. "Overview done in" times the whole step: waits, refused calls, re-ask.
+- An overview that arrives after the cancel (owner, 2026-11-30): with detail on it is kept as the stopped run's partial map
+  (one skeleton event, then an AbortError that carries it) and nothing is sent on it, not even a coverage re-ask. With
+  `detail: 'none'` it is not used, or the run would end as if it had not been stopped. A coverage re-ask answered after the
+  cancel is never used: the first overview is kept. A map that arrives after the panel is gone is not given to the page.
+  No call starts for a cancelled run. A cancelled pacing or admission wait ends at once. "Overview done in" times the whole step: waits, refused calls, re-ask.
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,
   and names streamed by a reply that is not kept are dropped. Before a run, the consent line says the

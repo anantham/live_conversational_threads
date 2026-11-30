@@ -1,3 +1,14 @@
+## 2026-11-30 07:41 IST — A late overview is kept when detail is on (PR #281)
+
+Owner decision, in this session: "keep it" (the question, the history and the limit to runs with detail on were put to them first). Code in `0a192a1a`. `main` had not moved (`82c00b73`, fetched 07:29). Replaces the discard of `1262cbe8` for detail runs.
+
+- `lct_app/src/services/cloud/glanceDetailPipeline.js`: `keepLate` (detail is not `none`). An overview that arrives after the cancel, also as the answer to a refused one, is emitted once and carried by the AbortError. It is not re-asked for coverage and no detail is planned. The run also rejects when no topic would be detailed (detail `core` with no core topic), where `runSegments` had nothing to cancel and the run would have finished. An overview-only run and a late coverage re-ask are as before.
+- `lct_app/src/pages/SitesTranscriptImport.jsx` (two lines): the panel gives the page no map once it is unmounted. Leaving also cancels, and the page could have another transcript open by then. This holds for a late detail reply too, which could already do that.
+- Tests: pipeline file 89 to 97, page file 30 to 32. 9 of the 142 cases in these and the budget page file fail on `e8d5dd3c`'s code. 99 deliberate breaks (the 81 of the last round, adapted where the code changed, and 18 new) each fail at least one test. Full suite, three runs: 2620 of 2621 each (`publicDrive`: the sandbox refuses a local port). CI's lint command: no problems. App build and Sites build: ok.
+- **How reachable (probe, not committed): real browser client, stubbed `fetch`, JSON and event-stream replies.** 160 cancels timed by microtask count after the reply closed: 8 hit a late overview, all in a window of 4 microtasks. 80 timed by timers or `setImmediate`, as a click is: none. So this rarely or never saves an overview in the browser; a cancel that stops the request still loses one the provider may bill for.
+- `ISSUES.md`: the choice is recorded as decided. ADR-073: no statement changed.
+- No review by another model family of anything after `2c59b936`; this round had no review at all. No paid calls.
+
 ## 2026-11-30 00:43 IST — Correction to the late-reply record (PR #281)
 
 Records only, no code or test change (owner: "Yes, fix both", relayed; found by the re-review of `8211693b` by a fresh Claude reviewer: same family as the author, so not the merge-gate review; reported as GO, no P1 or P2, both fixes confirmed by running).
