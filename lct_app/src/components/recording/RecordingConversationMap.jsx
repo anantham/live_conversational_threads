@@ -124,11 +124,13 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
     generating.current = false;
     if (!alive.current || stopSignal?.aborted || currentSource.current.recordingId !== requestedSource.recordingId) return;
     const latencyMs = Math.max(0, Date.now() - healthStarted);
+    // One sentence for both places: this panel, and the status box, which is in view while the panel is closed.
+    const reason = response.data ? '' : ['cancelled', 'timeout'].includes(response.outcome) ? interrupted : response.error.message;
     onHealthChange?.({
       service: response.data?.backend || backend,
       ok: response.data ? true : ['cancelled', 'timeout'].includes(response.outcome) ? null : false,
       at: Date.now(),
-      detail: response.data ? `Last map completed in ${(latencyMs / 1000).toFixed(1)} s.` : 'Map generation did not complete. Check the map panel for details.',
+      detail: response.data ? `Last map completed in ${(latencyMs / 1000).toFixed(1)} s.` : reason,
       model: response.data?.model || '',
       latencyMs: response.data ? latencyMs : null,
       usage: response.data?.usage || null,
@@ -154,7 +156,7 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
       if (isSharedBudgetRefusal(response.error)) {
         setStatus(current => current?.selection === requestedSelection ? { ...current, data: afterSharedBudgetRefusal(current.data) } : current);
       }
-      setAutomatic(false); setError(response.outcome === 'cancelled' || response.outcome === 'timeout' ? interrupted : response.error.message);
+      setAutomatic(false); setError(reason);
     }
   }
   generateLatest.current = generate;

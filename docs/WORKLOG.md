@@ -3,6 +3,17 @@
 - GitHub reported a conflict in `docs/WORKLOG.md` only: both sides add at the top, and GitHub did not apply this repo's `merge=union` (with the rule switched off, git reports the same single conflict). Every entry of both sides is kept, newest first. `main`'s #297 and #298 are unchanged, and so is the Swift server.
 - Checked: 2,622 frontend tests (Node 26; one file needed a run outside the sandbox to open a port), ESLint without errors on touched files, the Site frontend build. #298's M5 limits (4 h, 512 MiB) match the server's defaults. Not run: the Swift checks again, `test_server_stt.py` (identical to `main`).
 
+## 2026-11-30 20:25 IST — The status box says why a map failed (branch `fix/status-box-real-error`)
+
+Owner asked what an error was; the box only said "Map generation did not complete. Check the map panel for details." Owner: "Yes, own PR".
+
+- `RecordingConversationMap.jsx` (`generate`): one `reason` for the panel's alert and the status box, so they cannot differ.
+- `ConversationServiceStatus.jsx`: an attempt that was stopped or timed out showed nothing at all on a personal key (there is no Site check, so no Details); it now shows as "This session". Long request ids wrap.
+- Tests: new `RecordingConversationMap.reason.test.jsx`, both components joined as the page joins them: 14 failure shapes on both kinds of key, success after failure, cancel, browser deadline. All 33 failed on the old code. 21 mutations, all caught (one only after its assertion was tightened). Intent in `tests/intent/sites-conversation-controls.md`.
+- Full unit suite 2646/2649: the same 3 failures and 2 files that cannot load as before (linked `node_modules`). Sites browser tests 6/6. The built page was driven in Chromium at 1280 and 360 px with simulated failures: same sentence in both places, nothing overflows.
+- Not changed: evidence older than two minutes leaves the box (the panel keeps the reason), and the numbers under the reason still come from the maps that worked.
+- Seen on the way, pre-existing: at 360 px "Last map did not finish" covers the live-check chips.
+
 ## 2026-11-30 13:45 IST — Audio files never go to Soniox, and may be up to 4 hours (Claude Code)
 
 Branch `fix/import-without-soniox-4h` from `main` `d82e6093`, a draft PR of its own beside #289. Owner, relayed: "5 mins is too low, dont se soniox for uploaded files, rather use other options and keep limit closer to 2 hrs or 4". Decision record: `docs/adr/2026-11-30-file-imports-without-soniox.md`; intent: `tests/intent/cloud-audio-import.md`. Nothing merged, published, restarted or reconfigured.
