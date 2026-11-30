@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LIVE_CHECKS_MAX_SESSION_FACTS, countEpistemicFindings, countVerifiedClaims, decideLiveChecks, nextLiveChecksFailure, runParallelLiveChecks, shouldStopLiveChecksRun, standingLiveChecksFailure } from './liveChecksRunner.js';
 
+// How far apart live checks start is tested in liveChecksAdmission.test.js; these tests do not wait for it.
+vi.mock('./liveChecksAdmission.js', async importOriginal => ({ ...(await importOriginal()), liveChecksIntervalMs: () => 0 }));
+
 describe('liveChecksRunner', () => {
   const routes = [{ backend: 'anthropic', model: 'claude-haiku-4-5', key: 'synthetic-key' }];
   const source = { recordingId: 'r1', startedAt: 1, complete: false, finalTokens: [{ text: 'Hello', speaker: '1' }] };
