@@ -781,7 +781,7 @@ export default function SitesNewConversation() {
   // Opening the map leaves this page, so it gets the same warning as any other way out.
   function exploreMap() {
     if (!map || (warnBeforeLeaving && !window.confirm(leaveWarning))) return;
-    navigate('/view', { state: { generatedMapId: stageGeneratedMap(map), remember: false } });
+    navigate('/view', { state: { generatedMapId: stageGeneratedMap(map, { audio: recording?.source !== 'youtube-import' }), remember: false } });
   }
   // A recording opened from this browser is safe where it is, so its map can be explored while it is paused.
   const settled = !active && (activity?.stage !== 'paused' || Boolean(savedPause));

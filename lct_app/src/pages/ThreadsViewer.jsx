@@ -11,6 +11,7 @@ import TimelineRibbon from "../components/TimelineRibbon";
 import ThreadsFileButton from "../components/threads/ThreadsFileButton";
 import DriveThreadsGate from "../components/threads/DriveThreadsGate";
 import PublicDriveThreadsGate from "../components/threads/PublicDriveThreadsGate";
+import GeneratedMapNotice from "../components/threads/GeneratedMapNotice";
 import ThreadsViewerHeader from "../components/threads/ThreadsViewerHeader";
 import ThreadsViewerToolbar from "../components/threads/ThreadsViewerToolbar";
 import SpatialLandscapeCanvas from "../components/threads/SpatialLandscapeCanvas";
@@ -32,13 +33,14 @@ import { COMPACT_VIEWER_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { useViewerHistory } from "../hooks/useViewerHistory";
 import { buildSpeakerDisplayNames } from "../services/speakerDisplay";
 import { useLocalConversationAudio } from "../hooks/useLocalConversationAudio";
+import { useSavedAudioDownload } from "../hooks/useSavedAudioDownload";
 import {
   flattenThreadsGraph,
   readThreadsFile,
   validateThreadsArtifact,
 } from "../services/threadsArtifact";
 import { indexExplicitEdges } from "../services/edgeContract";
-import { readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
+import { generatedMapHasAudio, readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
 import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoundaryCorrection } from "../services/cloud/boundaryLearningStore.js";
 import { recordUserFlag } from "../services/cloud/mapAudit.js";
 import { recordQualitySnapshot } from "../services/cloud/qualityLedgerStore.js";
@@ -186,6 +188,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // A public copy can carry the same conversation id as a recording on this device; its page must not
   // play the owner's private local audio under a "visible to everyone" banner.
   const localAudioUrl = useLocalConversationAudio(conversationId, !hasYouTubeSource && !publicId);
+  // Downloads of the same local audio: only in the view of a map just generated from audio, and only for that
+  // conversation. Never for a public or private-cloud copy, nor for a file opened afterwards in this page.
+  const [audioConversationId, setAudioConversationId] = useState(null);
+  const savedAudio = useSavedAudioDownload(conversationId, ephemeral && conversationId === audioConversationId);
   useEffect(() => { setPlayheadSeconds(null); setAudioSeekRequest(null); }, [conversationId]);
   const audioSeekHandled = useCallback(() => setAudioSeekRequest(null), []);
   const [readingPath, setReadingPath] = useState({threadId: null, nodeIds: []});
@@ -265,6 +271,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     try {
       const validated = validateThreadsArtifact(data);
       replaceMap(validated);
+      setAudioConversationId(null); // only the handoff below turns it on, for its own map
       setHistorySession((value) => value + 1);
       setGraphNavigation(null);
       setGraphRevision(0);
@@ -368,8 +375,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       return;
     }
     ingest(routedBundle, { sourceName: location.state?.sourceName || "", remember: !ephemeral });
+    setAudioConversationId(generatedMapHasAudio(generatedMapId) ? routedBundle.conversation_id : null);
     releaseGeneratedMap(generatedMapId);
-    if (ephemeral) setLibraryStatus({ state: "memory", message: "Generated map · not saved" });
+    if (ephemeral) setLibraryStatus({ state: "memory", message: "Map copy · not saved" });
     setSrcLoading(false);
   }, [ingest, privateMode, publicId, ephemeral, generatedMapId, generatedBundle, location.state]);
 
@@ -912,7 +920,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const refreshFromDrive = !publicId && driveFileId ? () => setDriveRefreshRequested(true) : undefined;
   const originNotice = privateMode
     ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Private cloud copy · edits stay in this view</span><button type="button" onClick={onPrivateClose} className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700">Close private conversation</button></div>
-    : ephemeral ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Generated map · kept in this view · not saved</span><button type="button" className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" onClick={downloadMap}>Download map</button></div>
+    : ephemeral ? <GeneratedMapNotice audio={savedAudio} onDownloadMap={downloadMap} />
       : publicId && <div className="shrink-0 border-b border-slate-200 bg-amber-50 px-4 py-2 text-xs text-slate-700">Public copy · visible to everyone · edits stay in this view</div>;
   // Shown in every layout, so a claim check that ends after the reader changed view still says so.
   const sourceNotice = <>

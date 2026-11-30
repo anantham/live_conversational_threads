@@ -49,7 +49,7 @@ it.each([false, true])('opens the actual generated source in Graph/Discussion wi
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   await act(async () => root.render(<StrictMode><ThreadsViewer /></StrictMode>));
   expect(host.textContent).toContain('Synthetic generated moment');
-  expect(host.textContent).toContain('Generated map · kept in this view · not saved');
+  expect(host.textContent).toContain('Map copy · kept in this view · not saved');
   await switchView('Graph');
   expect(host.querySelector('[data-testid="graph"]').dataset.diagnostics).toBe('false');
   const graphColor = host.querySelector('[data-node-id="fixture-moment"]').style.background;

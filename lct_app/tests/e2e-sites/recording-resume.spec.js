@@ -1,6 +1,7 @@
 // Test intent: tests/intent/pause-and-resume.md. The built Site, a real recorder with a fake microphone and the real
 // browser store. Slices go to a stand-in for the M5 speech server inside the test; siteApi.js refuses anything else.
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { mockSiteApi } from './siteApi.js';
 
 test.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] }, permissions: ['microphone'] });
@@ -23,8 +24,9 @@ async function site(page, server = { up: true, uploads: [] }) {
     return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 2, text: `Words of slice ${number}.`, speaker: '1' }], _session_tracked: true, _session_tracking_epoch: 'epoch-1' }) });
   });
   await page.addInitScript(() => {
-    const devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices);
     window.__tracks = [];
+    if (!navigator.mediaDevices) return; // about:blank
+    const devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async wanted => { const stream = await open(wanted); window.__tracks.push(...stream.getTracks()); return stream; };
   });
   return api;
@@ -441,5 +443,67 @@ test('leaving just after a cut: the sliver the server refuses keeps its audio an
   const done = await stored(page, id);
   expect(done.parts.map(p => p.number)).toEqual([1, 2]); expect(done.resume).toMatchObject({ pending: [], gaps: 0 });
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await api.expectClean();
+});
+
+test('the audio of a recording that was left and resumed downloads as one file, partial until it is finished', async ({ page }) => {
+  test.setTimeout(90_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(2500);
+  // Explore is not offered while it records, so the map view cannot open before the last data is stored.
+  await expect(button(page, 'Explore map')).toHaveCount(0);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  await page.evaluate(() => history.forward());
+  await button(page, 'Resume recording').click();
+  await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await page.waitForTimeout(2500);
+  await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  // A map of it, as the map panel would have stored one.
+  await page.evaluate(async id => {
+    const db = await new Promise(resolve => { const r = indexedDB.open('lct_recorded_conversations', 2); r.onsuccess = () => resolve(r.result); });
+    const tx = db.transaction('conversations', 'readwrite'), store = tx.objectStore('conversations');
+    store.get(id).onsuccess = event => store.put({ ...event.target.result, map: { format: 'lct.threads', format_version: 2, conversation_id: id, conversation_title: 'Synthetic', executive_summary: '',
+      graph_data: [{ id: 'm', semantic_level: 1, semantic_type: 'chunk', node_name: 'Moment', source_ref: { utterance_ids: ['utterance-0001'] } }], edges: [], edge_schema: { version: 1, directed: true, endpoint_space: 'graph_data.id' },
+      utterances: [{ id: 'utterance-0001', text: 'Words of slice 1.', speaker_id: '1', sequence_number: 1 }], full_transcript: 'Words of slice 1.' } });
+    await new Promise(resolve => { tx.oncomplete = resolve; }); db.close();
+  }, id);
+  const listen = async name => {
+    await page.goto(`/new?local=${id}`);
+    await page.locator('footer').getByRole('button', { name: 'Explore map' }).click();
+    const [download] = await Promise.all([page.waitForEvent('download'), button(page, name).click()]);
+    expect(download.suggestedFilename()).toBe(`recording-${id}.webm`); // one file, not a zip of parts
+    const base64 = (await readFile(await download.path())).toString('base64');
+    return page.evaluate(async text => (await new AudioContext().decodeAudioData(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer)).duration, base64);
+  };
+  const paused = await stored(page, id), heard = await listen('Download partial audio');
+  expect(paused.parts).toHaveLength(2); expect(Math.abs(heard - paused.parts.reduce((sum, p) => sum + p.seconds, 0))).toBeLessThan(0.2);
+  expect(Math.abs(heard - paused.resume.elapsedMs / 1000)).toBeLessThan(0.6);
+  expect((await stored(page, id)).revision).toBe(paused.revision); // exploring and downloading changed nothing
+
+  await page.goto(`/new?local=${id}`); await button(page, 'Finish recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 15_000 }).toBe('stopped');
+  expect(Math.abs(await listen('Download audio') - heard)).toBeLessThan(0.1);
+  await api.expectClean();
+});
+
+test('a part that a crash cut short is in the download, as far as it goes', async ({ page }) => {
+  test.setTimeout(60_000);
+  const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  const id = await start(page);
+  await page.waitForTimeout(4600);
+  await page.goto('about:blank'); await page.goto(`/new?local=${id}`);
+  await expect(page.getByText(/^(Interrupted|Paused) · 0:0\d saved$/)).toBeVisible();
+  const left = await stored(page, id);
+  await button(page, 'Resume recording').click(); await expect(page.locator('section[data-stage=recording]')).toBeVisible();
+  await page.waitForTimeout(1800); await button(page, 'Stop recording').click();
+  await expect.poll(async () => (await stored(page, id)).stage, { timeout: 25_000 }).toBe('stopped');
+  await button(page, 'More options').click(); await page.getByRole('button', { name: /Files/ }).first().click();
+  const [download] = await Promise.all([page.waitForEvent('download'), button(page, 'Download audio').click()]);
+  const base64 = (await readFile(await download.path())).toString('base64');
+  const seconds = await page.evaluate(async text => (await new AudioContext().decodeAudioData(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer)).duration, base64);
+  const done = await stored(page, id), total = done.parts.reduce((sum, p) => sum + p.seconds, 0);
+  expect(download.suggestedFilename()).toBe(`recording-${id}.webm`); expect(left.parts[0].seconds).toBeGreaterThan(2.5);
+  expect(Math.abs(seconds - total)).toBeLessThan(0.2);
   await api.expectClean();
 });
