@@ -263,7 +263,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     // To the copy that is shown, whatever else has the same conversation id. Decided when the write runs: an edit can be
     // queued behind the opening, or behind a save that had to go to another copy. Where the map came from is only a
     // fallback there, for a copy that was removed meanwhile: another tab may have stored a newer file name and Drive link.
-    void rememberThreadsArtifact(map, () => (shown.copy ? { of: shown.copy, fallbackSource: shown.source }
+    shown.write = rememberThreadsArtifact(map, () => (shown.copy ? { of: shown.copy, fallbackSource: shown.source }
       : { ...shown.source, unopened: shown.file })).then((record) => {
       shown.copy = withoutBundle(record);
       if (shown.saves === save) shown.unsaved = false;
@@ -354,8 +354,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     if (choice.known && answer === "keep") { setVersionChoice(null); return; }
     setChoiceBusy(true);
     const { bundle: file, source, record } = choice;
-    const work = answer === "keep" ? keepSavedArtifact(record.id, file)
-      : answer === "both" ? saveArtifactBeside(file, source) : replaceSavedArtifact(file, { ...source, asked: record });
+    const carryOut = () => (answer === "keep" ? keepSavedArtifact(record.id, file)
+      : answer === "both" ? saveArtifactBeside(file, source) : replaceSavedArtifact(file, { ...source, asked: record }));
+    // When the copy is on the screen, a save of it that is still under way has to succeed first.
+    const { current: shown } = shownMapRef;
+    const work = Promise.resolve(shown.write).then(() => {
+      if (shown.unsaved) throw new Error("your last change is not saved on this device. Download the map first.");
+      return carryOut();
+    });
     void work.then((stored) => {
       if (!onScreenRef.current || openingRef.current !== turn) return;
       setVersionChoice(null);

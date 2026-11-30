@@ -123,6 +123,15 @@ it('an edit that could not be saved is not dropped for the file', async () => {
   context.lib.rememberThreadsArtifact = save; await press('react'); await press('Use the file instead');
   expect(host.querySelector('[role="dialog"]')).not.toBeNull();
 });
+it('a save that fails while the question is open keeps the file from taking the place of the map', async () => {
+  context.lib.openThreadsArtifact = async () => ({ outcome: 'kept', edited: true, record: record('Mine') });
+  const save = deferred(); context.lib.rememberThreadsArtifact = () => save.promise;
+  await render(); await settle(); await press('react'); await press('Use the file instead'); await press('Keep both');
+  expect(calls('saveArtifactBeside')).toEqual([]);
+  await act(async () => save.reject(new Error('full'))); await settle();
+  expect(calls('saveArtifactBeside')).toEqual([]); expect(host.querySelector('[role="alert"]').textContent).toContain('your last change is not saved');
+  await press('Open my copy'); expect(title()).toBe('Mine');
+});
 it('after a refused Replace, "Open my copy" opens the copy that is named', async () => {
   context.lib.openThreadsArtifact = async () => ({ outcome: 'kept', edited: true, record: record('Mine') });
   context.lib.replaceSavedArtifact = async () => { throw Object.assign(new Error('changed'), { record: record('Theirs') }); };
