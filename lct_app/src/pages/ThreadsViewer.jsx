@@ -266,10 +266,12 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     void rememberThreadsArtifact(map, () => (shown.copy ? { of: shown.copy, fallbackSource: shown.source }
       : { ...shown.source, unopened: shown.file })).then((record) => {
       shown.copy = withoutBundle(record);
+      if (shown.saves === save) shown.unsaved = false;
       if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
       if (shown.saves !== save) return;
+      shown.unsaved = true;
       if (onScreenRef.current && shownMapRef.current === shown) setLibraryStatus({ state: "error", message: failed(cause) });
       else reportLostSave(map.conversation_title || map.conversation_name || "Untitled conversation");
     });
@@ -348,7 +350,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     const choice = versionChoice, turn = openingRef.current;
     if (!choice) return;
     setChoiceError("");
-    // The copy is on the screen behind the question, perhaps with an edit that could not be saved. It only goes on.
+    // The copy is on the screen behind the question. It only goes on.
     if (choice.known && answer === "keep") { setVersionChoice(null); return; }
     setChoiceBusy(true);
     const { bundle: file, source, record } = choice;
@@ -362,14 +364,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not carry out the choice:", cause);
       if (!onScreenRef.current || openingRef.current !== turn) return;
-      if (cause?.record) setVersionChoice({ ...choice, record: cause.record, edited: true });
+      if (cause?.record) setVersionChoice({ ...choice, record: cause.record, edited: true, known: false });
       setChoiceError(`That did not work, and nothing was changed: ${String(cause?.message || cause)}`);
     }).finally(() => { if (onScreenRef.current) setChoiceBusy(false); });
   }, [versionChoice, showRecord]);
 
   // The question is about the copy as it is on the screen now.
   const askForFile = () => {
-    const copy = shownMapRef.current.copy;
+    const { copy, unsaved } = shownMapRef.current;
+    if (unsaved) { setClaimNotice("Your last change is not saved on this device. Download the map first; then use the file."); return; }
     setVersionChoice({ ...keptInstead, record: { ...copy, bundle }, edited: artifactFingerprint(bundle) !== copy.opened });
   };
   /** Whatever is being opened, or asked, is no longer wanted. */

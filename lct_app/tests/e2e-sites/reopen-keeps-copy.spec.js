@@ -239,6 +239,17 @@ inLibrary('an edit of a copy that was replaced by the file in another tab goes b
     return window.all();
   })).toEqual(['F2', 'mine']);
 });
+inLibrary('a copy from before this rule, opened from the Library, does not land on what replaced it in another tab', async (run, other) => {
+  await run(async () => { await window.listThreadsLibraryRecords(); await window.put({ id: 'm', title: 'x', bundle: window.f('old') }); window.copy = await window.getThreadsLibraryRecord('m'); });
+  const tab = await other();
+  await tab.evaluate(async () => { const { record } = await window.openThreadsArtifact(window.f('F2')); await window.edit(await window.replaceSavedArtifact(window.f('F2'), { asked: record }), 'theirs'); });
+  expect(await run(async () => { const first = await window.edit(window.copy, 'mine 1'); await window.edit(first, 'mine 2'); return window.all(); })).toEqual(['mine 2', 'theirs']);
+  // Opening it in another tab alone changes nothing: the edit is still an edit of it.
+  expect(await run(async () => { for (const { id } of await window.listThreadsLibraryRecords()) await window.removeThreadsLibraryRecord(id); await window.put({ id: 'm', title: 'x', bundle: window.f('old') }); const copy = await window.getThreadsLibraryRecord('m'); await window.open_('old'); await window.edit(copy, 'mine'); return window.all(); })).toEqual(['mine']);
+});
+inLibrary('a version opens the copy that was made from it and used last, the changed one before an untouched one', async run => {
+  expect(await run(async () => { await window.open_('F1'); await window.rememberThreadsArtifact(window.f('mine'), () => ({ unopened: window.f('F1') })); return (await window.open_('F1')).has; })).toBe('mine');
+});
 inLibrary('a copy that comes back with an edit is still that copy', async run => {
   expect(await run(async () => {
     const { record } = await window.openThreadsArtifact(window.f('F1')); const second = await window.saveArtifactBeside(window.f('F2'));

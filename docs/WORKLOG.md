@@ -7,7 +7,8 @@ Branch `fix/reopen-keeps-edited-copy` from `main` `849e2813`, `main` `3ab35055` 
 - **Drive refresh and the import page's save** follow the same rule (`saveImportedMap.js`).
 - **#308 kept, in a new place.** Its file name rule (an edit's own is only a fallback) holds because opening now stores the source itself. Six of its unit tests in `ThreadsViewer.claimCheck.test.jsx` were about the opening save overtaking an edit, which can no longer happen; they were replaced by tests of what is there now. Its browser tests are unchanged and pass.
 - **Review.** Gemini (agy): quota, 68 h left. Grok: empty answer. A fresh-context Claude review, not an independent family, found 4 major and 9 minor defects, most of them reproduced (among them: opening a download of a changed copy made it count as unchanged; "keep both" ids were reused after a removal). All fixed, each with a test that fails on the reviewed version.
-- **Checked.** 34 deliberate breaks, all caught (one only after a test was added).
+- **Second review of the fixes**, by another fresh-context Claude agent: 2 medium and 3 low, reproduced, all fixed. A copy from before this rule has no instance, so an edit of it could still land on what another tab had put in its place; and after a refused "Replace", "Open my copy" opened a different copy than the one named.
+- **Checked.** 39 deliberate breaks, all caught (one only after a test was added).
 - **Not covered:** two tabs editing one copy from different starting points (as before).
 
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)

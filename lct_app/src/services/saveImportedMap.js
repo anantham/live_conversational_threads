@@ -7,6 +7,7 @@ import { openThreadsArtifact, replaceSavedArtifact } from './threadsLibraryStore
 export async function saveImportedMap(bundle, source, ask = question => window.confirm(question)) {
   const { outcome, edited, record } = await openThreadsArtifact(bundle, source);
   if (outcome === 'new' || outcome === 'same') return record;
-  if (edited && !ask('The copy in your library was changed since you saved it. Replace it with this map? Your changes in it will be lost.')) return null;
+  // A second copy was kept on purpose, so it is asked about as well.
+  if ((edited || record.copy) && !ask('Your library has another copy of this map, changed or kept by you. Replace it with this one? What is only in that copy will be lost.')) return null;
   return replaceSavedArtifact(bundle, { ...source, asked: record });
 }

@@ -23,3 +23,6 @@ it.each(['different', 'kept'])('%s: a changed copy is a question, and no writes 
   expect(await save({ outcome, edited: true }, false)).toEqual({ record: null, asked: 1, replaced: [] });
   expect((await save({ outcome, edited: true }, true)).replaced).toHaveLength(1);
 });
+it('a second copy that was kept on purpose is a question', async () => {
+  expect(await save({ outcome: 'different', record: { id: 'saved', copy: 2 } }, false)).toEqual({ record: null, asked: 1, replaced: [] });
+});

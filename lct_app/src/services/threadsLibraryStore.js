@@ -166,8 +166,9 @@ export async function rememberThreadsArtifact(bundle, options = {}) {
     const made = version ? { opened: version, versions: [version] } : {};
     if (unopened && await requestToPromise(store.getKey(id)) !== undefined) return putBeside(store, validated, id, { ...given, ...made });
     const existing = await readRecord(store, id);
-    if (existing?.instance && of?.instance && existing.instance !== of.instance) {
-      return putBeside(store, validated, of.baseId || id, { ...given, opened: of.opened });
+    // A copy from before this rule has no instance until something is stored in its place, or it is edited.
+    if (of && existing?.instance && existing.instance !== of.instance) {
+      return putBeside(store, validated, of.baseId || id, { ...given, opened: of.opened, versions: of.versions });
     }
     const next = buildThreadsLibraryRecord(validated, { ...given, ...made, recordId: id, existing, of });
     next.instance ||= newId();
@@ -194,8 +195,11 @@ export async function openThreadsArtifact(bundle, options = {}) {
     // A copy that cannot be read is refused, not overwritten. Others of the same conversation can still be opened.
     if (rows.length && !copies.length) validateThreadsArtifact(rows[0].bundle);
     const prints = new Map(copies.map((row) => [row, artifactFingerprint(row.bundle)]));
-    // Its own copy first: one that is this map, then one made from it, then whichever is under its id.
-    const record = copies.find((row) => prints.get(row) === version) || copies.find((row) => row.versions?.includes(version))
+    // The copies it opens: those that are this map, and those made from it. The one used last, and a changed one before
+    // one that is this map anyway. Else it is another version of whichever is under its id.
+    const own = copies.filter((row) => prints.get(row) === version || row.versions?.includes(version))
+      .sort((a, b) => (prints.get(a) === version) - (prints.get(b) === version) || String(b.lastOpenedAt).localeCompare(String(a.lastOpenedAt)));
+    const record = own[0]
       || copies.find((row) => row.id === baseId) || copies[0];
     if (!record) {
       const next = buildThreadsLibraryRecord(validated, { ...options, versions: [version], opened: version, instance: newId() });
@@ -205,7 +209,6 @@ export async function openThreadsArtifact(bundle, options = {}) {
     const same = prints.get(record) === version, edited = record.opened !== prints.get(record);
     if (!same && !record.versions?.includes(version)) return { outcome: "different", record, edited };
     const next = buildThreadsLibraryRecord(record.bundle, { ...options, recordId: record.id, existing: record, versions: same ? [version] : [] });
-    next.instance ||= newId();
     await requestToPromise(store.put(next));
     return { outcome: same ? "same" : "kept", record: next, edited };
   });

@@ -8,7 +8,7 @@ Every way of opening a map that is remembered here (a file, a file opened from t
 - "Changed" means that the copy is not what it was opened with. Opening a download of a changed copy does not make it unchanged. Where that is not known (a copy from before this rule), it counts as changed.
 - Replacing refuses when the copy changed after the question was asked, and asks again about the copy as it is now.
 - An edit of a copy that was removed or replaced in another tab, with something else stored in its place, goes beside that.
-- "Use the file instead", and back, keeps what is on the screen, including an edit that could not be saved.
+- "Use the file instead", and back, keeps what is on the screen. While an edit could not be saved, the file is not offered: the map is to be downloaded first.
 - "Keep both" stores the version as a second copy with its own place in the library, and each of the two is found again by its own version. An edit always goes to the copy that is shown, never to the other one with the same conversation id. From then on the version opens the second copy, also when it was the version of the first.
 - A version that was declined is remembered, so the same question does not come back on every reload.
 - What another tab stored meanwhile counts: the copy that is kept is the one in the store now.

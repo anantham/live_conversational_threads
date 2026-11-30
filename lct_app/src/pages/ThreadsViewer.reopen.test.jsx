@@ -108,13 +108,27 @@ it('says "with your changes" only of a changed copy, in the line and in the ques
     await act(async () => root.unmount()); root = createRoot(host);
   }
 });
-it('"Use the file instead" and back keeps what is on the screen, also an edit whose save failed', async () => {
+it('"Use the file instead" and back keeps what is on the screen', async () => {
   context.lib.openThreadsArtifact = async () => ({ outcome: 'kept', edited: true, record: record('Mine') });
-  context.lib.rememberThreadsArtifact = async () => { throw new Error('full'); };
   await render(); await settle(); await press('react'); await press('Use the file instead'); await press('Open my copy');
   expect(title()).toBe('Mine'); expect(calls('keepSavedArtifact')).toEqual([]);
-  await press('Use the file instead'); await act(async () => { vi.spyOn(window, 'confirm').mockReturnValue(true); }); await press('Replace my copy');
-  expect(calls('replaceSavedArtifact')[0][2].asked.bundle.reaction_markers).toHaveLength(1); // so the store can refuse: it is not what is stored
+  await press('Use the file instead'); vi.spyOn(window, 'confirm').mockReturnValue(true); await press('Replace my copy');
+  expect(calls('replaceSavedArtifact')[0][2].asked.bundle.reaction_markers).toHaveLength(1); // the copy as it is on the screen
+});
+it('an edit that could not be saved is not dropped for the file', async () => {
+  context.lib.openThreadsArtifact = async () => ({ outcome: 'kept', edited: true, record: record('Mine') });
+  const save = context.lib.rememberThreadsArtifact; context.lib.rememberThreadsArtifact = async () => { throw new Error('full'); };
+  await render(); await settle(); await press('react'); await press('Use the file instead');
+  expect(host.querySelector('[role="dialog"]')).toBeNull(); expect(host.textContent).toContain('Your last change is not saved on this device. Download the map first');
+  context.lib.rememberThreadsArtifact = save; await press('react'); await press('Use the file instead');
+  expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+});
+it('after a refused Replace, "Open my copy" opens the copy that is named', async () => {
+  context.lib.openThreadsArtifact = async () => ({ outcome: 'kept', edited: true, record: record('Mine') });
+  context.lib.replaceSavedArtifact = async () => { throw Object.assign(new Error('changed'), { record: record('Theirs') }); };
+  context.lib.keepSavedArtifact = async () => record('Theirs'); vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await render(); await settle(); await press('Use the file instead'); await press('Replace my copy');
+  expect(host.querySelector('[role="dialog"]').textContent).toContain('Theirs'); await press('Open my copy'); expect(title()).toBe('Theirs');
 });
 it('a copy that changed while the question was open is asked about again, as changed', async () => {
   different({ edited: false }); context.lib.replaceSavedArtifact = vi.fn().mockRejectedValueOnce(Object.assign(new Error('changed'), { record: record('Mine, newer') })).mockImplementation(async (bundle, o) => ({ id: o.asked.id, title: 't', bundle }));
