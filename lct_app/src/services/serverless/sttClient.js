@@ -96,6 +96,7 @@ export async function transcribeAudio(apiKey, fileOrBlob, { signal, redactErrors
     if (redactErrors) {
       void res.body?.cancel().catch(() => {});
       const error = new Error(`OpenAI did not complete transcription (HTTP ${res.status}).`);
+      error.status = res.status;
       error.canTryNext = [403, 404, 429].includes(res.status);
       throw error;
     }

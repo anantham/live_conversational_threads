@@ -25,3 +25,7 @@ Intelligence requests provider model metadata on save and on explicit refresh. T
 ## Amendment — 2026-11-25
 
 Intelligence catalogs have a 24-hour freshness window. Providers checks for a missing or expired list when the screen opens or becomes visible, and rechecks every 15 minutes while the screen stays open. A refusal keeps the previous catalog and selected model. Save and remove still operate on the local credential. The refresh icon allows an immediate metadata check. Schema probes are developer diagnostics and have no action on the Settings screen.
+
+## Amendment — 2026-11-30
+
+Soniox no longer takes audio files. See `2026-11-30-file-imports-without-soniox.md`.

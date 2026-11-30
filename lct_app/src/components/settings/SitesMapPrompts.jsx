@@ -20,12 +20,12 @@ const API_REQUEST_DEFAULTS = [
     details: 'stream: false · strict JSON schema (lct_recording_graph_v2 / skeleton-ranges-v1 / detail-ranges-v1 / audit-v1) · max_tokens: 8,192 (short ≤5 min) or up to 16,384 (long >5 min) · OpenRouter: data_collection=deny, require_parameters=true, allow_fallbacks=false · Anthropic: anthropic-version=2023-06-01',
   },
   {
-    name: 'Live & file speech-to-text (Soniox)',
+    name: 'Live speech-to-text (Soniox)',
     endpoint: 'POST /api/cloud/soniox/session · WebSocket /v1/transcribe-websocket',
-    details: 'Live model: stt-rt-v4 · Audio file model: stt-async-v4 · speaker diarization enabled · no LLM prompt used',
+    details: 'Live model: stt-rt-v4 · audio files are never sent to it · speaker diarization enabled · no LLM prompt used',
   },
   {
-    name: 'Audio file speech-to-text fallback (OpenAI)',
+    name: 'Audio file speech-to-text (OpenAI)',
     endpoint: 'POST https://api.openai.com/v1/audio/transcriptions',
     details: 'Model: gpt-4o-transcribe-diarize · response_format: diarized_json · chunking_strategy: auto · no LLM prompt used',
   },
