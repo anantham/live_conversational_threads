@@ -688,9 +688,12 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         recordingId: String(current.conversation_id || "viewer-map").slice(0, 80),
         startedAt: Date.now(),
         complete: true,
+        // One label per passage, as a detail segment does (glanceDetailPipeline.js). The reply cites passages by
+        // number, and two neighbours under one label would be sent as one: every later finding would land on
+        // the wrong words. The model is not given speakers, so no name or id is needed.
         finalTokens: utterances.map((u, idx) => ({
           text: (idx ? "\n" : "") + String(u.text || "").trim(),
-          speaker: String(u.speaker_display || u.speaker_name || u.speaker_id || "Speaker"),
+          speaker: `turn-${idx + 1}`,
           startMs: Number.isFinite(u.timestamp_start) ? Math.round(u.timestamp_start * 1000) : null,
           endMs: Number.isFinite(u.timestamp_end) ? Math.round(u.timestamp_end * 1000) : null,
         })),
