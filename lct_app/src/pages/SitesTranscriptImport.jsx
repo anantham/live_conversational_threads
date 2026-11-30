@@ -157,7 +157,8 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
     return () => window.clearInterval(timer);
   }, [running]);
 
-  useEffect(() => () => { abortRef.current?.abort(); epistemicRef.current?.abort(); }, []);
+  // Bumping the run id also keeps a reply that arrives after the panel is gone from becoming the next transcript's map.
+  useEffect(() => () => { runIdRef.current += 1; abortRef.current?.abort(); epistemicRef.current?.abort(); }, []);
 
   function appendLog(text) {
     const stamp = formatElapsed(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)));
@@ -244,7 +245,7 @@ export function MultiWindowPipelinePanel({ parsed, onBundleReady, onBusyChange }
             appendLog(`✓ Map complete (${count} validated nodes).`);
             setStreamStats(null);
           }
-          if (event.partialBundle) publishBundle(event.partialBundle);
+          if (event.partialBundle && runIdRef.current === runId) publishBundle(event.partialBundle);
         },
       });
       publishBundle(result.bundle);

@@ -313,18 +313,48 @@ it.each([['cancelled', new DOMException('Aborted', 'AbortError')], ['failed', ne
     expect(text()).toMatch(/Streamed by detail/);
   });
 
-it.each([['all', async () => {}], ['none', () => choose('none')]])('shows no overview for a first reply that arrives after the cancel (detail: %s)', async (_detail, pick) => {
+const lateFirst = async pick => {
   let answer;
   firstOutcome = () => new Promise(resolve => { answer = () => resolve(reply(COVERING)); });
   await begin(parsed, pick);
+  return async () => { await act(async () => answer()); await tick(0); };
+};
+
+it('shows no overview for a first reply of an overview-only run that arrives after the cancel', async () => {
+  const answer = await lateFirst(() => choose('none'));
   await cancel();
-  await act(async () => answer());
-  await tick(0);
+  await answer();
   expect(text()).toMatch(/Stopped before the overview finished\./);
   expect(text()).not.toMatch(/Second arc|Overview ready|overview is kept/i);
   expect(percent()).toBe('0');
   expect(bundles).not.toHaveBeenCalled();
   expect(text()).not.toMatch(/audit-panel|publish-panel/);
+});
+
+it.each(['all', 'core'])('keeps a first overview that arrives after the cancel as the stopped run\'s partial map (detail: %s)', async detail => {
+  const answer = await lateFirst(() => choose(detail));
+  await cancel();
+  await answer();
+  expect(text()).toMatch(/Stopped before detail started\. The overview is kept\./);
+  expect(text()).toMatch(/Second arc/);
+  expect(text()).toMatch(/Overview ready/);
+  expect(text()).toMatch(/Pipeline cancelled\. The overview and any detailed topics are preserved/);
+  expect(percent()).toBe('10');
+  expect(bundles).toHaveBeenCalledTimes(1);
+  expect(text()).toMatch(/First topic 0/); // the names that reply streamed are its own
+  // The run is over: nothing more is sent, also once the pacing gap has passed.
+  expect(button('Cancel')).toBeUndefined();
+  await reask();
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(epistemic).not.toHaveBeenCalled();
+});
+
+// Leaving the page cancels the run too. Another transcript may be open by then, and this map is not its map.
+it('gives the page no map for an overview that arrives after the panel is gone', async () => {
+  const answer = await lateFirst(() => choose('all'));
+  act(() => root.render(null));
+  await answer();
+  expect(bundles).not.toHaveBeenCalled();
 });
 
 // Only a replacement starts the canvas afresh. The first overview takes over the canvas that streamed names opened.

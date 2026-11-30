@@ -960,33 +960,80 @@ describe('glance re-ask', () => {
     expect(events.filter(e => e.phase === 'CALL')).toHaveLength(calls);
   });
 
-  // A reply can still arrive after the cancel. It is not used, whichever overview call it answers: the run was stopped.
-  it.each([
-    ['the first call', 'all', ['late']], ['the first call', 'none', ['late']],
-    ['the first call, with turns left out', 'none', [() => noIntro]],
-    ['the refusal re-ask', 'all', [refusal, 'late']], ['the refusal re-ask', 'none', [refusal, 'late']],
-    ['the first call after an admission wait', 'none', [admissionRefusal, 'late']],
-  ])('a reply to %s that arrives after the cancel is not used (detail: %s)', async (_call, detail, steps) => {
+  // A reply can still arrive after the cancel. `steps` are the replies of one run's overview calls; the last one waits for it.
+  const answeredLate = async (steps, over) => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const controller = new AbortController();
-    const last = steps.at(-1) === 'late' ? skeletonReply : steps.at(-1)();
-    const scripted = scriptedGlance([...steps.slice(0, -1).map(make => make()), last]);
+    const scripted = scriptedGlance(steps.map(make => make()));
     let calls = 0;
     const { events, run } = recorded(async (...args) => {
       calls += 1;
       if (calls === steps.length) await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
       return scripted(...args);
-    }, { signal: controller.signal, detail, admissionRetryMs: 1 });
+    }, { signal: controller.signal, admissionRetryMs: 1, ...over });
     const settled = run.catch(e => e);
     await vi.waitFor(() => expect(calls).toBe(steps.length));
     controller.abort();
     const error = await promptly(settled);
     expect(error).toMatchObject({ name: 'AbortError' });
+    // Nothing is sent after the cancel, and it is not reported as a failure.
+    expect(events.filter(e => e.phase === 'CALL')).toHaveLength(steps.length);
+    expect(events.some(e => ['overview_kept', 'done', 'detail'].includes(e.phase))).toBe(false);
+    expect(events.some(e => e.phase === 'log' && (e.entry.level === 'error' || /^Detail plan|in no topic/.test(e.entry.text)))).toBe(false);
+    return { events, error };
+  };
+  const full = () => skeletonReply, partly = () => noIntro;
+  const coreless = () => () => {
+    const reply = JSON.parse(skeletonReply());
+    for (const n of reply.nodes) if (n.semantic_level === 3) n.salience = 'supporting';
+    return JSON.stringify(reply);
+  };
+
+  // An overview-only run was stopped: the reply is not used, or the run would end as if it had not been cancelled.
+  it.each([
+    ['the first call', [full]], ['the first call, with turns left out', [partly]], ['the refusal re-ask', [refusal, full]],
+    ['the first call after an admission wait', [admissionRefusal, full]],
+  ])('an overview-only run does not use a reply to %s that arrives after the cancel', async (_call, steps) => {
+    const { events, error } = await answeredLate(steps, { detail: 'none' });
     expect(error.partialBundle).toBeUndefined();
     expect(skeletons(events)).toEqual([]);
-    expect(events.some(e => e.partialBundle || ['overview_kept', 'done'].includes(e.phase))).toBe(false);
-    expect(events.some(e => e.phase === 'log' && (e.entry.level === 'error' || /^Overview done|^Detail plan|in no topic/.test(e.entry.text)))).toBe(false);
-    expect(events.filter(e => e.phase === 'CALL')).toHaveLength(steps.length);
+    expect(events.some(e => e.partialBundle || (e.phase === 'log' && /^Overview done/.test(e.entry.text)))).toBe(false);
+  });
+
+  // With detail on it is paid for and usable as a stopped run's partial map, so it is shown once and kept.
+  it.each([
+    ['the first call', 'all', [full]], ['the first call', 'core', [full]], ['the first call, with no core topic', 'core', [coreless]],
+    ['the first call, with turns left out', 'all', [partly]], ['the refusal re-ask', 'all', [refusal, full]],
+    ['the refusal re-ask, with turns left out', 'all', [refusal, partly]],
+    ['the first call after an admission wait', 'all', [admissionRefusal, full]],
+  ])('a reply to %s that arrives after the cancel is kept as the partial map (detail: %s)', async (_call, detail, steps) => {
+    const { events, error } = await answeredLate(steps, { detail, title: 'Given title' });
+    expect(skeletons(events)).toEqual([{ phase: 'skeleton', partialBundle: error.partialBundle, backend: 'anthropic', model: 'claude-synthetic' }]);
+    expect(error.partialBundle.conversation_title).toBe('Given title');
+    expect(error.partialBundle.graph_data.some(n => n.id === '3:sea')).toBe(true);
+    const gap = gapTopic(error.partialBundle);
+    if (steps.at(-1) === partly) expect(gap.source_ref.utterance_ids).toEqual([u(1)]); else expect(gap).toBeUndefined();
+    expect(events.filter(e => e.phase === 'log' && /^Overview done/.test(e.entry.text))).toHaveLength(1);
+  });
+
+  it.each(['all', 'core', 'none'])('a coverage re-ask answered after the cancel changes nothing: the first overview is kept (detail: %s)', async detail => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const scripted = scriptedGlance([noIntro, skeletonReply]);
+    let calls = 0;
+    const { events, run } = recorded(async (...args) => {
+      calls += 1;
+      if (calls === 2) await new Promise(resolve => args[1].addEventListener('abort', resolve, { once: true }));
+      return scripted(...args);
+    }, { signal: controller.signal, detail });
+    const settled = run.catch(e => e);
+    await vi.waitFor(() => expect(calls).toBe(2));
+    controller.abort();
+    const error = await promptly(settled);
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(skeletons(events)).toHaveLength(1);
+    expect(error.partialBundle).toBe(skeletons(events)[0].partialBundle);
+    expect(gapTopic(error.partialBundle).source_ref.utterance_ids).toEqual([u(1)]);
   });
 
   // A call is never started for a cancelled run, also by a `generate` that would not look at the signal.

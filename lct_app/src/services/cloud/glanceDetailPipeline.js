@@ -533,13 +533,15 @@ async function runSegments({ source, base, segments, routes, guidance, signal, o
  * before the re-ask (`reasking`). A kept second reply is emitted as its replacement (`replaces`); a kept first
  * one is not emitted again, only named as kept. A cancel from then on rejects with the first overview as
  * `partialBundle`, as a cancelled detail run does.
+ * A reply that arrives after the cancel is used only with `keepLate` (detail on), and then only to be the stopped run's
+ * partial map: it is returned as it is, with no re-ask. A late coverage re-ask is never used: the first overview is there.
  * Pacing and admission follow runSegments: a call starts no sooner than `intervalMs` after the previous
  * call started, and a call refused at admission (429, nothing spent) waits out the admission backoff
  * (or the pacing gap, if longer) and tries again; a shared-budget refusal is not waited out. A cancelled run rejects quietly, never as a failure.
  * Returns the kept reply, its skeleton, when the step started (for its "done in" time), and whether that
  * skeleton was already emitted (`shown`) or replaces one that was (`replaces`).
  */
-async function glanceWithReask({ source, routes, guidance, signal, onProgress, generate, utterances, totalWords, skeletonOf, intervalMs, admissionDelays }) {
+async function glanceWithReask({ source, routes, guidance, signal, onProgress, generate, utterances, totalWords, skeletonOf, intervalMs, admissionDelays, keepLate }) {
   const aborted = error => signal?.aborted || error?.name === 'AbortError';
   // Once the run is cancelled, whatever the call rejected with, the run rejects with an AbortError.
   const cancelled = error => (signal?.aborted ? new DOMException('Aborted', 'AbortError') : error);
@@ -555,8 +557,7 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
       try {
         const reply = await generate(source, signal, routes, note, { task: 'skeleton',
           onEvent: streamEvent => onProgress?.({ phase: 'stream', task: 'skeleton', streamEvent }) });
-        // A reply that arrives after the cancel is not used, whichever call it answers.
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (signal?.aborted && (!keepLate || extra.reasking)) throw new DOMException('Aborted', 'AbortError');
         return reply;
       } catch (error) {
         // A shared-budget refusal is also a 429. A final one does not clear by waiting, and "budget_busy" on an
@@ -592,7 +593,7 @@ async function glanceWithReask({ source, routes, guidance, signal, onProgress, g
   }
   const missing = uncoveredTurns(glance);
   const skeleton = skeletonOf(glance);
-  if (!missing.length) return { glance, skeleton, started: stepStarted };
+  if (!missing.length || (keepLate && signal?.aborted)) return { glance, skeleton, started: stepStarted };
   const utteranceIds = utterances.map(u => u.id);
   const plural = n => `${n} turn${n === 1 ? '' : 's'}`;
   log('glance coverage retry', { ms: Date.now() - started, uncovered: missing.length });
@@ -634,7 +635,8 @@ export async function runGlanceDetailPipeline({ source, routes, guidance = '', t
     ...(glance.glossary?.length ? { glossary: glance.glossary } : {}),
     ...(mediaRefs?.length ? { media_refs: mediaRefs } : {}), ...(meetingMetadata ? { meeting_metadata: meetingMetadata } : {}) });
   const { glance, skeleton, started, shown, replaces } = await glanceWithReask({ source, routes, guidance, signal, onProgress, generate,
-    utterances, totalWords, skeletonOf, intervalMs: pace.intervalMs, admissionDelays: admissionRetryDelays(admissionRetryMs, admissionBudgetMs) });
+    utterances, totalWords, skeletonOf, intervalMs: pace.intervalMs, admissionDelays: admissionRetryDelays(admissionRetryMs, admissionBudgetMs),
+    keepLate: detail !== 'none' });
   const levels = [3, 4, 5].map(level => skeleton.graph_data.filter(n => n.semantic_level === level).length);
   log('glance done', { ms: Date.now() - started, topics: levels[0], themes: levels[1], arcs: levels[2], model: glance.model });
   const gap = skeleton.graph_data.find(n => n.generated_gap);
@@ -646,6 +648,8 @@ export async function runGlanceDetailPipeline({ source, routes, guidance = '', t
   if (shown) onProgress?.({ phase: 'overview_kept', ...from });
   else onProgress?.({ phase: 'skeleton', partialBundle: skeleton, ...from, ...(replaces ? { replaces: true } : {}) });
   if (detail === 'none') return { bundle: skeleton, json: JSON.stringify(skeleton, null, 2), backend: glance.backend, model: glance.model, segmentCount: 0 };
+  // An overview that arrived after the cancel is paid for: it is the stopped run's partial map, and nothing is sent on it.
+  if (signal?.aborted) throw Object.assign(new DOMException('Aborted', 'AbortError'), { partialBundle: skeleton });
 
   const topicIds = detail === 'core' ? new Set(skeleton.graph_data.filter(n => n.semantic_level === 3 && n.salience === 'core').map(n => n.id)) : null;
   const segments = planSegments(skeleton, utteranceById, { maxWords: maxSegmentWords, topicIds });
