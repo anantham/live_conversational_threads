@@ -87,6 +87,21 @@ let maxRequestHeadBytes = 64 * 1024
 /// Where the server listens, for the log.
 let listenText = "\(bindSetting ?? "0.0.0.0"):\(port)\(bindSetting == nil ? " (every interface)" : "")"
 
+/// Optional second speech server that supplies the TEXT of live slices (uploads
+/// marked `live_slice=true`); see LiveTextClient.swift for why. Off when
+/// FLUIDAUDIO_STT_LIVE_TEXT_URL is unset. A value that is set but is not an
+/// http(s) address stops the server at startup instead of reading as "off". A
+/// well-formed address that is wrong still starts; every slice then falls back
+/// and says so in its reply and in the log.
+let liveTextClient: LiveTextClient? = {
+    switch LiveTextClient.fromEnvironment() {
+    case .success(let client):
+        return client
+    case .failure(let problem):
+        refuseToStart(problem.message)
+    }
+}()
+
 // MARK: - JSON response shapes
 // `text`, `segments` and `language` have the shape the mlx-whisper server (`local_stt/server.py`) returns.
 // `speaker_embeddings` does not: see where the reply is built.
@@ -103,12 +118,13 @@ struct Segment {
 let wordBoundary = "\u{2581}"  // ▁ SentencePiece word-start marker
 let sentenceEnders: Set<Character> = [".", "!", "?", "…"]
 
-/// Build sentence-level segments from per-token timings. Each token carries a
-/// start/end time; `▁` prefixes a word start. We accumulate tokens into a
-/// segment, decode them to text, and close the segment at sentence-ending
-/// punctuation (falling back to a single trailing segment for the remainder).
-func buildSegments(from timings: [TokenTiming]?, fullText: String) -> [Segment] {
-    guard let timings = timings, !timings.isEmpty else {
+/// Build sentence-level segments from timed pieces (Parakeet tokens, or the words
+/// of a live-text reply). Each piece carries a start/end time; `▁` prefixes a word
+/// start. We accumulate pieces into a segment, decode them to text, and close the
+/// segment at sentence-ending punctuation (falling back to a single trailing
+/// segment for the remainder).
+func buildSegments(from timings: [TimedPiece], fullText: String) -> [Segment] {
+    guard !timings.isEmpty else {
         let t = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return [] }
         return [Segment(id: 0, start: nil, end: nil, text: t)]
@@ -134,8 +150,8 @@ func buildSegments(from timings: [TokenTiming]?, fullText: String) -> [Segment] 
     }
 
     for timing in timings {
-        if curStart == nil { curStart = timing.startTime }
-        curEnd = timing.endTime
+        if curStart == nil { curStart = timing.start }
+        curEnd = timing.end
         curTokens.append(timing.token)
         if let last = timing.token.last, sentenceEnders.contains(last) {
             flush()
@@ -146,7 +162,7 @@ func buildSegments(from timings: [TokenTiming]?, fullText: String) -> [Segment] 
     if segments.isEmpty {
         let t = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return [] }
-        return [Segment(id: 0, start: timings.first?.startTime, end: timings.last?.endTime, text: t)]
+        return [Segment(id: 0, start: timings.first?.start, end: timings.last?.end, text: t)]
     }
     return segments
 }
@@ -253,7 +269,9 @@ func storedExtension(forUploadNamed name: String?) -> String {
 /// to ffmpeg later is refused until someone decides about it.
 /// QuickTime/MP4 files can also point at another file (a data reference); ffmpeg skips those unless
 /// -enable_drefs is given, which it never is here.
-let transcodeFormats = "matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2,mp3,wav,flac"
+/// aiff, caf and aac are here because a live slice is always converted before it is passed on, and these open
+/// natively today; each holds only its own audio.
+let transcodeFormats = "matroska,webm,ogg,mov,mp4,m4a,3gp,3g2,mj2,mp3,wav,flac,aiff,caf,aac"
 
 /// How long ffmpeg may take over one upload before it is killed.
 let transcodeTimeoutSeconds = 120
@@ -527,6 +545,9 @@ server["/health"] = withCORS { _ in
         "engine": engineName,
         "model": modelName,
         "diarization": hasDiarizer ? "ready" : "unavailable",
+        // Whether a second server is configured for live-slice text, not whether it
+        // is up: each transcription reply names the engine that produced its text.
+        "live_text": liveTextClient != nil ? "configured" : "off",
         // Without ffmpeg only what CoreAudio opens can be transcribed: Chrome's WebM slices cannot.
         "transcoder": ffmpegPath() != nil ? "ffmpeg" : "unavailable",
     ]
@@ -557,6 +578,24 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let includeEmbeddings = parts.first(where: { $0.name == "include_embeddings" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.lowercased() == "true" } ?? false
+    // A live recording marks each ~6 s slice. Slices begin mid-sentence, which is
+    // where Parakeet drops words, so their text comes from the live-text server
+    // when one is configured.
+    let liveSlice = parts.first(where: { $0.name == "live_slice" })
+        .flatMap { String(bytes: $0.body, encoding: .utf8) }
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" } ?? false
+    // Only the primary language code ("en" from "en-US") is forwarded to the
+    // live-text server: whisper servers take bare codes, and anything else in the
+    // field never reaches the request built for that server.
+    let language = parts.first(where: { $0.name == "language" })
+        .flatMap { String(bytes: $0.body, encoding: .utf8) }?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+    let languageCode = language.flatMap { tag -> String? in
+        let primary = tag.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? ""
+        let letters = primary.unicodeScalars.allSatisfy { $0.value >= 97 && $0.value <= 122 }  // a-z only
+        return letters && (2...3).contains(primary.unicodeScalars.count) ? primary : nil
+    }
 
     // Store the upload, then make sure it is audio this server can read before any model sees it.
     let uploadName = filePart.fileName ?? "?"
@@ -575,25 +614,41 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         log("transcribe: failed to write temp file: \(error)")
         return jsonResponse(500, "Internal Server Error", ["error": "failed to buffer upload"])
     }
-    log("transcribe: \(uploadName) bytes=\(filePart.body.count) diarize=\(diarizeRequested) stored as \(rawURL.lastPathComponent)")
+    log("transcribe: \(uploadName) bytes=\(filePart.body.count) diarize=\(diarizeRequested) live_slice=\(liveSlice) stored as \(rawURL.lastPathComponent)")
 
-    // CoreAudio first; ffmpeg only for what CoreAudio cannot open (WebM/Opus from Chrome's MediaRecorder).
-    // An upload neither can turn into audio is refused here, with the reason, instead of being handed on.
+    // CoreAudio first; ffmpeg for what CoreAudio cannot open (WebM/Opus from Chrome's MediaRecorder) or opens
+    // without finding samples (a FLAC written to a pipe, Opus in MP4). An upload neither can turn into audio is
+    // refused here, with the reason, instead of being handed on.
+    //
+    // A live slice that goes to the second server is always converted, also when CoreAudio opened it: only the
+    // WAV this server wrote is passed on, never the uploader's bytes. A file can be an MP3 to CoreAudio and a
+    // script naming other files to ffmpeg, and that server runs ffmpeg without the restrictions used here.
+    let passesOn = liveSlice && liveTextClient != nil
     var tmpURL = rawURL
+    var passOnURL: URL? = nil
     var audio = try? AVAudioFile(forReading: rawURL)
-    if audio == nil {
+    let opensNatively = (audio?.length ?? 0) > 0
+    if !opensNatively || passesOn {
         switch transcodeToWav(from: rawURL, to: wavURL) {
         case .converted:
-            tmpURL = wavURL
-            audio = try? AVAudioFile(forReading: wavURL)
+            let converted = try? AVAudioFile(forReading: wavURL)
+            if !opensNatively {
+                tmpURL = wavURL
+                audio = converted
+            }
+            if passesOn, (converted?.length ?? 0) > 0 { passOnURL = wavURL }
+        case .refused(let exitStatus):
+            // Refused below, also when CoreAudio opened it: what ffmpeg will not read as plain audio is not trusted.
+            log("transcribe: ffmpeg refused \(uploadName) (exit \(exitStatus))")
+            audio = nil
+        case .noFFmpeg where opensNatively, .couldNotStart where opensNatively, .timedOut where opensNatively:
+            log("transcribe: \(uploadName) could not be converted for the second server — using \(engineName) text for this slice")
         case .noFFmpeg:
             log("transcribe: \(uploadName) needs converting and no ffmpeg is installed (looked in /opt/homebrew/bin, /usr/local/bin, /usr/bin)")
             return jsonResponse(500, "Internal Server Error", ["error": "this upload needs converting and the server has no ffmpeg"])
         case .couldNotStart(let error):
             log("transcribe: ffmpeg failed to launch for \(uploadName): \(error)")
             return jsonResponse(500, "Internal Server Error", ["error": "the server could not start ffmpeg to convert this upload"])
-        case .refused(let exitStatus):
-            log("transcribe: ffmpeg refused \(uploadName) (exit \(exitStatus))")  // refused below, with the rest
         case .timedOut:
             log("transcribe: ffmpeg did not finish \(uploadName) within \(transcodeTimeoutSeconds) s and was killed")
             return jsonResponse(503, "Service Unavailable",
@@ -613,7 +668,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                             ["error": "the audio is longer than this server accepts", "max_audio_seconds": maxAudioSeconds])
     }
 
-    // Run ASR and (optionally) diarization concurrently.
+    // Run ASR, (optionally) diarization and (for live slices) the live-text
+    // request concurrently. Parakeet always runs: it costs ~0.15 s for a slice and
+    // is the fallback when the live-text server is busy, down or returns nothing.
     let asrBox = ResultBox<ASRResult>()
     let diarBox = ResultBox<(result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)?>()
     let sem = DispatchSemaphore(value: 0)
@@ -653,14 +710,65 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         sem2.signal()
     }
 
+    // The live-text request runs on this thread, which would only be waiting
+    // otherwise. It is bounded by LiveTextClient.timeoutSeconds and has read the
+    // clip into memory before it returns, so the temp files can go when we do.
+    // It is given only the WAV converted above, never the uploader's bytes.
+    var liveOutcome: Result<LiveText, LiveTextFailure>? = nil
+    if let passOnURL, let client = liveTextClient {
+        liveOutcome = client.transcribe(fileURL: passOnURL, language: languageCode)
+    }
+
     sem.wait()
     sem2.wait()
 
-    switch asrBox.get() {
-    case .success(let asr):
+    let parakeetOutcome = asrBox.get()
+    var parakeet: (text: String, pieces: [TimedPiece])? = nil
+    if case .success(let asr)? = parakeetOutcome {
+        parakeet = (
+            asr.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            (asr.tokenTimings ?? []).map { TimedPiece(token: $0.token, start: $0.startTime, end: $0.endTime) }
+        )
+    }
+
+    // Choose the text. A live-text reply with words wins. Without one the text is
+    // Parakeet's and the reply says why: the live-text server failed, or it
+    // answered with nothing while Parakeet heard words (words are never dropped in
+    // favour of an empty reply). When both are empty the slice is simply empty.
+    let transcript: (text: String, pieces: [TimedPiece], engine: String, model: String)
+    var textFallback: String? = nil
+    switch liveOutcome {
+    case .success(let live)? where !live.text.isEmpty || (parakeet?.text.isEmpty ?? true):
+        transcript = (live.text, live.pieces, live.engine, live.model)
+        // The reply is still good, but the fallback engine is not: say so now, not
+        // on the day the live-text server is also unavailable.
+        if case .failure(let error)? = parakeetOutcome {
+            log("transcribe: \(engineName) failed (\(error)) — this slice has live text, but there is no fallback")
+        }
+    default:
+        if case .failure(let failure)? = liveOutcome {
+            textFallback = failure.reason
+            log("transcribe: live text unavailable (\(failure.detail)) — using \(engineName) text for this slice")
+        } else if liveOutcome != nil {
+            textFallback = "empty_reply"
+            log("transcribe: live text was empty where \(engineName) heard words — using \(engineName) text for this slice")
+        } else if passesOn {
+            textFallback = "not_converted"  // logged above, with the reason
+        }
+        guard let parakeet else {
+            if case .failure(let error)? = parakeetOutcome {
+                log("transcribe: ASR failed: \(error)")
+                return jsonResponse(500, "Internal Server Error", ["error": "transcription failed: \(error.localizedDescription)"])
+            }
+            return jsonResponse(500, "Internal Server Error", ["error": "internal: no result"])
+        }
+        transcript = (parakeet.text, parakeet.pieces, engineName, modelName)
+    }
+
+    do {
         let elapsed = Date().timeIntervalSince(reqStart)
-        let cleanText = asr.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let segments = buildSegments(from: asr.tokenTimings, fullText: cleanText)
+        let cleanText = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = buildSegments(from: transcript.pieces, fullText: cleanText)
 
         var diarResult: DiarizationResult? = nil
         var speakerEmbMap: [String: [Float]]? = nil
@@ -720,14 +828,14 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "_diarized": diarResult != nil,
             "_session_tracked": trackingEpoch != nil,
             "_session_tracking_epoch": trackingEpoch.map { $0 as Any } ?? NSNull(),
+            // Which engine produced `text` and `segments`. `_engine` stays this
+            // server's own name, which clients use to recognise it.
+            "_text_engine": transcript.engine,
+            "_text_model": transcript.model,
+            "_text_fallback": textFallback.map { $0 as Any } ?? NSNull(),
         ]
-        log("transcribe: ok chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0)")
+        log("transcribe: ok chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0) text=\(transcript.engine)")
         return jsonResponse(200, "OK", body)
-    case .failure(let error):
-        log("transcribe: ASR failed: \(error)")
-        return jsonResponse(500, "Internal Server Error", ["error": "transcription failed: \(error.localizedDescription)"])
-    case .none:
-        return jsonResponse(500, "Internal Server Error", ["error": "internal: no result"])
     }
 }
 
@@ -909,6 +1017,7 @@ let listener = openListener()
 log("fluidaudio-stt listening on http://\(listenText)  (engine=\(engineName) model=\(modelName) cors_origins=\(corsOriginsSetting))")
 log("limits: upload \(maxUploadBytes / (1024 * 1024)) MiB, audio \(maxAudioSeconds) s, conversion \(transcodeTimeoutSeconds) s; "
     + (ffmpegPath().map { "ffmpeg at \($0)" } ?? "NO ffmpeg found: WebM and anything else CoreAudio cannot open will be refused"))
+log("live text for marked slices: \(liveTextClient?.url.absoluteString ?? "off")")
 Thread.detachNewThread { acceptConnections(on: listener) }
 
 // Step 1: Load diarizer models (downloads from HuggingFace on first run,
