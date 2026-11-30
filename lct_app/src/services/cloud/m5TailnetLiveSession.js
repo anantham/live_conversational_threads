@@ -243,7 +243,7 @@ export class M5TailnetLiveSession {
       if (chunks.length) {
         const blob = new Blob(chunks, { type: mimeType() });
         const slice = { number, blob, mimeType: mimeType(), offsetMs, recordedMs };
-        this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
+        this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true, offsetMs });
         this.emitAudio(false);
         if (!this.controller.signal.aborted) {
           this.untranscribed.add(slice);

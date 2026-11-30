@@ -67,6 +67,10 @@ describe('cloud conversation continuity', () => {
       expect(f.onTranscript.mock.lastCall[0].finalText).toBe('Keep the first segment.\nContinue here.');
       await f.session.stop();
       expect(f.onAudio.mock.lastCall[0].segments).toHaveLength(2);
+      // Each stretch carries the offset its words got: here the last word of the first stretch ended at 500 ms.
+      const { segments } = f.onAudio.mock.lastCall[0], words = f.onTranscript.mock.lastCall[0].finalTokens;
+      expect(segments.map(segment => segment.offsetMs)).toEqual([0, words.at(-1).startMs - 100]);
+      expect(segments[1].offsetMs).toBeGreaterThanOrEqual(500);
     } finally {
       f.session.cancel();
     }

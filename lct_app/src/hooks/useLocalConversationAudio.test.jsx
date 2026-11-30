@@ -2,25 +2,28 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { playableLocalAudio, useLocalConversationAudio } from "./useLocalConversationAudio";
+import * as playable from "../services/cloud/playableAudio";
+import { playableLocalAudio, useLocalConversationPlayback } from "./useLocalConversationAudio";
 
 const part = (number, size = 4) => ({ number, blob: new Blob([new Uint8Array(size)], { type: "audio/webm" }), complete: true });
 const saved = (segments, complete = true) => ({ audio: { ...segments.at(-1), segments, complete } });
 
 describe("which saved audio can be played against the map", () => {
-  it("accepts one complete part and nothing else", () => {
-    expect(playableLocalAudio(saved([part(1)]))).toBeInstanceOf(Blob);
-    expect(playableLocalAudio(saved([part(1), part(2)]))).toBeNull(); // a paused recording: offsets unknown
+  it("accepts complete audio only, and several parts only when they are WebM", () => {
+    expect(playableLocalAudio(saved([part(1)]))).toHaveLength(1);
+    expect(playableLocalAudio(saved([part(1), part(2)]))).toHaveLength(2);
+    expect(playableLocalAudio(saved([part(1), { ...part(2), blob: new Blob(["x"], { type: "audio/mp4" }), mimeType: "audio/mp4" }]))).toBeNull();
+    expect(playableLocalAudio(saved([part(1), { ...part(2), complete: false }]))).toBeNull();
     expect(playableLocalAudio(saved([part(1)], false))).toBeNull();
     expect(playableLocalAudio(saved([part(1, 0)]))).toBeNull();
     expect(playableLocalAudio(null)).toBeNull();
   });
 });
 
-describe("useLocalConversationAudio", () => {
+describe("useLocalConversationPlayback", () => {
   let root, host, created, revoked, latest;
   // eslint-disable-next-line react/prop-types
-  function Probe({ id, enabled = true, read }) { latest = useLocalConversationAudio(id, enabled, read); return null; }
+  function Probe({ id, enabled = true, read }) { latest = useLocalConversationPlayback(id, enabled, read).url; return null; }
   const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true; created = []; revoked = []; latest = undefined;
@@ -60,7 +63,7 @@ describe("useLocalConversationAudio", () => {
     expect(latest).toBe("");
   });
 
-  it("offers nothing for a recording stored in several parts, or when the store fails", async () => {
+  it("offers nothing for parts that cannot be joined, or when the store fails", async () => {
     await act(async () => root.render(<Probe id="c1" read={async () => saved([part(1), part(2)])} />)); await flush();
     expect(latest).toBe("");
     await act(async () => root.render(<Probe id="c2" read={async () => { throw new Error("blocked"); }} />)); await flush();
@@ -68,10 +71,23 @@ describe("useLocalConversationAudio", () => {
     expect(created).toEqual([]);
   });
 
+  it("stops preparing audio that nobody waits for any more", async () => {
+    let keepGoing, read;
+    const prepare = vi.spyOn(playable, "preparePlayableAudio").mockImplementation((_parts, options) => { keepGoing = options.keepGoing; return new Promise(() => {}); });
+    read = vi.fn(async () => saved([part(1), part(2)]));
+    await act(async () => root.render(<Probe id="c1" read={read} />)); await flush();
+    expect(keepGoing()).toBe(true);
+    const first = keepGoing;
+    await act(async () => root.render(<Probe id="c2" read={read} />)); await flush();
+    expect(first()).toBe(false);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    prepare.mockRestore();
+  });
+
   it('never returns the previous conversation\'s URL in the render after a switch', async () => {
     const seen = [];
     // eslint-disable-next-line react/prop-types
-    function Recorder({ id, read }) { const url = useLocalConversationAudio(id, true, read); seen.push([id, url]); return null; }
+    function Recorder({ id, read }) { const { url } = useLocalConversationPlayback(id, true, read); seen.push([id, url]); return null; }
     const read = vi.fn(async () => saved([part(1)]));
     await act(async () => root.render(<Recorder id="c1" read={read} />)); await flush();
     await act(async () => root.render(<Recorder id="c2" read={read} />));

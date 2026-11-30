@@ -1,6 +1,6 @@
 // Intent: local-conversation-retention.md. Public store API, synthetic IndexedDB event boundary.
 import { afterEach, expect, it, vi } from 'vitest';
-import { saveLocalConversation } from './localConversationStore.js';
+import { readLocalConversation, saveLocalConversation } from './localConversationStore.js';
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 it('waits for a committed transaction acknowledgement when a deadline cannot abort it', async () => {
   vi.useFakeTimers(); let tx, saved;
@@ -50,4 +50,18 @@ it('does not call any other failure a full browser', async () => {
   const held = store(); const pending = savedWith(10); await new Promise(resolve => setTimeout(resolve, 5));
   held.tx.error = { name: 'UnknownError' }; held.tx.onabort({});
   expect((await pending).code).toBeUndefined();
+});
+
+it('gives back where each stored part starts, when that was stored, the very start included', async () => {
+  const empty = { finalTokens: [], partialTokens: [], finalText: '', partialText: '' };
+  const meta = (number, offsetMs) => ({ number, mimeType: 'audio/webm', complete: true, bytes: 3, ...(offsetMs === undefined ? {} : { offsetMs }) });
+  const record = { id: 'synthetic', version: 1, recording: { id: 'synthetic', startedAt: 1 }, transcript: empty, map: null, segments: [meta(1, 0), meta(2, 6020), meta(3), meta(4, '6020')] };
+  const chunks = [1, 2, 3, 4].map(segment => ({ recordingId: 'synthetic', segment, index: 0, mimeType: 'audio/webm', blob: new Blob(['abc']) }));
+  vi.stubGlobal('indexedDB', { open() { const request = { result: { close() {}, transaction() {
+    const tx = { objectStore: name => (name === 'chunks' ? { index: () => ({ getAll: () => ({ result: chunks }) }) } : { get: () => ({ result: record }) }) };
+    Promise.resolve().then(() => tx.oncomplete()); return tx; } } };
+  Promise.resolve().then(() => request.onsuccess()); return request; } });
+  const { audio } = await readLocalConversation('synthetic');
+  expect(audio.segments.map(part => [part.number, part.offsetMs])).toEqual([[1, 0], [2, 6020], [3, undefined], [4, undefined]]);
+  expect(audio.segments[2]).not.toHaveProperty('offsetMs');
 });

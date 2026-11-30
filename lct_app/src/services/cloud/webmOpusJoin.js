@@ -115,7 +115,8 @@ const number = (id, value, length = 8) => element(id, be(value, length));
 const text = (id, value) => element(id, new TextEncoder().encode(value));
 
 /**
- * `parts`: Blobs in order. Resolves to { blob, ms, cutShort } (cutShort: some part ended in the middle of a packet, or
+ * `parts`: Blobs in order. Resolves to { blob, ms, starts, cutShort } (starts: where each
+ * part begins in the file, in ms; cutShort: some part ended in the middle of a packet, or
  * held none), or throws with code 'not_joinable'. `keepGoing` is asked before each part; false stops with 'stopped'.
  *
  * A part follows the one before it at that part's last packet plus the packet's own length, so the total is the
@@ -123,11 +124,12 @@ const text = (id, value) => element(id, new TextEncoder().encode(value));
  */
 export async function joinWebmOpus(parts, { keepGoing = () => true } = {}) {
   let first = null, offset = 0, cutShort = false, bytes = 0;
-  const bodies = [], cues = [];
+  const bodies = [], cues = [], starts = [];
   for (const part of parts) {
     if (!keepGoing()) throw Object.assign(new Error('Stopped.'), { code: 'stopped' });
     const { track, packets, cutShort: ended } = readWebmOpus(new Uint8Array(await part.arrayBuffer()));
     cutShort ||= ended || !packets.length;
+    starts.push(offset);
     if (!packets.length) continue;
     if (first && track.key !== first.key) refuse('its parts were recorded with different settings');
     first ||= { number: track.number, key: track.key, entry: track.entry.slice() };
@@ -159,5 +161,5 @@ export async function joinWebmOpus(parts, { keepGoing = () => true } = {}) {
   const clustersAt = info.length + tracks.length + cuesOf(0).length; // every number in the index has a fixed length
   const header = element(ID.EBML, number(0x4286, 1, 1), number(0x42f7, 1, 1), number(0x42f2, 4, 1), number(0x42f3, 8, 1), text(0x4282, 'webm'), number(0x4287, 4, 1), number(0x4285, 2, 1));
   const head = concat([header, idBytes(ID.Segment), sizeBytes(clustersAt + bytes), info, tracks, cuesOf(clustersAt)]);
-  return { blob: new Blob([head, ...bodies], { type: 'audio/webm' }), ms: offset, cutShort };
+  return { blob: new Blob([head, ...bodies], { type: 'audio/webm' }), ms: offset, starts, cutShort };
 }
