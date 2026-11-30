@@ -206,7 +206,12 @@ words by time.
 - Each transcription reply names what produced its text: `_text_engine`,
   `_text_model`, and `_text_fallback` (`null`, or `busy` / `unreachable` /
   `http_<code>` / `malformed_reply` / `empty_reply` / `timeout` /
-  `paused_after_timeout`). `_engine` is always this server.
+  `paused_after_timeout` / `not_converted`). `_engine` is always this server.
+- The second server is only ever given a WAV this server converted, never the
+  uploaded bytes: it runs ffmpeg without the restrictions used here. An upload
+  ffmpeg will not read as plain audio is refused (415); one that only CoreAudio
+  could read, because ffmpeg is missing or stuck, uses Parakeet's text
+  (`not_converted`). `scripts/check_forwarding.py <binary> <work dir>` checks this.
 - A `language` form field is forwarded to the second server as its primary code
   (`en` for `en-US`); anything that is not a language code is not forwarded.
 - The second server takes one request at a time on the M5, so another job using
