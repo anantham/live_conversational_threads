@@ -384,7 +384,8 @@ async function generate(request, env, defaultPolicy, diagnostic = false) {
   }
   if (!admitted) {
     if (reserved) await releaseSharedBudget(env, { id });
-    throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(pacing)} Wait before retrying.`);
+    throw new OpenRouterError(429, 'attempt_limit', `${admissionUnavailableMessage(pacing)} Wait before retrying.`,
+      { attempt_limit_enabled: policy.attemptLimitEnabled });
   }
 
 // The browser-facing usage of an accepted reply: the same token counts as usageOf, plus total and cost.
