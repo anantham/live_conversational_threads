@@ -77,6 +77,23 @@ describe('M5TailnetLiveSession', () => {
     expect(onFailure).toHaveBeenCalledTimes(1);
   });
 
+  it('hands over each slice with its place in the recording, pauses not counted', async () => {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) } });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(Response.json({ status: 'healthy', segments: [] }))));
+    const now = vi.spyOn(Date, 'now');
+    const audio = [];
+    const session = new M5TailnetLiveSession({ sliceMs: 60_000, onAudio: value => audio.push(value) });
+    now.mockReturnValue(1_000_000); await session.start();
+    now.mockReturnValue(1_004_000); await session.pause();
+    now.mockReturnValue(1_090_000); await session.resume();
+    now.mockReturnValue(1_093_500); await session.pause();
+    now.mockReturnValue(1_200_000); await session.resume();
+    now.mockReturnValue(1_201_000); await session.stop();
+    expect(audio.at(-1).segments.map(({ number, offsetMs }) => [number, offsetMs])).toEqual([[1, 0], [2, 4000], [3, 7500]]);
+    now.mockRestore();
+  });
+
   it('releases the microphone on pause and reopens it on resume', async () => {
     const trackStop = vi.fn();
     const stream = { getTracks: () => [{ stop: trackStop }] };

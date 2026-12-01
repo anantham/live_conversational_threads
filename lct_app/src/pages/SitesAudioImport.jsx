@@ -20,8 +20,9 @@ const button = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-l
 
 export default function SitesAudioImport() {
   const flow = useAudioImport();
-  const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
+  const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [locate, setLocate] = useState(null), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
   const { archive, recording, audio, transcript, map, activity, busy } = flow;
+  useEffect(() => setLocate(null), [recording?.id]); // a passage of one file is not a passage of the next
   const privateFiles = useImportPrivateFiles(busy || generating);
   // Every party that may receive the recording, in the order they are tried. A provider that passes the audio on
   // (OpenRouter Audio) names where it passes it.
@@ -97,12 +98,13 @@ export default function SitesAudioImport() {
         </form>
       </div>}
       {recording && <>
-        {map ? <LiveConversationGraph bundle={map} transcriptVisible={!minimized} onConfigure={() => setPanel('map')} recording /> :
+        {map ? <LiveConversationGraph bundle={map} transcriptVisible={!minimized} onConfigure={() => setPanel('map')} recording audio={audio}
+          onShowInTranscript={passage => { setMinimized(false); setLocate({ ...passage, key: Date.now() }); }} /> :
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center" aria-label="Imported conversation graph">
             {busy && artifact?.source && <button className="mt-3 min-h-11 px-3 text-xs underline" onClick={() => setPanel('map')}>Set up live map</button>}
             {!busy && <p className="text-xs text-slate-500">No thread map is saved. {(audio || artifact) && 'Your available audio and transcript are in Files & export.'}</p>}
           </div>}
-        <ConversationTranscriptPanel transcript={transcript} status={busy ? 'Importing' : artifact?.source?.complete ? 'Finished' : 'Partial'} minimized={minimized} onMinimize={() => { setMinimized(value => !value); setFullscreen(false); }} fullscreen={fullscreen} onFullscreen={() => setFullscreen(value => !value)} />
+        <ConversationTranscriptPanel transcript={transcript} locate={locate} status={busy ? 'Importing' : artifact?.source?.complete ? 'Finished' : 'Partial'} minimized={minimized} onMinimize={() => { setMinimized(value => !value); setFullscreen(false); }} fullscreen={fullscreen} onFullscreen={() => setFullscreen(value => !value)} />
       </>}
       <aside hidden={!panel} aria-label="Import tools" className="absolute right-3 top-3 z-40 max-h-[calc(100%-1.5rem)] w-[28rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-lg">
         <CloseConversationTools onClose={() => setPanel(null)} />

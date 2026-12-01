@@ -1,5 +1,6 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
+import { savedPart } from '../services/cloud/playableAudio.js';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { decideLiveChecks, nextLiveChecksFailure, shouldStopLiveChecksRun, standingLiveChecksFailure, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
 import { withCarriedFindings, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
@@ -299,7 +300,7 @@ export default function SitesNewConversation() {
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
     liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); verifiedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
-    setThoughtPins([]);
+    setThoughtPins([]); setLocate(null);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
     setMapAnswer(mapOrder && { id, recipientSet: JSON.stringify(mapOrder.recipients), yes: mapOrder.ownKeys && readMapConsent(mapOrder.recipients) === true });
     setRecording(nextRecording); archive.begin(nextRecording, archive.preference);
@@ -307,11 +308,12 @@ export default function SitesNewConversation() {
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
     // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
+    const keepAudio = value => { setAudio(value); archive.update({ segments: value.segments.map(savedPart) }); };
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
       url: m5Url,
       token: m5Token,
       onStage: value => { if (alive.current && session.current === m5) { setActivity(value); archive.update({ stage: value.stage }); if (value.stage === 'stopped' && recoverableError.current) { const cleared = recoverableError.current; recoverableError.current = ''; setError(current => current === cleared ? '' : current); setVoiceHealth(current => current?.ok === false && current.detail === cleared ? null : current); } } },
-      onAudio: value => { if (alive.current && session.current === m5) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
+      onAudio: value => { if (alive.current && session.current === m5) keepAudio(value); },
       onAudioChunk: chunk => { if (alive.current && session.current === m5) archive.append(chunk); },
       onTranscript: value => { if (alive.current && session.current === m5) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } } },
       onMetrics: metrics => { if (alive.current && session.current === m5) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
@@ -321,7 +323,7 @@ export default function SitesNewConversation() {
     const createCloud = () => { const cloud = new CloudConversationSession({
       onMicStream: value => { if (alive.current && session.current === cloud) setMicStream(value); },
       onStage: value => { if (alive.current && session.current === cloud) { setActivity(value); archive.update({ stage: value.stage }); } },
-      onAudio: value => { if (alive.current && session.current === cloud) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
+      onAudio: value => { if (alive.current && session.current === cloud) keepAudio(value); },
       onAudioChunk: chunk => { if (alive.current && session.current === cloud) archive.append(chunk); },
       onTranscript: value => { if (alive.current && session.current === cloud) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const now = Date.now(); const elapsedMs = Math.max(0, now - voiceStarted.current); const heardMs = heardAudioMs(value); setVoiceMetrics(prev => ({ provider: 'soniox', ttftMs: prev?.ttftMs ?? elapsedMs, lastLatencyMs: null, lastWordAt: now, audioSeconds: heardMs ? Math.round(heardMs / 1000) : prev?.audioSeconds ?? null, costUsd: heardMs ? (heardMs / 60_000) * 0.002 : prev?.costUsd ?? null })); setVoiceHealth({ service: 'soniox', ok: true, at: now, detail: firstWords ? `First words received after ${Math.round(elapsedMs / 1000)} s, including setup and waiting for speech.` : 'Transcript is receiving words from Soniox.' }); } } },
       onFailure: failure => { if (alive.current && session.current === cloud) { setError(failure.message); if (transcribe) setVoiceHealth({ service: 'soniox', ok: false, at: Date.now(), detail: failure.message }); } },
@@ -492,6 +494,9 @@ export default function SitesNewConversation() {
       { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, audioMs, speaker, displaySpeaker: shownSpeaker, excerpt, status: 'open', at: Date.now() },
     ]);
   }, [transcript.finalTokens, transcript.partialTokens, transcript.partialText, activity]);
+  // A passage of a note, found in the transcript. `key`: the same passage can be asked for again.
+  const [locate, setLocate] = useState(null);
+  const showInTranscript = useCallback(passage => { setTranscriptMinimized(false); setLocate({ ...passage, key: Date.now() }); }, []);
   const removePin = useCallback(pinId => setThoughtPins(prev => prev.filter(p => p.id !== pinId)), []);
   const setPinStatus = useCallback((pinId, status) => {
     setThoughtPins(prev => prev.map(p => (p.id === pinId ? { ...p, status } : p)));
@@ -640,8 +645,9 @@ export default function SitesNewConversation() {
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
-      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet />
-      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
+      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet
+        audio={audio} playbackBlocked={active ? 'Pause or stop to listen: playing now would be recorded.' : ''} onShowInTranscript={showTranscript ? showInTranscript : null} />
+      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} locate={locate} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         tools={<LiveChecksBar
           available={personalMapRoutes.length > 0}
           contradictionsOn={liveContradictions}
