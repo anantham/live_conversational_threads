@@ -16,6 +16,7 @@ import { M5TailnetLiveSession } from '../services/cloud/m5TailnetLiveSession.js'
 import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
+import { mapRecipientNames, mapRecipients, ownKeysOnly, readMapConsent, rememberMapConsent } from '../services/cloud/mapConsent.js';
 import { recordRecordingTiming } from '../services/cloud/recordingTiming.js';
 import { AUDIO_ONLY_SECONDS, durationText } from '../services/cloud/recordingLimits.js';
 import { readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
@@ -258,8 +259,13 @@ export default function SitesNewConversation() {
     const plan = { transcribe, voiceProvider, sonioxFallback, m5Url, m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '' };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
-    if (hasRecordingConsent(recipients)) { void start(plan); return; }
-    setPendingRecording({ ...plan, recipients, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
+    const agreed = hasRecordingConsent(recipients);
+    // The same for who may receive the words for maps, when the order is all the visitor's own keys (mapConsent.js).
+    const words = transcribe && ownKeysOnly(mapRoutes) ? mapRecipients(mapRoutes) : [];
+    const mapQuestion = words.length && readMapConsent(words) === null
+      ? { words, names: mapRecipientNames(mapRoutes, MAP_PROVIDERS) } : null;
+    if (agreed && !mapQuestion) { void start(plan); return; }
+    setPendingRecording({ ...plan, recipients, agreed, mapQuestion, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
   }
 
   // Start can begin a recording without the dialog, so two quick presses must not start two sessions.
@@ -695,6 +701,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); void start(plan); }} />}
+    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} agreed={pendingRecording.agreed} mapRecipients={pendingRecording.mapQuestion?.names} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={maps => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); if (plan.mapQuestion) rememberMapConsent(plan.mapQuestion.words, maps); void start(plan); }} />}
   </main>;
 }

@@ -3581,6 +3581,8 @@ Still open:
 
 ## 2026-11-27 — Live maps start without the permission checkbox when a personal key is set (owner should confirm)
 
+> 2026-12-01: changed on `fix/ask-before-map-words` (draft). No owner ruling was found that made this deliberate. The recording dialog now asks once per set of recipients; see the amendment in `docs/adr/2026-10-03-recording-map-client.md`.
+
 - **What:** in the uncommitted Antigravity batch, `RecordingConversationMap.jsx` treats a configured personal key as consent (`consent = … || (hasPersonalRoute && status.enabled)`) and turns on "Update map while I speak" by itself. The checkbox still reads "I have permission to send these finalized words to …", and it now appears ticked without anyone ticking it. The site-key path is unchanged.
 - **Impact:** confirmed words go to the map provider every 25 s without that explicit step. The recording dialog still asks before capture starts. This was the owner's request ("why are the tangents not forming in real time"), so it is recorded for confirmation and for the next independent review, not reverted.
 - **Next step:** either keep it and reword the checkbox for personal keys, or move the permission into the recording dialog.
@@ -3746,3 +3748,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** `recordUserFlag` (`services/cloud/mapAudit.js`) looks for the node in the top level of `graph_data`. `.threads` files may hold lists inside it (`flattenThreadsGraph` reads both), and then it throws "That node is not in this map.", which `handleFlagNode` in `ThreadsViewer.jsx` swallows. Seen in Chromium while writing a test for something else.
 - **Impact:** "Flag misfiled" and "Flag irrelevant" look as if they worked; nothing is recorded or said. Maps this Site generates are flat.
 - **Next step:** look in the flattened graph, and show a message when the flag cannot be recorded.
+
+## 2026-12-01 — Live checks send the transcript to the own-key providers without naming or asking them (OPEN, owner decision)
+
+- **What:** in `SitesNewConversation.jsx`, switching on contradictions or assumptions posts the whole transcript, and switching on facts posts the claims, to every map provider in the order that uses the visitor's own key. The switch names no provider, and an answer of no to maps does not reach it. Found by the review of `fix/ask-before-map-words`, reproduced in a unit test; the code is older.
+- **Impact:** words of other people go to a company nobody agreed to. It takes a deliberate press, but of a button that says nothing about sending. The Privacy page and the Site README now say it.
+- **Next step:** ask there as for maps, or let the switch follow the answer for maps. Drafts #309 and #313 work on the same code.
