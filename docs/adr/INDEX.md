@@ -76,3 +76,4 @@ Last updated: 2026-09-01 (stable per-user runtime data in ADR-068)
 | [2026-11-28](2026-11-28-main-is-the-only-integration-branch.md) | main is the only integration branch, and the Site is published only from main | 2026-11-28 | Proposed |
 | [2026-11-30](2026-11-30-m5-first-on-the-tailnet.md) | The M5 is the default speech engine on any device on the tailnet | 2026-11-30 | Proposed |
 | [2026-11-30](2026-11-30-file-imports-without-soniox.md) | Imported audio files never go to Soniox, and may be up to 4 hours long | 2026-11-30 | Proposed |
+| [2026-12-01](2026-12-01-reopen-keeps-edited-copy.md) | Opening a map again never replaces an edited copy without asking | 2026-12-01 | Proposed |

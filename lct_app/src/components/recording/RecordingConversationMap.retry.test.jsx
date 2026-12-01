@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RecordingConversationMap from './RecordingConversationMap.jsx';
 import { liveMapHeartbeat } from './liveMapHeartbeatModel.js';
+import { rememberMapConsent } from '../../services/cloud/mapConsent.js';
 import { SitesRuntimeContext } from '../../contexts/SitesRuntimeContext';
 import { createRecordingThreads } from '../../services/cloud/recordingThreads.js';
 
@@ -43,7 +44,7 @@ async function render(next = {}, value = current) {
 async function mount(value = own, next = {}) { await render(next, value); await tick(50); }
 
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); vi.useFakeTimers();
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); rememberMapConsent(['anthropic'], true); vi.useFakeTimers();
   sent = []; replies = []; health = []; schedule = undefined;
   props = { source: source(), saving: false, liveActive: true, onPrivateSave() {}, onGeneratingChange() {},
     onScheduleChange: value => { schedule = value; }, onHealthChange: value => health.push(value) };
@@ -270,6 +271,7 @@ describe('nothing is asked for again', () => {
   it('when the user pressed the button with automatic updates off', async () => {
     replies = [bad];
     await mount(own, { liveActive: false });
+    await act(async () => box('I have permission').click()); // one request: not ticked beforehand
     await act(async () => button('Generate conversation map').click());
     await tick(60_000);
     expect(sent).toHaveLength(1);
@@ -318,5 +320,36 @@ describe('nothing is asked for again', () => {
     await tick(20_000);
     expect(sent.filter(call => call.text.endsWith('Another one.'))).toHaveLength(3);
     expect(automatic().checked).toBe(true);
+  });
+});
+
+// tests/intent/map-words-permission.md: a retry is a sending like any other, so it needs the yes when it goes out.
+describe('a retry and the yes to the recipients', () => {
+  const hold = () => { let answer; replies = [() => new Promise(resolve => { answer = () => resolve(bad()); })]; return () => act(async () => answer()); };
+  it.each([
+    ['unticked while the map is made', async () => act(async () => box('I have permission').click())],
+    ['taken back in another tab while the map is made', async () => rememberMapConsent(['anthropic'], false)],
+  ])('%s: the badly formed answer is not asked again', async (_, change) => {
+    const answer = hold(); await mount(); await tick(1_500); expect(sent).toHaveLength(1);
+    await change(); await answer(); await tick(60_000);
+    expect(sent).toHaveLength(1);
+  });
+  it.each([
+    ['unticked', async () => act(async () => box('I have permission').click())],
+    ['taken back in another tab', async () => rememberMapConsent(['anthropic'], false)],
+    ['other recipients', async () => { rememberMapConsent(['anthropic', 'gemini'], true); await render({}, runtime([step('claude-test'), { backend: 'gemini', model: 'g' }], { anthropic: 'synthetic', gemini: 'synthetic' })); }],
+  ])('a promised retry is not sent after: %s', async (_, change) => {
+    const answer = hold(); await mount(); await tick(1_500); await answer();
+    await change(); await tick(60_000);
+    expect(sent).toHaveLength(1);
+  });
+  it('a retry promised before a stop with a gap needs the yes too', async () => {
+    const answer = hold(); await mount(); await tick(1_500); await answer();
+    rememberMapConsent(['anthropic'], false); await render({ liveActive: false, source: source('', { complete: false }) }); await tick(60_000);
+    expect(sent).toHaveLength(1);
+  });
+  it('control: the promised retry is sent when the yes still stands', async () => {
+    const answer = hold(); await mount(); await tick(1_500); await answer(); await tick(6_000);
+    expect(sent).toHaveLength(2);
   });
 });

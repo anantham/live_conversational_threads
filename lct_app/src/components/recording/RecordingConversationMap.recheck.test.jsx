@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mapRecipients, rememberMapConsent } from '../../services/cloud/mapConsent.js';
 import RecordingConversationMap from './RecordingConversationMap.jsx';
 import { SitesRuntimeContext } from '../../contexts/SitesRuntimeContext';
 import { createRecordingThreads } from '../../services/cloud/recordingThreads.js';
@@ -38,7 +39,7 @@ async function mount(runtime = own, props = {}) { await act(async () => root.ren
 const show = value => act(async () => { visibility = value; document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(20); });
 
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); schedule = undefined; visibility = 'visible';
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; localStorage.clear(); rememberMapConsent(mapRecipients([{ backend: 'anthropic' }]), true); schedule = undefined; visibility = 'visible';
   vi.useFakeTimers();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
