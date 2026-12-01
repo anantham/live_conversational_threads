@@ -292,7 +292,7 @@ export default function SitesNewConversation() {
       onStage: value => { if (alive.current && session.current === m5) { setActivity(value); archive.update({ stage: value.stage }); if (value.stage === 'stopped' && recoverableError.current) { const cleared = recoverableError.current; recoverableError.current = ''; setError(current => current === cleared ? '' : current); setVoiceHealth(current => current?.ok === false && current.detail === cleared ? null : current); } } },
       onAudio: value => { if (alive.current && session.current === m5) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
       onAudioChunk: chunk => { if (alive.current && session.current === m5) archive.append(chunk); },
-      onTranscript: value => { if (alive.current && session.current === m5) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } } },
+      onTranscript: value => { if (alive.current && session.current === m5) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } } },
       onMetrics: metrics => { if (alive.current && session.current === m5) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
       onMicStream: value => { if (alive.current && session.current === m5) setMicStream(value); },
       onFailure: failure => { if (alive.current && session.current === m5) { recoverableError.current = failure.recoverable ? failure.message : ''; setError(failure.message); setVoiceHealth({ service: 'm5_tailnet', ok: false, at: Date.now(), detail: failure.message }); } },
@@ -458,12 +458,19 @@ export default function SitesNewConversation() {
       }
       currentText += token.text || '';
     }
-    const excerpt = (currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const provisional = transcript.partialTokens.at(-1);
+    const anchor = provisional || tokens.at(-1);
+    const excerpt = (provisional?.text?.trim() || currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const audioMs = Number.isFinite(anchor?.startMs)
+      ? Math.round((anchor.startMs + (anchor.endMs ?? anchor.startMs)) / 2)
+      : activity?.stage === 'recording' ? Math.max(0, Date.now() - activity.startedAt + (activity.elapsedOffsetMs || 0)) : null;
+    const speaker = anchor?.speaker || currentSpeaker || '';
+    const shownSpeaker = anchor?.displaySpeaker || displaySpeaker;
     setThoughtPins(prev => [
       ...prev,
-      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, speaker: currentSpeaker || '', displaySpeaker, excerpt, status: 'open', at: Date.now() },
+      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, audioMs, speaker, displaySpeaker: shownSpeaker, excerpt, status: 'open', at: Date.now() },
     ]);
-  }, [transcript.finalTokens, transcript.partialText]);
+  }, [transcript.finalTokens, transcript.partialTokens, transcript.partialText, activity]);
   const removePin = useCallback(pinId => setThoughtPins(prev => prev.filter(p => p.id !== pinId)), []);
   const setPinStatus = useCallback((pinId, status) => {
     setThoughtPins(prev => prev.map(p => (p.id === pinId ? { ...p, status } : p)));

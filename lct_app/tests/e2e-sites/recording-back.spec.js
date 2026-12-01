@@ -72,10 +72,10 @@ test('Back asks after Stop when the recording is not being saved', async ({ page
 
 // A stand-in for the M5 speech server, with the fake microphone. Each 6 s slice is answered with its own words,
 // so a lost, repeated or reordered slice shows in the transcript.
-async function recordOnM5(page, answer, { refuse = null } = {}) {
+async function recordOnM5(page, answer, { refuse = null, pcm = false } = {}) {
   // The map panel asks this once there are words. No shared map making: this test is about the recording.
   const site = await mockSiteApi(page, { '/api/cloud/map/status': { body: { enabled: false, available: false } } });
-  const slices = [];
+  const slices = [], wavSizes = [];
   const cors = { 'access-control-allow-origin': '*' };
   // Added after siteApi.js's own route, so it is asked first. Anything else still reaches that one, which refuses it.
   await page.route(url => url.hostname.endsWith('.ts.net'), async route => {
@@ -84,7 +84,13 @@ async function recordOnM5(page, answer, { refuse = null } = {}) {
       return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ status: 'healthy', engine: 'stand-in' }) });
     }
     if (request.method() !== 'POST' || pathname !== '/v1/audio/transcriptions') return route.fallback();
-    const number = Number(/filename="slice-(\d+)\./.exec(request.postDataBuffer().toString('latin1'))[1]);
+    const body = request.postDataBuffer();
+    const file = /filename="(slice|window)-(\d+)\.(\w+)"/.exec(body.toString('latin1'));
+    const number = Number(file?.[2]);
+    if (file?.[1] === 'window') {
+      const wav = body.indexOf('RIFF');
+      wavSizes.push(wav < 0 || body.toString('ascii', wav + 8, wav + 12) !== 'WAVE' ? null : body.readUInt32LE(wav + 40));
+    }
     slices.push(number);
     // FluidAudio's own words for a slice under 300 ms, whatever its real length: what the page does with them is the test.
     if (number === refuse) {
@@ -92,17 +98,30 @@ async function recordOnM5(page, answer, { refuse = null } = {}) {
     }
     return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 5, text: `Words of slice ${number}.`, speaker: 'SPEAKER_00' }] }) });
   });
-  await page.addInitScript(() => {
-    localStorage.setItem('lct.conversation_retention.v1', 'ephemeral');
+  await page.addInitScript(pcm => {
+    localStorage.setItem('lct.conversation_retention.v1', pcm ? 'local' : 'ephemeral');
+    if (!pcm) {
+      // These cases exercise the independent compressed-slice fallback and its short-clip refusal rules.
+      window.AudioContext = undefined;
+      window.webkitAudioContext = undefined;
+    }
     const devices = navigator.mediaDevices, open = devices.getUserMedia.bind(devices);
     window.__tracks = [];
+    window.__recordings = [];
     // window.__when[n] runs when slice n starts recording: a press timed from a test would be too late or too early.
     window.__when = {};
-    let started = 0;
     const start = MediaRecorder.prototype.start;
-    MediaRecorder.prototype.start = function (...given) { start.apply(this, given); started += 1; window.__when[started]?.(); };
-    devices.getUserMedia = async wanted => { const stream = await open(wanted); window.__tracks.push(...stream.getTracks()); return stream; };
-  });
+    MediaRecorder.prototype.start = function (...given) {
+      start.apply(this, given);
+      window.__recordings.push(given);
+      window.__when[window.__recordings.length]?.();
+    };
+    devices.getUserMedia = async wanted => {
+      const stream = await open(wanted);
+      window.__tracks.push(...stream.getTracks());
+      return stream;
+    };
+  }, pcm);
   const asked = [];
   page.on('dialog', async dialog => {
     asked.push(dialog.type());
@@ -121,7 +140,7 @@ async function recordOnM5(page, answer, { refuse = null } = {}) {
   await consent.getByRole('button', { name: 'Start transcription' }).click();
   await expect(page.getByText('Recording with live M5 Tailnet transcription.')).toHaveCount(1, { timeout: 10_000 });
   await page.locator('main').evaluate(element => { element.dataset.sameRecording = 'yes'; });
-  return { site, asked, slices };
+  return { site, asked, slices, wavSizes };
 }
 
 const microphones = page => page.evaluate(() => window.__tracks.map(track => track.readyState));
@@ -181,6 +200,31 @@ test('an M5 live recording: declining Back keeps the microphone and every slice;
   await expect(page).toHaveURL(url => url.pathname === '/');
   await expect.poll(() => microphones(page)).toEqual(['ended', 'ended', 'ended']); // the address changes before the page goes
   expect(asked).toEqual(Array(6).fill('confirm'));
+  await site.expectClean();
+});
+
+test('M5 PCM sends WAV windows, keeps one playable archive, and reopens it from local storage', async ({ page }) => {
+  test.setTimeout(60_000);
+  const { site, slices, wavSizes } = await recordOnM5(page, () => false, { pcm: true });
+  await expect.poll(() => wavSizes.length, { timeout: 24_000 }).toBeGreaterThanOrEqual(2);
+  expect(wavSizes.slice(0, 2)).toEqual([224000, 224000]);
+  expect(slices.slice(0, 2)).toEqual([1, 2]);
+  expect(await page.evaluate(() => window.__recordings)).toEqual([[1000]]);
+  await stop(page).click();
+  await finished(page);
+  await expect.poll(() => microphones(page)).toEqual(['ended']);
+  await expect.poll(() => sliceWords(page)).toEqual(expect.arrayContaining([1, 2]));
+  await expect(page).toHaveURL(/\/new\?local=/);
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await expect(page.getByText('Saved on this device', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect.poll(() => sliceWords(page)).toEqual(expect.arrayContaining([1, 2]));
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Files & export' }).click();
+  const archive = page.getByRole('region', { name: 'Recorded audio', exact: true });
+  await expect(archive.locator('audio')).toHaveCount(1);
+  await expect.poll(() => archive.locator('audio').evaluate(el => el.readyState)).toBeGreaterThan(0);
   await site.expectClean();
 });
 

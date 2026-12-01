@@ -1,7 +1,7 @@
 // Test intent:
-// - Checks the server's /health, then records the microphone in self-contained ~6 s slices and uploads
-//   each slice to the configured HTTPS *.ts.net speech server, appending the returned passages with
-//   their times shifted by the slice's position in the recording.
+// - Checks /health and records one playable archive per uninterrupted microphone capture. A parallel PCM
+//   tap uploads standalone overlapping windows, or the existing independently decoded slices on a
+//   browser without a running PCM tap. Upload timestamps are relative to the saved audio.
 // - Every way of ending reaches a terminal stage the page can act on: a failed health check or a refused
 //   microphone emits 'error'; Stop before anything is recorded cancels; Stop, Pause and Resume in any
 //   order never leave a microphone open behind the session's back.
@@ -35,8 +35,10 @@
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
+import { PCM_HOP_MS, PCM_WINDOW_MS, PcmWindowBuffer, reconcileWindowPassages } from './pcmWindowBuffer.js';
 
-const DEFAULT_SLICE_MS = 6000;
+const MAX_PENDING_PCM_WINDOWS = 8;
+const ARCHIVE_CHUNK_MS = 1000;
 const DEFAULT_SLICE_TIMEOUT_MS = 60_000;
 // How long to wait for a recorder's final data after asking it to stop.
 const RECORDER_STOP_MS = 5000;
@@ -108,7 +110,7 @@ export class M5TailnetLiveSession {
     url = DEFAULT_M5_TAILNET_URL,
     token = '',
     diarize = true,
-    sliceMs = DEFAULT_SLICE_MS,
+    sliceMs = PCM_HOP_MS,
     sliceTimeoutMs = DEFAULT_SLICE_TIMEOUT_MS,
     onStage,
     onAudio,
@@ -140,7 +142,11 @@ export class M5TailnetLiveSession {
     this.sliceNumber = 0;
     this.mimeType = pickMimeType();
     this.segments = [];
-    this.finalTokens = [];
+    this.legacyTokens = [];
+    this.pcmTap = null;
+    this.pcmWindows = new Map();
+    this.windowNumber = 0;
+    this.missedWindows = 0;
     this.failedSlices = [];
     // Slices handed to the upload queue and not transcribed yet; those left when the recording finishes are its gaps.
     this.untranscribed = new Set();
@@ -219,9 +225,11 @@ export class M5TailnetLiveSession {
     let recordedMs;
     const offsetMs = this.elapsedOffsetMs, startedAt = Date.now();
     this.slicePending = new Promise(resolve => { finish = resolve; });
+    const pcmTap = this.openPcmTap(offsetMs);
     try {
       recorder = new MediaRecorder(this.stream, this.mimeType ? { mimeType: this.mimeType } : undefined);
     } catch {
+      this.closePcmTap();
       finish();
       this.onFailure?.(new Error('Recording could not continue. The audio recorded up to here is kept.'));
       void this.stop();
@@ -230,7 +238,7 @@ export class M5TailnetLiveSession {
     const mimeType = () => recorder.mimeType || this.mimeType || 'audio/webm';
     recorder.ondataavailable = event => {
       // A recorder that outlived the 5 s wait after Stop belongs to a finished recording; its data is dropped.
-      if (!(event?.data?.size > 0) || this.state === 'stopped' || this.state === 'error') return;
+      if (!(event?.data?.size > 0) || TERMINAL.has(this.state)) return;
       chunks.push(event.data);
       this.onAudioChunk?.({ segment: number, index: chunkIndex++, mimeType: mimeType(), blob: event.data });
     };
@@ -238,45 +246,132 @@ export class M5TailnetLiveSession {
       if (this.recorder === recorder) this.recorder = null;
       finish();
       // Late: the recording already finished without it. Nothing more may change.
-      if (this.state === 'stopped' || this.state === 'error') return;
-      this.elapsedOffsetMs += Math.max(0, Date.now() - startedAt);
+      if (TERMINAL.has(this.state)) return;
+      if (pcmTap && this.pcmTap === pcmTap) this.closePcmTap({ flush: true });
+      const stopEventMs = Math.max(0, Date.now() - startedAt);
+      this.elapsedOffsetMs += pcmTap ? (recordedMs ?? stopEventMs) : stopEventMs;
       if (chunks.length) {
         const blob = new Blob(chunks, { type: mimeType() });
         const slice = { number, blob, mimeType: mimeType(), offsetMs, recordedMs };
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true });
         this.emitAudio(false);
-        if (!this.controller.signal.aborted) {
-          this.untranscribed.add(slice);
-          this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
-        }
+        if (!pcmTap && !this.controller.signal.aborted) this.queueSlice(slice);
       }
       // Only the current slice starts the next one; a late stop from an earlier slice must not add a recorder.
-      if (this.state === 'recording' && this.sliceNumber === number) this.beginSlice();
+      if (this.state === 'recording' && this.sliceNumber === number) {
+        if (pcmTap) void this.stop();
+        else this.beginSlice();
+      }
     };
     this.recorder = recorder;
     this.stopRecorder = () => {
       recordedMs = Math.max(0, Date.now() - startedAt);
       recorder.stop();
     };
+    recorder.onerror = () => {
+      if (this.state !== 'recording') return;
+      this.onFailure?.(new Error('Recording stopped unexpectedly. The audio recorded up to here is kept.'));
+      void this.stop();
+    };
     try {
-      recorder.start();
+      if (pcmTap) recorder.start(ARCHIVE_CHUNK_MS);
+      else recorder.start();
     } catch {
+      this.closePcmTap();
       this.recorder = null;
       finish();
       this.onFailure?.(new Error('Recording could not continue. The audio recorded up to here is kept.'));
       void this.stop();
       return;
     }
+    if (pcmTap) return;
     clearTimeout(this.sliceTimer);
     this.sliceTimer = setTimeout(() => {
       if (this.recorder === recorder && recorder.state === 'recording') recorder.stop();
     }, this.sliceMs);
   }
 
+  openPcmTap(offsetMs) {
+    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (typeof AudioCtx !== 'function') return null;
+    const tap = { offsetMs };
+    this.pcmTap = tap;
+    try {
+      tap.context = new AudioCtx();
+      // Preserve legacy recording where Web Audio is blocked by autoplay or unavailable.
+      if (tap.context.state !== 'running') throw new Error('Web Audio is unavailable.');
+      tap.buffer = new PcmWindowBuffer({
+        sourceRate: tap.context.sampleRate, windowMs: this.sliceMs + PCM_WINDOW_MS - PCM_HOP_MS, hopMs: this.sliceMs,
+      });
+      tap.source = tap.context.createMediaStreamSource(this.stream);
+      tap.processor = tap.context.createScriptProcessor(1024, 1, 1);
+      tap.processor.onaudioprocess = event => {
+        if (this.pcmTap !== tap || this.state !== 'recording') return;
+        const input = event.inputBuffer.getChannelData(0);
+        for (const window of tap.buffer.push(input)) this.queuePcmWindow(window, offsetMs);
+      };
+      tap.context.onstatechange = () => {
+        if (this.pcmTap !== tap || this.state !== 'recording' || tap.context.state === 'running') return;
+        this.missedWindows += 1;
+        this.closePcmTap({ flush: true });
+        const error = new Error('Live PCM transcription stopped. Your audio is still recording.');
+        error.recoverable = true;
+        this.onFailure?.(error);
+      };
+      // ScriptProcessor must be connected to run. Its output is silence, so the microphone is never played back.
+      tap.source.connect(tap.processor);
+      tap.processor.connect(tap.context.destination);
+      return tap;
+    } catch {
+      this.closePcmTap();
+      return null;
+    }
+  }
+
+  closePcmTap({ flush = false } = {}) {
+    const tap = this.pcmTap;
+    if (!tap) return;
+    this.pcmTap = null;
+    if (tap.context) tap.context.onstatechange = null;
+    if (tap.processor) tap.processor.onaudioprocess = null;
+    if (flush) {
+      const tail = tap.buffer?.flush();
+      if (tail) this.queuePcmWindow(tail, tap.offsetMs);
+    }
+    try { tap.source?.disconnect(); } catch { /* already disconnected */ }
+    try { tap.processor?.disconnect(); } catch { /* already disconnected */ }
+    try { void tap.context?.close()?.catch(() => {}); } catch { /* already closed */ }
+  }
+
+  queueSlice(slice) {
+    this.untranscribed.add(slice);
+    this.uploadQueue = this.uploadQueue.then(() => this.transcribeSlice(slice));
+  }
+
+  queuePcmWindow(window, base) {
+    const slice = {
+      number: ++this.windowNumber,
+      offsetMs: base + window.startMs,
+      cutoffMs: base + window.cutoffMs,
+      recordedMs: window.endMs - window.startMs,
+      mimeType: 'audio/wav',
+      blob: window.blob,
+      pcm: true,
+    };
+    if (!slice.blob) return;
+    // Keep the full archive even if the speech server cannot keep up with the uncompressed windows.
+    if (this.untranscribed.size >= MAX_PENDING_PCM_WINDOWS) {
+      this.missedWindows += 1;
+      return;
+    }
+    this.queueSlice(slice);
+  }
+
   /** Stops the current slice, if any, and waits until its audio has been handed over. */
   async closeSlice() {
     clearTimeout(this.sliceTimer);
     this.sliceTimer = null;
+    this.closePcmTap({ flush: true });
     const pending = this.slicePending;
     if (this.recorder?.state === 'recording') {
       try { this.stopRecorder(); } catch { /* already stopping */ }
@@ -295,7 +390,8 @@ export class M5TailnetLiveSession {
     const timer = setTimeout(() => { timedOut = true; request.abort(); }, this.sliceTimeoutMs);
     try {
       const form = new FormData();
-      form.append('file', slice.blob, `slice-${slice.number}.${extensionForMime(slice.mimeType)}`);
+      const filename = slice.pcm ? `window-${slice.number}.wav` : `slice-${slice.number}.${extensionForMime(slice.mimeType)}`;
+      form.append('file', slice.blob, filename);
       form.append('response_format', 'verbose_json');
       form.append('live_slice', 'true');
       if (this.diarize) {
@@ -330,10 +426,11 @@ export class M5TailnetLiveSession {
       });
       this.onMetrics?.({
         provider: 'm5_tailnet',
+        ...(typeof payload?._engine === 'string' && payload._engine.length <= 64 ? { engine: payload._engine } : {}),
         ttftMs: this.ttftMs,
         lastLatencyMs: Math.max(0, Date.now() - startedAt),
         chunksCompleted: this.chunksCompleted,
-        audioSeconds: Math.round(this.elapsedOffsetMs / 1000),
+        audioSeconds: Math.round(Math.max(this.elapsedOffsetMs, slice.offsetMs + (slice.recordedMs || 0)) / 1000),
         costUsd: 0,
       });
     } catch (error) {
@@ -353,9 +450,9 @@ export class M5TailnetLiveSession {
   }
 
   addPassages(parsed, slice, { sessionTracked = false, trackingEpoch } = {}) {
-    if (!parsed.length) return;
-    if (this.ttftMs == null) this.ttftMs = Math.max(0, Date.now() - this.recordingStartedAt);
-    let speakerPrefix = `segment-${slice.number}:`;
+    if (!parsed.length && !slice.pcm) return;
+    if (parsed.length && this.ttftMs == null) this.ttftMs = Math.max(0, Date.now() - this.recordingStartedAt);
+    let speakerPrefix = `${slice.pcm ? 'window' : 'segment'}-${slice.number}:`;
     if (sessionTracked && typeof trackingEpoch === 'string' && trackingEpoch.length > 0) {
       // A server restart or expired tracker can reuse numeric IDs for different speakers.
       if (!this.trackingEpochs.has(trackingEpoch)) {
@@ -369,21 +466,29 @@ export class M5TailnetLiveSession {
       // "Not identified" names nobody, so it takes no namespace: it is one marker in every slice and tracker,
       // and the dynamics view recognises it by this exact id.
       speaker: token.speaker && token.speaker !== UNATTRIBUTED_SPEAKER ? `${speakerPrefix}${token.speaker}` : token.speaker,
-      startMs: token.startMs + slice.offsetMs,
-      endMs: token.endMs + slice.offsetMs,
+      startMs: slice.offsetMs + (slice.pcm ? Math.min(token.startMs, slice.recordedMs) : token.startMs),
+      endMs: slice.offsetMs + (slice.pcm ? Math.min(token.endMs, slice.recordedMs) : token.endMs),
     }));
-    // A retried slice can arrive after later ones, so passages are kept in time order. Each passage is a
-    // line of its own.
-    const ordered = [...this.finalTokens, ...shifted].sort((a, b) => a.startMs - b.startMs);
-    this.finalTokens = ordered.map((token, index) => {
+    if (slice.pcm) {
+      this.pcmWindows.set(slice.number, {
+        startMs: slice.offsetMs, cutoffMs: slice.cutoffMs, tokens: shifted,
+      });
+    } else {
+      this.legacyTokens.push(...shifted);
+    }
+    this.emitTranscript();
+  }
+
+  emitTranscript({ final = false } = {}) {
+    const windows = [...this.pcmWindows.entries()].sort(([a], [b]) => a - b).map(([, window]) => window);
+    const { committed, provisional } = reconcileWindowPassages(windows, { final });
+    const finalTokens = [...this.legacyTokens, ...committed].sort((a, b) => a.startMs - b.startMs).map((token, index) => {
       const text = token.text.replace(/^\n/, '');
       return { ...token, text: index ? `\n${text}` : text };
     });
     this.onTranscript?.({
-      finalTokens: this.finalTokens,
-      finalText: this.finalTokens.map(token => token.text).join(''),
-      partialText: '',
-      partialTokens: [],
+      finalTokens, finalText: finalTokens.map(token => token.text).join(''),
+      partialText: provisional.map(token => token.text.trim()).join(' '), partialTokens: provisional,
     });
   }
 
@@ -449,7 +554,8 @@ export class M5TailnetLiveSession {
     if (this.controller.signal.aborted) return;
     // Whatever is still untranscribed is given up: any open request is cancelled, and each such slice is a gap.
     this.uploadController.abort();
-    this.transcriptGaps = this.untranscribed.size;
+    this.transcriptGaps = this.untranscribed.size + this.missedWindows;
+    if (this.pcmWindows.size) this.emitTranscript({ final: true });
     this.state = 'stopped';
     this.emitAudio(true);
     if (this.transcriptGaps) {
@@ -471,6 +577,7 @@ export class M5TailnetLiveSession {
     if (TERMINAL.has(this.state)) return; // a finished recording stays finished
     this.state = 'cancelled';
     this.controller.abort();
+    this.closePcmTap();
     clearTimeout(this.sliceTimer);
     if (this.recorder && this.recorder.state !== 'inactive') {
       try { this.recorder.stop(); } catch { /* ignore */ }
