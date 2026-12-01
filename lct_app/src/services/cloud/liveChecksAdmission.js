@@ -5,11 +5,14 @@
 import { admissionRetryDelays, detailPacing, sleep } from './glanceDetailPipeline.js';
 import { isSharedBudgetBusy, isSharedBudgetRefusal } from './openRouterClient.js';
 
+/** True when pacing, a taken slot or the attempt limit refused the call; the shared budget is not part of this. */
+export const isNotAdmitted = error => error?.status === 429 && error.code === 'attempt_limit';
+
 /**
  * True for a call the Worker says it did not admit: no provider was asked. The Worker's own code decides, never a bare
  * 429, which something in between could send after a call was made and paid for.
  */
-export const isAdmissionRefusal = error => (error?.status === 429 && error.code === 'attempt_limit')
+export const isAdmissionRefusal = error => isNotAdmitted(error)
   || isSharedBudgetBusy(error) || isSharedBudgetRefusal(error);
 
 // Two checks meeting is ordinary and over in about two seconds; a longer wait is worth a word on the page.
