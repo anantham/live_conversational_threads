@@ -254,7 +254,7 @@ test('a save asks what to give when its write runs, not when it was asked for', 
     window.slowOpens([0, 800]); // the edit's write is held up, with the opening already stored
     const source = { sourceName: 'first.threads', driveFileId: 'first-file' };
     let kept = false;
-    const give = () => (kept ? { fallbackSource: source } : source); // as ThreadsViewer.jsx does
+    const give = () => (kept ? { fallbackSource: source } : source);
     const opening = window.library.rememberThreadsArtifact(window.map('opened'), give).then(() => { kept = true; });
     const edit = window.library.rememberThreadsArtifact(window.map('edited'), give);
     await opening;

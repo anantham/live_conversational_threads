@@ -12,7 +12,7 @@ vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
   const { useEffect } = await import('react');
   return { default: function ServiceStatusStub({ onVoiceState, voiceService, watchSoniox }) { useEffect(() => { fixture.report = onVoiceState; if (fixture.voiceState) onVoiceState?.(fixture.voiceState); }, [onVoiceState]); return <div aria-label="Service status" data-voice-service={voiceService} data-watch-soniox={String(Boolean(watchSoniox))} />; } };
 });
-vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => fixture.write?.() }));
+vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async (...args) => fixture.write?.(...args) }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
 vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: class {
   constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); this.cancelled = false; }
@@ -167,7 +167,7 @@ describe('Sites recording page', () => {
     expect(transcriptionSwitch().checked).toBe(true);
     expect(transcriptionSwitch().disabled).toBe(false);
     expect(button('Start session').disabled).toBe(true);
-    expect(container.textContent).toContain('Turn it off in Settings to record audio only.');
+    expect(container.textContent).toContain('Turn it off in Settings to record audio only. Audio only stops by itself after 5 minutes at most.');
     await click('Start session');
     expect(container.querySelector('dialog')).toBeNull();
     expect(fixture.sessions).toHaveLength(0);
@@ -271,7 +271,8 @@ describe('Sites recording page', () => {
     await mount(); await click('Start session');
     const dialog = container.querySelector('dialog');
     expect(dialog.querySelector('#recording-consent-destination').textContent).toBe('Audio stays in this browser. Nothing is sent for transcription.');
-    expect(dialog.getAttribute('aria-describedby')).toBe('recording-consent-destination');
+    expect(dialog.getAttribute('aria-describedby')).toBe('recording-consent-destination recording-consent-limit');
+    expect(dialog.querySelector('#recording-consent-limit').textContent).toBe('The recording stops by itself after at most 5 minutes or 2 MiB of audio.');
     expect(dialog.querySelectorAll('input[type=checkbox]')).toHaveLength(1);
     expect(dialog.querySelector('label').textContent).toBe('I will only record people who have agreed to this.');
     expect(dialog.textContent).toContain('You are asked once in this browser, and again if the destination changes.');
@@ -281,7 +282,7 @@ describe('Sites recording page', () => {
     expect(details.querySelector('summary').textContent).toBe('Limits and storage');
     expect(details.textContent).toContain('5 minutes or 2 MiB');
     expect(details.textContent).toContain('save automatically in this browser');
-    expect([...dialog.querySelectorAll('p')].filter(node => !details.contains(node))).toHaveLength(2);
+    expect([...dialog.querySelectorAll('p')].filter(node => !details.contains(node))).toHaveLength(3);
     expect(dialog.querySelector('a[href="/privacy"]').textContent).toBe('Privacy and data use');
   });
 
@@ -1002,6 +1003,52 @@ describe('Sites recording page', () => {
     await click('Generate another map');
     expect(container.querySelector('#recording-map-json').value).toBe(original);
     expect(generationCalls()).toHaveLength(2); expect(button('Explore map')).toBeTruthy();
+  });
+  // tests/intent/note-to-audio.md
+  it('a note names its speakers as the transcript does, and the mark goes with the recording it was made on', async () => {
+    transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permitMap();
+    await click('Generate conversation map');
+    const history = () => container.querySelector('[aria-label="Transcript history"]');
+    await act(async () => [...history().querySelectorAll('button')].find(b => b.textContent === 'Speaker S1').click());
+    const field = history().querySelector('input');
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Mirela'); field.dispatchEvent(new Event('input', { bubbles: true })); });
+    await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await click('Synthetic recorded moment');
+    const row = container.querySelector('[aria-label="Selected idea"] li');
+    expect(row.textContent).toContain('Mirela');
+    await act(async () => row.querySelector('button').click());
+    expect(history().querySelector('[aria-current="true"]')).not.toBeNull();
+    await click('Stop recording'); vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await record('Record and transcribe', { agreed: true }); await deliverTranscript();
+    expect(history().textContent).toContain('Hello there.');
+    expect(history().querySelector('[aria-current="true"]')).toBeNull();
+  });
+  it('saves with each part where it starts in the transcript', async () => {
+    transcribe = true; let stored; fixture.write = snapshot => { stored = snapshot; return 'r'; };
+    await mount(); await record('Record and transcribe'); await deliverTranscript();
+    await click('Stop recording'); for (let i = 0; i < 100 && !stored?.segments?.length; i++) await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+    expect(stored?.segments).toEqual([{ number: 1, mimeType: 'audio/webm', complete: true, bytes: 15, offsetMs: 0 }]);
+  });
+  it('a note leads to its line in the transcript at any time, and to its audio only while the microphone is off', async () => {
+    transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permitMap();
+    await click('Generate conversation map');
+    const idea = () => container.querySelector('[aria-label="Selected idea"]');
+    const marked = () => [...container.querySelectorAll('[aria-label="Transcript history"] [aria-current="true"]')].map(line => line.textContent);
+    const plays = () => idea().querySelectorAll('[aria-label^="Play from"]').length;
+    await click('Synthetic recorded moment');
+    expect(idea().textContent).toContain('Hello there.');
+    expect(idea().textContent).toContain('Pause or stop to listen: playing now would be recorded.');
+    expect(plays()).toBe(0);
+    expect(marked()).toEqual([]);
+    await click('Collapse transcript');
+    await act(async () => idea().querySelector('li button').click());
+    expect(marked()).toEqual([expect.stringContaining('Hello there.')]);
+    await act(async () => fixture.sessions.at(-1).callbacks.onAudio({ blob: new Blob(['synthetic audio'], { type: 'audio/webm' }), mimeType: 'audio/webm', complete: true }));
+    await click('Pause recording');
+    expect(idea().textContent).not.toContain('Pause or stop to listen');
+    expect(plays()).toBe(1);
+    await click('Resume recording');
+    expect(plays()).toBe(0);
   });
   it('maps finalized words while recording, retains consent on new words, and keeps Pause/Stop available during generation', async () => {
     transcribe = true; generation = true; await mount(); await record('Record and transcribe'); await deliverTranscript(); await permitMap();

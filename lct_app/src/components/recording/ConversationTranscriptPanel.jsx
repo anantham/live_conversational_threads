@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { ChevronDown, ChevronUp, Copy, Maximize2, Minimize2 } from 'lucide-react';
-import { buildTranscriptAnnotations } from './transcriptAnnotations.js';
+import { buildTranscriptAnnotations, resolvePinLineId } from './transcriptAnnotations.js';
 import { speakerLabel } from '../../services/speakerDisplay.js';
 
 function transcriptLines(tokens) {
@@ -9,12 +9,21 @@ function transcriptLines(tokens) {
   for (const token of tokens || []) {
     let line = lines.at(-1);
     if (!line || (token.speaker && token.speaker !== line.speaker) || (line.text.length > 240 && /[.!?]\s*$/.test(line.text))) {
-      line = { id: lines.length, text: '', speaker: token.speaker || line?.speaker, displaySpeaker: token.displaySpeaker, startMs: token.startMs };
+      line = { id: lines.length, text: '', speaker: token.speaker || line?.speaker, displaySpeaker: token.displaySpeaker, startMs: token.startMs, endMs: token.endMs ?? token.startMs };
       lines.push(line);
     }
     line.text += token.text;
+    const end = token.endMs ?? token.startMs;
+    if (Number.isFinite(end) && (!Number.isFinite(line.endMs) || end > line.endMs)) line.endMs = end;
   }
   return lines;
+}
+
+/** The ids of the lines spoken in [start, end) seconds; a line lasts until the next timed one. */
+function linesAt(lines, { start, end }) {
+  const timed = lines.filter(line => Number.isFinite(line.startMs));
+  const from = start * 1000, to = Math.max(Number.isFinite(end) ? end * 1000 : 0, from + 1);
+  return timed.filter((line, i) => line.startMs < to && (timed[i + 1]?.startMs ?? Infinity) > from).map(line => line.id);
 }
 
 const labelClass = 'mr-2 text-xs font-medium text-slate-500';
@@ -102,7 +111,7 @@ function styleForAnnotation(item) {
 
 export default function ConversationTranscriptPanel({
   transcript, status, minimized, onMinimize, fullscreen, onFullscreen, speakerNames, onRenameSpeaker,
-  annotationBundle = null, annotationFlags = null, thoughtPins = [], tools = null,
+  annotationBundle = null, annotationFlags = null, thoughtPins = [], tools = null, locate = null,
 }) {
   const lines = useMemo(() => transcriptLines(transcript.finalTokens), [transcript.finalTokens]);
   const annotationsByLine = useMemo(
@@ -113,7 +122,7 @@ export default function ConversationTranscriptPanel({
     const map = new Map();
     if (!Array.isArray(thoughtPins) || !thoughtPins.length || !lines.length) return map;
     for (const pin of thoughtPins) {
-      const target = lines.some(l => l.id === pin.lineId) ? pin.lineId : lines.at(-1)?.id;
+      const target = resolvePinLineId(pin, lines);
       if (target == null) continue;
       if (!map.has(target)) map.set(target, []);
       map.get(target).push(pin);
@@ -125,6 +134,17 @@ export default function ConversationTranscriptPanel({
   const trackEditing = useRef(open => { editing.current += open ? 1 : -1; setEditors(editing.current); }).current;
   // New words keep arriving while a name is being typed; following them would scroll the field out of view.
   useEffect(() => { if (follow.current && !editing.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [transcript]);
+  // A passage asked for from the map ({ start, end } in seconds, `key` per request): its lines are marked and brought into
+  // view. New words then stop pulling the list down until the reader is back at its end.
+  const located = useMemo(() => new Set(locate ? linesAt(lines, locate) : []), [lines, locate]);
+  const firstLocated = located.size ? Math.min(...located) : null;
+  const shownFor = useRef(null); // each request is brought into view once, not again when the transcript is expanded later
+  useEffect(() => {
+    if (!locate || minimized || firstLocated == null || shownFor.current === locate) return;
+    shownFor.current = locate;
+    follow.current = false;
+    scroll.current?.querySelector(`[data-line="${firstLocated}"]`)?.scrollIntoView?.({ block: 'center' });
+  }, [locate, minimized, firstLocated]);
   async function copy() {
     try { await navigator.clipboard.writeText(transcript.finalText); setCopyStatus('Copied confirmed transcript.'); }
     catch { setCopyStatus('Select the transcript text to copy it.'); }
@@ -159,8 +179,9 @@ export default function ConversationTranscriptPanel({
                   : <span className={labelClass}>{label}</span>}{line.text}</p>;
             })();
         const key = line.speaker ? `${line.id}:${line.speaker}` : String(line.id);
-        if (!notes.length && !linePins.length) return <div key={key} className="mb-3">{paragraph}</div>;
-        return <div key={key} data-transcript-annotated="true" className={`mb-3 space-y-1.5 ${leadStyle}`}>
+        const asked = located.has(line.id), mark = asked ? 'rounded-r-lg border-l-2 border-amber-500 bg-amber-100/70 px-2.5 py-1.5' : '';
+        if (!notes.length && !linePins.length) return <div key={key} data-line={line.id} aria-current={asked ? 'true' : undefined} className={`mb-3 ${mark}`}>{paragraph}</div>;
+        return <div key={key} data-line={line.id} aria-current={asked ? 'true' : undefined} data-transcript-annotated="true" className={`mb-3 space-y-1.5 ${mark || leadStyle}`}>
           {paragraph}
           <div className="space-y-1">
             {linePins.map(pin => (
@@ -195,4 +216,4 @@ export default function ConversationTranscriptPanel({
   </section>;
 }
 ConversationTranscriptPanel.propTypes = { transcript: PropTypes.object.isRequired, status: PropTypes.string, minimized: PropTypes.bool, onMinimize: PropTypes.func.isRequired, fullscreen: PropTypes.bool, onFullscreen: PropTypes.func.isRequired,
-  speakerNames: PropTypes.object, onRenameSpeaker: PropTypes.func, annotationBundle: PropTypes.object, annotationFlags: PropTypes.object, thoughtPins: PropTypes.array, tools: PropTypes.node };
+  speakerNames: PropTypes.object, onRenameSpeaker: PropTypes.func, annotationBundle: PropTypes.object, annotationFlags: PropTypes.object, thoughtPins: PropTypes.array, tools: PropTypes.node, locate: PropTypes.object };

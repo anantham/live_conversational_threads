@@ -97,7 +97,8 @@ export async function readLocalConversation(id) {
     const mimeType = chunks[0].mimeType;
     const blob = new Blob(chunks.map(c => c.blob), { type: mimeType });
     const contiguous = chunks.every((c, i) => c.index === i);
-    return { number, blob, mimeType, complete: Boolean(contiguous && metadata?.complete && metadata.bytes === blob.size) };
+    return { number, blob, mimeType, complete: Boolean(contiguous && metadata?.complete && metadata.bytes === blob.size),
+      ...(Number.isFinite(metadata?.offsetMs) ? { offsetMs: metadata.offsetMs } : {}) };
   });
   return { ...result.record, revision: record.revision ?? record.updatedAt, map, mapUnreadable, audio: segments.length ? { ...segments.at(-1), segments, complete: segments.every(s => s.complete) && (record.segments || []).every(s => grouped.has(s.number)) } : null };
 }

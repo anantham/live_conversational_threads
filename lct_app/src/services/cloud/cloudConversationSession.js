@@ -28,7 +28,7 @@ export class CloudConversationSession {
   async beginSegment() {
     const remaining = Math.floor(this.options.maxSessionSeconds - this.usedMs / 1000);
     if (remaining < (this.options.transcribe ? 15 : 1)) {
-      this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation duration limit reached. Download or save your conversation.' });
+      this.stage({ stage: 'stopped', startedAt: Date.now(), limit: 'time', message: 'Too little of the time limit was left, so this recording was not resumed. Nothing more was recorded.' });
       return;
     }
     const epoch = ++this.epoch, number = ++this.segmentNumber;
@@ -48,7 +48,7 @@ export class CloudConversationSession {
         if (epoch !== this.epoch) return;
         if (value.stage === 'recording') this.captureStarted = Date.now();
         if (value.stage !== 'recording' && this.captureStarted != null) {
-          this.usedMs += Math.max(0, Date.now() - this.captureStarted);
+          this.usedMs += next.recordedMs?.() ?? Math.max(0, Date.now() - this.captureStarted);
           this.captureStarted = null;
         }
         if (value.stage === 'stopped' && this.pauseRequested) value = { ...value, stage: 'paused', message: 'Paused. Microphone off. Resume to continue this conversation.' };
@@ -68,7 +68,7 @@ export class CloudConversationSession {
       onAudioChunk: chunk => { if (epoch === this.epoch) this.callbacks.onAudioChunk?.({ ...chunk, segment: number }); },
       onAudio: audio => {
         if (epoch !== this.epoch) return;
-        this.segments.push({ ...audio, number });
+        this.segments.push({ ...audio, number, offsetMs: offset });
         this.emitAudio();
       },
       onFailure: failure => { if (epoch === this.epoch) this.callbacks.onFailure?.(failure); },
@@ -76,6 +76,8 @@ export class CloudConversationSession {
     this.current = next;
     await next.start({ ...options, maxSessionSeconds: remaining });
   }
+  /** How long the conversation may still be recorded; null before it is. */
+  remainingMs() { return this.current?.remainingMs?.() ?? null; }
   emitAudio() {
     if (!this.segments.length) return;
     this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments] });

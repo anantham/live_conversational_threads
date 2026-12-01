@@ -102,6 +102,10 @@ describe('joining', () => {
     expect(summary(readWebmOpus(bytes))).toEqual([[0, 1], [60, 2], [120, 3], [180, 11], [240, 12], [300, 21]]);
     expect([ms, cutShort, file.type]).toEqual([360, false, 'audio/webm']);
   });
+  it('says where each part begins in the file, an empty part where the next one does', async () => {
+    const one = live(cluster(0, block(0, 1), block(60, 2))), none = live(cluster(0));
+    expect((await join([one, none, one, one])).starts).toEqual([0, 120, 120, 240]);
+  });
   it('copies each packet byte for byte, marked as playable on its own', async () => {
     const { bytes } = await join([part(1, 1), part(2, 1)]);
     expect(readWebmOpus(bytes).packets.map(p => [...p.data])).toEqual([packet(1), packet(2)]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTranscriptAnnotations, countLiveCheckCategories } from './transcriptAnnotations.js';
+import { buildTranscriptAnnotations, countLiveCheckCategories, resolvePinLineId } from './transcriptAnnotations.js';
 
 describe('transcriptAnnotations', () => {
   const lines = [
@@ -91,5 +91,18 @@ describe('transcriptAnnotations', () => {
       expect.objectContaining({ stance: 'disagreement', badge: 'Disagreement crux', text: 'Pushback on quiet hours.' }),
       expect.objectContaining({ kind: 'assumption', text: 'Shared predictability matters more than spontaneity.' }),
     ]));
+  });
+});
+
+describe('recording-time pins', () => {
+  it('stays on the same exchange when a new transcript splits or adds earlier lines', () => {
+    const pin = { lineId: 1, audioMs: 6660, speaker: 'second' };
+    const before = [{ id: 0, startMs: 0, endMs: 5100 }, { id: 1, startMs: 6200, endMs: 7200, speaker: 'second' }];
+    const after = [{ id: 0, startMs: 0, endMs: 500 }, { id: 1, startMs: 1000, endMs: 6250 },
+      { id: 2, startMs: 6300, endMs: 7210, speaker: 'full-file-label' }];
+    expect(resolvePinLineId(pin, before)).toBe(1);
+    expect(resolvePinLineId(pin, after)).toBe(2);
+    expect(resolvePinLineId({ audioMs: 9500, lineId: 1 }, after)).toBeNull();
+    expect(resolvePinLineId({ lineId: 1 }, after)).toBe(1);
   });
 });

@@ -10,7 +10,7 @@ const context = vi.hoisted(() => ({ state: null, params: {}, pathname: '/view', 
 vi.mock('react-router-dom', () => ({ useNavigate: () => context.navigate, useParams: () => context.params, useLocation: () => ({ pathname: context.pathname, search: '', state: context.state }), Link: 'a' }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => context.compact }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: async () => ({ id: 'remembered' }), getThreadsLibraryRecord: async () => null, getThreadsLibraryRecordByDriveFileId: async () => null }));
+vi.mock('../services/threadsLibraryStore', () => ({ openThreadsArtifact: async bundle => ({ outcome: 'new', edited: false, record: { id: 'remembered', bundle } }), rememberThreadsArtifact: async () => ({ id: 'remembered' }), getThreadsLibraryRecord: async () => null, getThreadsLibraryRecordByDriveFileId: async () => null }));
 vi.mock('../services/cloud/localConversationStore', () => ({ readLocalConversation: id => context.store(id) }));
 vi.mock('../components/MinimalGraph', () => ({ default: () => <div data-testid="graph" /> }));
 vi.mock('../components/MinimalLegend', () => ({ default: () => null }));

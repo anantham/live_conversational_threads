@@ -24,7 +24,7 @@ vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
   ...(await importOriginal()), extractEpistemicMap: (...args) => spies.extract(...args) }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => false }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (...args) => spies.remember(...args),
+vi.mock('../services/threadsLibraryStore', () => ({ openThreadsArtifact: async bundle => ({ outcome: 'new', edited: false, record: { id: 'fixture-saved', bundle } }), rememberThreadsArtifact: (...args) => spies.remember(...args),
   getThreadsLibraryRecord: async () => null, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: () => {} }));
 vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ onRunEpistemic }) => <button type="button" onClick={() => onRunEpistemic()}>stub lenses</button> }));
