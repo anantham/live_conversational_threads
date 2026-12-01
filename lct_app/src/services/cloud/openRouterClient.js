@@ -40,6 +40,12 @@ const BUDGET_STATUS = { budget_limit: 429, budget_invalid: 503, budget_unavailab
 export const isSharedBudgetRefusal = error => Object.hasOwn(budgetRefusals, error?.code ?? '');
 /** True for an error that says the shared budget is held by requests in progress: nothing was sent or counted, and waiting helps. */
 export const isSharedBudgetBusy = error => error?.code === 'budget_busy';
+// The model answered in full, and what it answered broke a rule of the map. Not here: refusals, replies cut off or
+// too large, and errors in the reply's envelope, which the same request would most likely meet again.
+const BADLY_FORMED_STAGES = new Set(['content_json', 'required_shape', 'graph_shape', 'metadata', 'node_shape', 'node_evidence', 'node_excerpt',
+  'node_speaker', 'node_provenance', 'memberships', 'hierarchy', 'edges', 'threads', 'bundle_validation', 'bundle_json']);
+/** True when the model answered with a badly formed map: it was paid for, and asking again may well work. */
+export const isBadlyFormedMap = error => error?.code === 'invalid_completion' && !error.stopReason && BADLY_FORMED_STAGES.has(error.validationStage);
 /**
  * Why a checked status cannot be used now: 'budget' (the Site's shared budget is reached or paused),
  * 'capacity' (the attempt limit or a request in progress), or null when it can be used or is not set up.

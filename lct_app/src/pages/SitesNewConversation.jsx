@@ -2,7 +2,7 @@ import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { decideLiveChecks, nextLiveChecksFailure, shouldStopLiveChecksRun, standingLiveChecksFailure, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
-import { withEpistemic } from '../services/cloud/bundleFieldMerge.js';
+import { withCarriedFindings, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
@@ -118,7 +118,7 @@ export default function SitesNewConversation() {
   const [liveContradictions, setLiveContradictions] = useState(false), [liveAssumptions, setLiveAssumptions] = useState(false), [liveFactCheck, setLiveFactCheck] = useState(false);
   const [liveChecksStatus, setLiveChecksStatus] = useState({ epistemicRunning: false, factCheckRunning: false, error: '' });
   const [thoughtPins, setThoughtPins] = useState([]);
-  const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), lastCheckedTranscriptLen = useRef(-1);
+  const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), verifiedClaims = useRef(new Map()), lastCheckedTranscriptLen = useRef(-1);
   // The live-checks run in flight (its controller, transcript length and what it checks), the length whose
   // analysis last failed, and the latest map, which a run's results are merged onto.
   const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
@@ -134,7 +134,7 @@ export default function SitesNewConversation() {
     showAssumptions: liveAssumptions,
     showFactChecks: liveFactCheck,
   }), [liveContradictions, liveAssumptions, liveFactCheck]);
-  const mapReady = useCallback(bundle => { const named = withSpeakerNames(bundle, speakerNamesNow.current); setMap(named); archive.update({ map: named }); setNotice(''); }, [archive.update]);
+  const mapReady = useCallback(bundle => { const named = withCarriedFindings(latestMap.current, withSpeakerNames(bundle, speakerNamesNow.current)); latestMap.current = named; setMap(named); archive.update({ map: named }); setNotice(''); }, [archive.update]);
   const renameSpeaker = useCallback((speakerId, name) => {
     speakerNamesNow.current = { ...speakerNamesNow.current, [speakerId]: name };
     setSpeakerNames(speakerNamesNow.current);
@@ -149,6 +149,10 @@ export default function SitesNewConversation() {
   // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
   const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
   const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
+  // While a saved recording is being read, panels open from the top bar only. Opening one, even to close it
+  // again, is the person's choice, and reading keeps it.
+  const panelChosen = useRef(false);
+  const choosePanel = useCallback(next => { panelChosen.current = true; setPanel(next); }, []);
 
   useEffect(() => {
     // Route updates during Start must not reload the prior saved recording over a new session.
@@ -159,8 +163,11 @@ export default function SitesNewConversation() {
       if (!value) throw new Error('This conversation is not saved in this browser.');
       setRecording(value.recording); setTranscript(value.transcript); setMap(value.map); setAudio(value.audio);
       speakerNamesNow.current = { ...Object.fromEntries(buildSpeakerDisplayNames(value.map)), ...savedSpeakerNames(value.speakerNames) }; setSpeakerNames(speakerNamesNow.current);
-      setActivity({ stage: value.stage === 'stopped' ? 'stopped' : 'recovered', startedAt: value.updatedAt, message: 'Opened from this device. Your microphone is off.' });
+      // Announced, not drawn (owner, 2026-11-30). Start shows that nothing records.
+      setActivity({ stage: value.stage === 'stopped' ? 'stopped' : 'recovered', startedAt: value.updatedAt, message: 'Opened from this device. Your microphone is off.', quiet: true });
       archive.restored(value);
+      // Audio only, or cut off before its first word: the canvas would look like a new page, so open what there is.
+      if (value.audio && !value.map && !value.transcript.finalTokens.length && !value.transcript.partialText && !panelChosen.current) setPanel('files');
       if (value.mapUnreadable) setNotice('Your audio and transcript are available. This saved map could not be read; its stored copy has not been changed. You can generate another map.');
     }).catch(failure => { if (!cancelled) setError(failure.message); }).finally(() => { if (!cancelled) setRestoring(false); });
     return () => { cancelled = true; };
@@ -277,7 +284,7 @@ export default function SitesNewConversation() {
     if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
     session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
     speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
-    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
+    liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); verifiedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
@@ -538,6 +545,7 @@ export default function SitesNewConversation() {
       checkFallacies: decision.checkFallacies,
       checkFacts: decision.checkFacts,
       checkedClaims: checkedClaims.current,
+      verifications: verifiedClaims.current,
       signal: controller.signal,
       onBundle: enriched => {
         if (!alive.current || controller.signal.aborted) return;
@@ -594,7 +602,7 @@ export default function SitesNewConversation() {
   // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
   const shownVoiceProvider = !settled && activeVoiceProvider ? activeVoiceProvider : liveVoiceProvider;
   return <main onClickCapture={guardNavigation} className="grid h-[100dvh] w-full grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden bg-[#fdfdfb] font-sans text-slate-800">
-    <ConversationNavigation panel={panel} onPanelChange={setPanel} mapUpdating={generating} mapError={mapError}>
+    <ConversationNavigation panel={panel} onPanelChange={choosePanel} mapUpdating={generating} mapError={mapError}>
       {showTranscript && panel !== 'map' && <LiveMapHeartbeat schedule={mapSchedule} finalText={transcript.finalText} onMapNow={() => setMapNowRequest(count => count + 1)} onOpenMap={() => setPanel('map')} />}
     </ConversationNavigation>
     <section aria-label="Conversation canvas" tabIndex={0} className="relative flex min-h-0 flex-col overflow-hidden focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-slate-400">
@@ -602,7 +610,7 @@ export default function SitesNewConversation() {
         {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={archive.preference} onRetry={archive.retry} />}
         {restoring && <p role="status">Opening saved conversation…</p>}
         {!supported && <p className="text-rose-800">This browser needs HTTPS, microphone access and audio-recording support.</p>}
-        {(slowSetup || activity || saving) && <><p role="status" className={recordingNow && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
+        {(slowSetup || activity || saving) && <><p role="status" className={(recordingNow || (activity?.quiet && !slowSetup)) && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
         {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voicePaused ? 'Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.' : voiceLimited ? 'Live transcription is closed for now. It has reached its shared limit. You can still record audio.' : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : 'Live transcription is not available yet. Local recording uses no transcription credits.'}</p>}
         {active && micSilent && <p role="status" className="text-amber-800">No sound is reaching the microphone. Check which input your browser is using.</p>}
       </div>
