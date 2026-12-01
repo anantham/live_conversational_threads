@@ -33,7 +33,7 @@ import { buildSpeakerColorMapForNodes } from "../components/graph/colorModes";
 import { COMPACT_VIEWER_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { useViewerHistory } from "../hooks/useViewerHistory";
 import { buildSpeakerDisplayNames } from "../services/speakerDisplay";
-import { useLocalConversationAudio } from "../hooks/useLocalConversationAudio";
+import { useLocalConversationPlayback } from "../hooks/useLocalConversationAudio";
 import { useSavedAudioDownload } from "../hooks/useSavedAudioDownload";
 import {
   artifactFingerprint,
@@ -203,12 +203,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const hasYouTubeSource = Boolean(bundle && selectYouTubeRef(bundle));
   // A public copy can carry the same conversation id as a recording on this device; its page must not
   // play the owner's private local audio under a "visible to everyone" banner.
-  const localAudioUrl = useLocalConversationAudio(conversationId, !hasYouTubeSource && !publicId);
+  const { url: localAudioUrl, toAudio, toTranscript } = useLocalConversationPlayback(conversationId, !hasYouTubeSource && !publicId);
+  // The player reports its own time; everything else here is in the transcript's.
+  const playedTo = useCallback(seconds => setPlayheadSeconds(seconds == null ? null : toTranscript(seconds)), [toTranscript]);
   // Downloads of the same local audio: only in the view of a map just generated from audio, and only for that
   // conversation. Never for a public or private-cloud copy, nor for a file opened afterwards in this page.
   const [audioConversationId, setAudioConversationId] = useState(null);
   const savedAudio = useSavedAudioDownload(conversationId, ephemeral && conversationId === audioConversationId);
   useEffect(() => { setPlayheadSeconds(null); setAudioSeekRequest(null); }, [conversationId]);
+  const playerSeekRequest = useMemo(() => (audioSeekRequest ? { ...audioSeekRequest, seconds: toAudio(audioSeekRequest.seconds) } : null), [audioSeekRequest, toAudio]);
   const audioSeekHandled = useCallback(() => setAudioSeekRequest(null), []);
   const [readingPath, setReadingPath] = useState({threadId: null, nodeIds: []});
   const sourceSeekHandled = useCallback(() => setSourceSeek(null), []);
@@ -1039,7 +1042,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const namesStayInView = privateMode || ephemeral || Boolean(publicId);
   const renderedViewMode = !compactViewer && viewMode === "cards" ? "graph" : viewMode;
   const renderSourcePanel = (node) => sourceTextSelection || !selectYouTubeRef(bundle)
-    ? <TextSourcePanel bundle={bundle} selection={sourceTextSelection} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} onClose={() => setSourceOpen(false)} sectionMode={textSourceMode} onSectionChange={setTextSourceMode} audioUrl={localAudioUrl} playheadSeconds={playheadSeconds} followPlayhead={followPlayhead} onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)} onPlayheadTimeUpdate={setPlayheadSeconds} audioSeekRequest={audioSeekRequest} onAudioSeekHandled={audioSeekHandled} />
+    ? <TextSourcePanel bundle={bundle} selection={sourceTextSelection} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} onClose={() => setSourceOpen(false)} sectionMode={textSourceMode} onSectionChange={setTextSourceMode} audioUrl={localAudioUrl} playheadSeconds={playheadSeconds} followPlayhead={followPlayhead} onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)} onPlayheadTimeUpdate={playedTo} audioSeekRequest={playerSeekRequest} onAudioSeekHandled={audioSeekHandled} />
     : <YouTubeSourcePanel bundle={bundle} node={node} nodes={flatNodes} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} seekRequest={sourceSeek} onSeekHandled={sourceSeekHandled} onNavigatePassage={seekSourcePassage} recordTimings={!privateMode} onClose={() => setSourceOpen(false)} />;
   const toolbar = <ThreadsViewerToolbar
     viewMode={renderedViewMode} modes={["landscape", "graph", "discussion", ...(compactViewer ? ["cards"] : [])]}
@@ -1190,6 +1193,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           navigationRestoreKey={history.restoreKey}
           onNavigationStateChange={onGraphNavigationChange}
           semanticEdges={bundle.edges}
+          argumentTopology={bundle.argument_topology}
           focusNode={mapTarget}
           focusRequestKey={mapRequest}
           semanticZoom={false}

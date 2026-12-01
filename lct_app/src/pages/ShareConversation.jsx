@@ -324,6 +324,7 @@ export default function ShareConversation() {
         <MinimalGraph
           graphData={graphData}
           semanticEdges={conversationPayload?.edges}
+          argumentTopology={conversationPayload?.argument_topology}
           chunkDict={chunkDict}
           selectedNode={selectedNode}
           setSelectedNode={setSelectedNode}

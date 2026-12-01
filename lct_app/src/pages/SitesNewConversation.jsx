@@ -1,5 +1,6 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
+import { savedPart } from '../services/cloud/playableAudio.js';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { decideLiveChecks, nextLiveChecksFailure, shouldStopLiveChecksRun, standingLiveChecksFailure, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
 import { withCarriedFindings, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
@@ -451,7 +452,7 @@ export default function SitesNewConversation() {
       recorded ||= ['recording', 'stopped'].includes(value.stage);
       if (recorded) keep({ stage: value.stage });
     };
-    const onAudio = value => { if (shown()) setAudio(value); keep({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); };
+    const onAudio = value => { if (shown()) setAudio(value); keep({ segments: value.segments.map(savedPart) }); };
     const onAudioChunk = chunk => { if (mine()) { keep({}); archive.append(chunk); } };
     const onMicStream = value => { if (shown()) setMicStream(value); };
     if (kind === 'm5') {
@@ -461,7 +462,7 @@ export default function SitesNewConversation() {
         ...(from ? { resumeFrom: from } : {}),
         onStage: value => { onStage(value); if (shown() && value.stage === 'stopped') clearRecoverable(); },
         onAudio, onAudioChunk, onMicStream,
-        onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (value.finalTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } },
+        onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (value.finalTokens.length || value.partialTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } },
         onMetrics: metrics => { if (shown()) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
         onFailure: failure => { if (shown()) { recoverableError.current = failure.recoverable ? failure.message : ''; setError(failure.message); setVoiceHealth({ service: 'm5_tailnet', ok: false, at: Date.now(), detail: failure.message }); } },
       });
@@ -497,7 +498,7 @@ export default function SitesNewConversation() {
       speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
       liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); verifiedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
       setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
-      setThoughtPins([]); setSavedPause(null); setElsewhere(false); mapAttempts.current = 0;
+      setThoughtPins([]); setLocate(null); setSavedPause(null); setElsewhere(false); mapAttempts.current = 0;
       const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference, recipients: recordingRecipients(plan),
         ...(mapOrder ? { mapAnswer: { recipientSet: JSON.stringify(mapOrder.recipients), yes: mapOrder.ownKeys && readMapConsent(mapOrder.recipients) === true } } : {}) };
       claim.current?.release(archive.flush());
@@ -671,12 +672,22 @@ export default function SitesNewConversation() {
       }
       currentText += token.text || '';
     }
-    const excerpt = (currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const provisional = transcript.partialTokens.at(-1);
+    const anchor = provisional || tokens.at(-1);
+    const excerpt = (provisional?.text?.trim() || currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const audioMs = Number.isFinite(anchor?.startMs)
+      ? Math.round((anchor.startMs + (anchor.endMs ?? anchor.startMs)) / 2)
+      : activity?.stage === 'recording' ? Math.max(0, Date.now() - activity.startedAt + (activity.elapsedOffsetMs || 0)) : null;
+    const speaker = anchor?.speaker || currentSpeaker || '';
+    const shownSpeaker = anchor?.displaySpeaker || displaySpeaker;
     setThoughtPins(prev => [
       ...prev,
-      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, speaker: currentSpeaker || '', displaySpeaker, excerpt, status: 'open', at: Date.now() },
+      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, audioMs, speaker, displaySpeaker: shownSpeaker, excerpt, status: 'open', at: Date.now() },
     ]);
-  }, [transcript.finalTokens, transcript.partialText]);
+  }, [transcript.finalTokens, transcript.partialTokens, transcript.partialText, activity]);
+  // A passage of a note, found in the transcript. `key`: the same passage can be asked for again.
+  const [locate, setLocate] = useState(null);
+  const showInTranscript = useCallback(passage => { setTranscriptMinimized(false); setLocate({ ...passage, key: Date.now() }); }, []);
   const removePin = useCallback(pinId => setThoughtPins(prev => prev.filter(p => p.id !== pinId)), []);
   const setPinStatus = useCallback((pinId, status) => {
     setThoughtPins(prev => prev.map(p => (p.id === pinId ? { ...p, status } : p)));
@@ -831,8 +842,9 @@ export default function SitesNewConversation() {
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
-      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet />
-      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
+      <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet
+        audio={audio} playbackBlocked={active ? 'Pause or stop to listen: playing now would be recorded.' : ''} onShowInTranscript={showTranscript ? showInTranscript : null} />
+      {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} locate={locate} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
         tools={<LiveChecksBar
           available={personalMapRoutes.length > 0}
           contradictionsOn={liveContradictions}

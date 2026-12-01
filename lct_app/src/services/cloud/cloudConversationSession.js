@@ -106,7 +106,7 @@ export class CloudConversationSession {
       onAudioChunk: chunk => { if (epoch === this.epoch) this.callbacks.onAudioChunk?.({ ...chunk, segment: number }); },
       onAudio: audio => {
         if (epoch !== this.epoch) return;
-        this.segments.push({ ...audio, number });
+        this.segments.push({ ...audio, number, offsetMs: offset });
         this.emitAudio();
       },
       onFailure: failure => { if (epoch === this.epoch) this.callbacks.onFailure?.(failure); },
