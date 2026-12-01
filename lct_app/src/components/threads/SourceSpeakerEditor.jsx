@@ -1,29 +1,19 @@
 import { useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import { mediaOffsetLabel } from "../../services/mediaSeek";
+import { speakersToName } from "../../services/mapSpeakers";
+import { normalizeSpeakerId } from "../../services/speakerDisplay";
 import { validMediaSeconds } from "../../services/youtubeMedia";
 
-const friendlySpeakerName = (speakerId) => {
-  const match = /^SPEAKER_(\d+)$/.exec(speakerId || "");
-  return match ? `Speaker ${Number(match[1]) + 1}` : speakerId || "Unknown speaker";
-};
-
 export default function SourceSpeakerEditor({ bundle, onRenameSpeaker, onSeek, namesStayInView = false }) {
-  const speakers = useMemo(() => {
-    const seen = new Set();
-    return (bundle.utterances || []).filter((utterance) => {
-      const id = utterance.speaker_id;
-      if (!id || id === "UNKNOWN" || seen.has(id)) return false;
-      seen.add(id);
-      return true;
-    });
-  }, [bundle.utterances]);
+  // Ids are the original ones, because renaming needs them; the labels never print one.
+  const speakers = useMemo(() => speakersToName(bundle), [bundle]);
   const [speakerId, setSpeakerId] = useState("");
-  const selectedId = speakers.some(({ speaker_id: id }) => id === speakerId) ? speakerId : speakers[0]?.speaker_id || "";
-  const selectedSpeaker = speakers.find(({ speaker_id: id }) => id === selectedId);
+  const selectedSpeaker = speakers.find(({ id }) => String(id) === speakerId) || speakers[0];
+  const selectedId = selectedSpeaker?.id ?? "";
   const [speakerName, setSpeakerName] = useState("");
   const passages = useMemo(() => (bundle.utterances || [])
-    .filter((utterance) => utterance.speaker_id === selectedId)
+    .filter((utterance) => normalizeSpeakerId(utterance.speaker_id) === normalizeSpeakerId(selectedId))
     .sort((a, b) => a.timestamp_start - b.timestamp_start)
     .slice(0, 3), [bundle.utterances, selectedId]);
 
@@ -46,7 +36,7 @@ export default function SourceSpeakerEditor({ bundle, onRenameSpeaker, onSeek, n
       <label className="block space-y-1">
         <span>Speaker</span>
         <select aria-label="Speaker to name" value={selectedId} onChange={(event) => { setSpeakerId(event.target.value); setSpeakerName(""); }} className="min-h-11 w-full rounded border border-slate-300 bg-white p-2">
-          {speakers.map(({ speaker_id: id, speaker_name: name }) => <option key={id} value={id}>{name || friendlySpeakerName(id)}</option>)}
+          {speakers.map(({ id, label }) => <option key={label} value={id}>{label}</option>)}
         </select>
       </label>
       <form className="space-y-2" onSubmit={(event) => {
@@ -71,7 +61,7 @@ export default function SourceSpeakerEditor({ bundle, onRenameSpeaker, onSeek, n
         </div>)}
       </div>
       <button type="button" className="min-h-11 rounded border border-slate-300 px-3 py-2" onClick={exportReviewedBundle}>Download reviewed .threads</button>
-      {selectedSpeaker?.speaker_name && <span className="sr-only">Current name: {selectedSpeaker.speaker_name}</span>}
+      {passages[0]?.speaker_source === "human_review" && <span className="sr-only">Current name: {passages[0].speaker_name}</span>}
     </div>
   </details>;
 }

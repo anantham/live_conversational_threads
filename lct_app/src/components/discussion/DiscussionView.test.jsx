@@ -60,9 +60,9 @@ describe("Discussion semantic hierarchy", () => {
     expect(host.querySelector('[data-utterance-id="empty"]').textContent).not.toContain("Generated summary");
   });
   it("renders a numeric speaker identifier as a readable label", () => {
-    act(() => root.render(<DiscussionView nodes={[]} utterances={[{ id: "numeric", speaker_id: 42, text: "Synthetic line" }]} />));
+    act(() => root.render(<DiscussionView nodes={[]} utterances={[{ id: "numeric", speaker_id: 42, text: "Synthetic line" }, { id: "other", speaker_id: 41, text: "Synthetic reply" }]} />));
     act(() => host.querySelector("summary").click());
-    expect(host.querySelector('[data-utterance-id="numeric"]').textContent).toContain("42");
+    expect(host.querySelector('[data-utterance-id="numeric"]').textContent).toContain("Speaker 42");
   });
   it("shows speaker identities without a naming form and reflects Source edits", () => {
     const rows = [

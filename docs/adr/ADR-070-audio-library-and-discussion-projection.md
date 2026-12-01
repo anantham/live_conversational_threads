@@ -93,3 +93,14 @@ links opened while viewing a conversation select Discussion at that branch.
 The visible references are reading aids,
 not persistent identifiers; links require recipient access to the artifact.
 No new extraction or per-utterance idea assignment is inferred.
+
+## 2026-12-01 amendment — Only known speakers are shown
+
+A live recording names its speakers per six-second slice (`segment-4:1` is voice 1 of slice 4), so the outline listed
+18 "speakers" and 18 shares for one talk. The owner ruled: show a speaker only for a typed name or at least two voices
+really told apart; otherwise just the time and the words. This applies to every map screen and replaces the readable
+placeholders for voices nobody told apart. `services/mapSpeakers.js` decides it in one place, and screens draw from a
+reading copy. Stored ids do not change: they decide passage boundaries, so changing them would break existing maps.
+Merging ids by the number after the colon was rejected because it states something false.
+Consequences: naming one slice names only that slice. Two voices are still shown as two even if the recognizer was
+wrong about them. Making the recognizer tell voices apart is separate work.

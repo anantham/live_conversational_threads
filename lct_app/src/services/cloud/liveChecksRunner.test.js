@@ -457,3 +457,45 @@ describe('live checks stay bounded', () => {
     expect(standingLiveChecksFailure(null, wants)).toBeNull();
   });
 });
+
+// Test intent (found by a live end-to-end run, 2026-11-30): a map update replaces the map, which starts without findings.
+// What a claim's check found out, already paid for, comes back with the claim; words already analysed whose map has no
+// findings are analysed again, and an analysis that found nothing is not.
+describe('checks survive a new map', () => {
+  const map = words => ({ full_transcript: words, graph_data: [], edges: [] });
+  const analysis = statements => vi.fn(async ({ bundle }) => ({ bundle: { ...bundle, epistemic: { cruxes: [], normative_assumptions: [], factual_claims: statements.map(statement => ({ statement })) } } }));
+  const verifyClaim = () => vi.fn(async text => ({ factCheck: { status: 'contested', summary: text } }));
+  const run = (bundle, extra) => runParallelLiveChecks({ source: { recordingId: 'synthetic' }, bundle, routes: [{ backend: 'openrouter', key: 'k', model: 'm' }],
+    checkFallacies: true, checkFacts: true, intervalMs: 0, ...extra });
+
+  it('gives a claim its earlier check back, unpaid, and checks only the new one', async () => {
+    const session = { checkedClaims: new Set(), verifications: new Map() }, verify = verifyClaim();
+    await run(map('a'), { ...session, runEpistemic: analysis(['Water boils.']), verifyClaim: verify });
+    const second = await run(map('a b'), { ...session, runEpistemic: analysis(['Snow is cold.', 'Water boils.']), verifyClaim: verify });
+    expect(verify.mock.calls.map(([text]) => text)).toEqual(['Water boils.', 'Snow is cold.']);
+    expect(second.bundle.epistemic.factual_claims.map(c => c.external_verification?.summary)).toEqual(['Snow is cold.', 'Water boils.']);
+  });
+
+  it('prefers the check on the map over the remembered one', async () => {
+    const verifications = new Map([['water boils.', { status: 'old' }]]);
+    const bundle = { ...map('a'), epistemic: { factual_claims: [{ statement: 'Water boils.', external_verification: { status: 'newer' } }] } };
+    const result = await run(bundle, { verifications, runEpistemic: analysis(['Water boils.']), verifyClaim: verifyClaim() });
+    expect(result.bundle.epistemic.factual_claims[0].external_verification.status).toBe('newer');
+  });
+
+  it('remembers nothing of a check that failed', async () => {
+    const verifications = new Map();
+    await run(map('a'), { verifications, runEpistemic: analysis(['Water boils.']), verifyClaim: vi.fn(async () => { throw new Error('synthetic'); }) });
+    expect(verifications.size).toBe(0);
+  });
+
+  it('analyses a new map of words already analysed, and not one whose analysis found nothing', () => {
+    const decide = bundle => decideLiveChecks({ wantEpistemic: true, bundle, lastCheckedLength: 1 });
+    expect(decide(map('a'))).toMatchObject({ run: true, checkFallacies: true });
+    expect(decide({ ...map('a'), epistemic: { factual_claims: [] } }).run).toBe(false);
+  });
+
+  it('does not repeat a failed analysis of a map without findings', () => {
+    expect(decideLiveChecks({ wantEpistemic: true, bundle: map('a'), lastCheckedLength: 1, failed: { length: 1, wantEpistemic: true, wantFacts: false } }).run).toBe(false);
+  });
+});
