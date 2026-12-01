@@ -1,3 +1,11 @@
+## 2026-12-01 — Left open by the question before re-transcribing (branch `fix/ask-before-retranscribe`)
+
+- **There is no snapshot or undo (OPEN, the owner's decision).** The calls in `docs/API_DOCUMENTATION.md`, "Calls That Overwrite", delete at once, and an API client is not asked.
+- **Approving a revision does not apply it (OPEN, older).** The recording is transcribed again instead (TODO in `revisions_api.py`).
+- **Approving without a stored recording loses the revision (OPEN, older).** It is marked approved, then the re-transcription is refused (404) and the page does not say so: the call is fire-and-forget, so any failure of it is silent and the page is not reloaded.
+- **An approval and "Re-transcribe" can run at the same time (OPEN, older).** Nothing stops two runs of one conversation.
+- **A re-transcription rewrites the participants (OPEN, older).** The people picked become speaker labels, and "voice clip stays local" goes with them.
+
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
 - **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.

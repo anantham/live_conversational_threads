@@ -1,3 +1,14 @@
+## 2026-12-01 02:57 IST — The app asks before it transcribes a saved conversation again (Claude Code)
+
+Branch `fix/ask-before-retranscribe`, a draft PR. The owner: "Five critical first" (asked by another session); this is the second of the two about the self-hosted app. Only the click: the calls themselves are as before, and a snapshot or undo is the owner's decision.
+
+- **Before.** An icon without words on a saved conversation replaced its words, corrections, names, map and analyses at once. "Approve" on a proposed revision did the same, and said it applied the revised text, which nothing does (`revisions_api.py`).
+- **Now** both ask first (`lct_app/src/pages/confirmRetranscribe.js`) and name what is lost, for approval before anything is sent, so a "no" leaves the revision pending. Both say what they do in words. The question also names two losses found while checking the code: the title, and the people picked for the conversation with their privacy choices (`graph_persistence.persist_graph`).
+- **`docs/API_DOCUMENTATION.md`, "Calls That Overwrite"**: thirteen calls, what each replaces and keeps. Read from the code, not run.
+- **Tests**: `ViewConversation.retranscribe.test.jsx`, 10; of the first 8, 7 fail on the page before. 18 deliberate breaks, all caught. The real page in Chromium, desktop and phone size, with every backend call answered by the test: nothing sent after "no", the same calls as before after "yes". Unit 3,370 of 3,370, Sites browser tests 39 of 39, ESLint 156 problems as on `main`, app build passes. An earlier unit run, with the Mac at a load above 200, had 68 failures in three files; their names were not kept. A second had two, one a timing limit under load and one a port the sandbox refused.
+- **Review.** Codex (`gpt-6.1-terra`) on `3ad019c4`: No-Go, one finding, accepted. The question advised an export as a copy; the exports hold neither the analyses nor the participants' privacy choices. Gemini (quota) and Grok (balance) did not run.
+- **Not tested**: a real backend or database, Safari, Firefox, a real phone.
+
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
 
 Branch `fix/pins-close-and-edit-source` from `main` `6b20ad76`. Owner: "Yes, fix both". Both found by Codex (commit hook) on `01ddf860`, read after #305 was merged.
