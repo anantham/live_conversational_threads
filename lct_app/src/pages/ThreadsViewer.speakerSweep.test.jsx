@@ -137,7 +137,7 @@ const fill = async (selector, value) => {
 
 /** What a person can see or hear on the screen now. `pieces` are the texts that stand alone in their element. */
 const capture = (name, selector) => {
-  const area = selector ? all(selector)[0] : document.body;
+  const area = typeof selector === "string" ? all(selector)[0] : (selector || document.body);
   if (!area) throw new Error(`Not on screen: ${selector}`);
   const elements = [area, ...area.querySelectorAll("*")];
   const spoken = elements.flatMap((el) => ["title", "aria-label", "placeholder"].map((a) => el.getAttribute(a)).filter(Boolean));
@@ -207,7 +207,7 @@ async function walkDesktop(bundle) {
   screens.push(capture("outline", '[aria-label="Discussion"]'));
   expect(screens.at(-1).text).toContain(WORDS[0]);
   await fill("#conversation-search", "garden");
-  screens.push(capture("find", "details:has(#conversation-search)"));
+  screens.push(capture("find", document.querySelector("#conversation-search")?.closest("details")));
   expect(screens.at(-1).text).toMatch(/Text matches · [1-9]/);
   return screens;
 }
