@@ -20,6 +20,12 @@ cleanup() {
   wait 2>/dev/null
   echo "Done."
 }
+# Who may connect: this computer only, unless LCT_LISTEN_ON_NETWORK=1 and tokens are set (scripts/listen_host.py).
+LISTEN_HOST="$("$ROOT_DIR/.venv/bin/python3" "$ROOT_DIR/scripts/listen_host.py")" && [ -n "$LISTEN_HOST" ] || {
+  echo "ERROR: not starting: no address to listen on (see above)." >&2
+  exit 1
+}
+
 trap cleanup EXIT INT TERM
 
 kill_pid_gracefully() {
@@ -113,7 +119,7 @@ echo "==> Backend port: $BACKEND_PORT"
 cd "$ROOT_DIR"
 echo "==> Starting Python backend on :$BACKEND_PORT..."
 .venv/bin/python3 -m uvicorn lct_python_backend.backend:app \
-  --reload --port "$BACKEND_PORT" --host 0.0.0.0 2>&1 &
+  --reload --port "$BACKEND_PORT" --host "$LISTEN_HOST" 2>&1 &
 BACKEND_PID=$!
 
 wait_for_http "backend" "http://localhost:$BACKEND_PORT/api/import/health" 30
@@ -123,7 +129,7 @@ cleanup_port "$FRONTEND_PORT" "frontend"
 cd "$ROOT_DIR/lct_app"
 echo "==> Starting Vite frontend on :$FRONTEND_PORT (proxy → localhost:$BACKEND_PORT)..."
 unset VITE_BACKEND_API_URL VITE_API_URL
-npx vite --host 0.0.0.0 --port "$FRONTEND_PORT" --strictPort 2>&1 &
+npx vite --host "$LISTEN_HOST" --port "$FRONTEND_PORT" --strictPort 2>&1 &
 FRONTEND_PID=$!
 wait_for_http "frontend" "http://localhost:$FRONTEND_PORT" 30
 
