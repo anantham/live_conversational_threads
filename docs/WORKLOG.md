@@ -90,6 +90,15 @@ Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "
 - **Not done.** Not run in a browser. The toolbar over the map title is #300's.
 - **Merged `main` `093dfc4c` (#305, ten PRs).** No text conflicts. One test failed on the combination: #281 asserted that an admission refusal carries no code, and it now carries the Worker's `attempt_limit`. What that test is about (both causes are retried, 2 retries then fail) is unchanged and still passes; its assertion on the code now expects `attempt_limit`. The 33 breaks that still apply were repeated on the combination and all fail a test.
 
+## 2026-12-01 01:04 IST — The lens pass quotes the words it found (branch `fix/lens-quotes-right-words`)
+
+Found while tracing why speakers are shown as "segment-4:1" (two agents, each by running the real viewer). Giving two neighbouring speakers the same name made Cruxes, Claims and Normative show the wrong quotes, and for a map kept on the device the wrong link was saved.
+
+- Cause: `ThreadsViewer.jsx` rebuilt the recording with each passage's name as its speaker. Neighbours with one name became one passage, so every later passage number in the reply was too low. The same happened to neighbours that share an id or have none, renamed or not.
+- Change: new `services/cloud/viewerLensRequest.js`. One label per passage (`turn-N`), as a detail segment already does, and the map's own passage ids are turned into the numbers the request uses and back again (Codex, on `0cf0db0e`: a file from elsewhere can have any ids, and its findings landed on no passage or, when its ids looked like the numbers, on a wrong one). The model is not given speakers. Names typed in the viewer, which this request used to carry to the Site's Worker, are no longer in it.
+- Not changed: findings already saved on the wrong words stay as they are. Running the lenses again replaces them.
+- Tests: new `ThreadsViewer.lensPassages.test.jsx`, 16 tests with the real viewer, pipeline and transcript builder; 14 failed on `main`. 24 mutations, all caught, one of them only after a test was sharpened. Intent: `lct_app/tests/intent/lens-passages.md`.
+
 ## 2026-11-30 20:34 IST — `main` `74f962a2` (#289) merged into `feat/collapse-live-tags` (PR #300)
 
 - Clean; both sides change `SitesNewConversation.jsx`, in different places. No line of this file missing from either side.
