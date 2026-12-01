@@ -1,5 +1,6 @@
 // Test intent: tests/intent/pause-and-resume.md. The built Site, a real recorder with a fake microphone and the real
 // browser store. Slices go to a stand-in for the M5 speech server inside the test; siteApi.js refuses anything else.
+import process from 'node:process';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { mockSiteApi } from './siteApi.js';
@@ -148,7 +149,7 @@ test('a resumed audio-only recording adds a part, keeps the first, and counts it
   await api.expectClean();
 });
 
-for (const how of ['reload', 'crash']) test(`a ${how} in the middle of a slice keeps all but about a second, and can be resumed`, async ({ page, context }) => {
+for (const how of ['reload', 'crash']) test(`a ${how} in the middle of a slice keeps all but about a second, and can be resumed`, async ({ page, context, browser }) => {
   test.setTimeout(90_000);
   const server = { uploads: [] }; await site(page, server); page.on('dialog', dialog => dialog.accept());
   const id = await start(page);
@@ -157,10 +158,13 @@ for (const how of ['reload', 'crash']) test(`a ${how} in the middle of a slice k
   let next = page;
   if (how === 'reload') await page.reload();
   else {
+    // Killed from outside, as the system or the browser's task manager does it. The DevTools command Page.crash leaves
+    // the tab hanging on CI's Linux: it was never reported as crashed, and a tab that hangs still holds its recording.
+    const processes = await (await browser.newBrowserCDPSession()).send('SystemInfo.getProcessInfo');
+    const crashed = page.waitForEvent('crash');
+    for (const { type, id: pid } of processes.processInfo) if (type === 'renderer') process.kill(pid, 'SIGKILL');
+    await crashed;
     next = await context.newPage();
-    const session = await context.newCDPSession(page);
-    page.on('crash', () => {});
-    await Promise.race([session.send('Page.crash').catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))]);
     await site(next, server); next.on('dialog', dialog => dialog.accept());
     await next.goto(`/new?local=${id}`);
   }

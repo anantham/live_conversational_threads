@@ -67,7 +67,7 @@ export default function LiveChecksBar({
       aria-expanded={open}
       aria-label={open ? 'Hide checks and pins' : summary}
       title={open ? 'Hide checks and pins' : 'Live checks and pins (Alt+P pins a thought)'}
-      onClick={() => setOpen(v => !v)}
+      onClick={() => { setOpen(!open); setPinsOpen(false); }}
       className={`${pillBase} ${idleStyle}`}
     >
       {open ? <ChevronDown size={14} aria-hidden="true" /> : <>

@@ -11,6 +11,7 @@ import TimelineRibbon from "../components/TimelineRibbon";
 import ThreadsFileButton from "../components/threads/ThreadsFileButton";
 import DriveThreadsGate from "../components/threads/DriveThreadsGate";
 import PublicDriveThreadsGate from "../components/threads/PublicDriveThreadsGate";
+import SavedCopyChoice from "../components/threads/SavedCopyChoice";
 import GeneratedMapNotice from "../components/threads/GeneratedMapNotice";
 import ThreadsViewerHeader from "../components/threads/ThreadsViewerHeader";
 import ThreadsViewerToolbar from "../components/threads/ThreadsViewerToolbar";
@@ -35,6 +36,7 @@ import { buildSpeakerDisplayNames } from "../services/speakerDisplay";
 import { useLocalConversationAudio } from "../hooks/useLocalConversationAudio";
 import { useSavedAudioDownload } from "../hooks/useSavedAudioDownload";
 import {
+  artifactFingerprint,
   flattenThreadsGraph,
   readThreadsFile,
   validateThreadsArtifact,
@@ -53,7 +55,11 @@ import { enrichGraphNodesWithProvenance } from "../components/graphProvenance";
 import {
   getThreadsLibraryRecord,
   getThreadsLibraryRecordByDriveFileId,
+  keepSavedArtifact,
+  openThreadsArtifact,
   rememberThreadsArtifact,
+  replaceSavedArtifact,
+  saveArtifactBeside,
 } from "../services/threadsLibraryStore";
 
 /**
@@ -73,6 +79,10 @@ import {
  * preference persistence, utterance loading). Audio is not part of the bundle.
  */
 
+// Enough of a library record to save to it again.
+const withoutBundle = (record) => ({ ...record, bundle: undefined });
+// How long to wait for this browser's library before showing a map without it.
+const LIBRARY_ANSWER_MS = 8000;
 const SHARE_LINK_ERRORS = {
   missing: "This shared map could not be found. The link may have moved or expired; ask whoever sent it for a new one.",
   refused: "The site holding this shared map did not let it be opened. Ask whoever sent the link for a downloaded copy.",
@@ -247,27 +257,27 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // so a save that finishes after another map was opened (or none, or the viewer was left) leaves them
   // alone. A failure then is still said, separately: that map is no longer on screen to download. Each save
   // holds the whole map, so only a map's newest save speaks for it.
-  const saveMap = useCallback((map, { saved, failed }, options) => {
+  const saveMap = useCallback((map, { saved, failed }) => {
     const shown = shownMapRef.current;
     const save = (shown.saves += 1);
-    // Where the map came from, given when it is opened. An edit's save stands in for the opening one, so it
-    // carries this too.
-    if (options) shown.source = options;
-    void rememberThreadsArtifact(map, shown.source).then((record) => {
+    // To the copy that is shown, whatever else has the same conversation id. Decided when the write runs: an edit can be
+    // queued behind the opening, or behind a save that had to go to another copy. Where the map came from is only a
+    // fallback there, for a copy that was removed meanwhile: another tab may have stored a newer file name and Drive link.
+    shown.write = rememberThreadsArtifact(map, () => (shown.copy ? { of: shown.copy, fallbackSource: shown.source }
+      : { ...shown.source, unopened: shown.file })).then((record) => {
+      shown.copy = withoutBundle(record);
+      if (shown.saves === save) shown.unsaved = false;
       if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
       if (shown.saves !== save) return;
+      shown.unsaved = true;
       if (onScreenRef.current && shownMapRef.current === shown) setLibraryStatus({ state: "error", message: failed(cause) });
       else reportLostSave(map.conversation_title || map.conversation_name || "Untitled conversation");
     });
   }, []);
 
-  const ingest = useCallback((data, {
-    sourceName = "",
-    driveFileId: sourceDriveFileId = "",
-    remember = true,
-  } = {}) => {
+  const showMap = useCallback((data) => {
     try {
       const validated = validateThreadsArtifact(data);
       replaceMap(validated);
@@ -291,17 +301,96 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       setMediaNode(null);
       setMobileMapOpen(false);
       setMobileDeckState(null);
-      if (remember && !privateMode) {
-        setLibraryStatus({ state: "saving", message: "Saving on this device…" });
-        saveMap(validated, { saved: "Saved on this device",
-          failed: (cause) => `Open, but not saved: ${String(cause?.message || cause)}` },
-        { sourceName, driveFileId: sourceDriveFileId });
-      }
     } catch (e) {
       replaceMap(null);
       setError(privateMode ? "This private conversation map cannot be displayed. Return to your files and try another copy." : String(e?.message || e));
     }
-  }, [privateMode, replaceMap, saveMap]);
+  }, [privateMode, replaceMap]);
+
+  // Opening a map that is remembered here: the library decides first, because it may hold a changed copy of it
+  // (tests/intent/reopen-keeps-edited-copy.md). `opening` counts the opens, so a late answer shows nothing.
+  const openingRef = useRef(0), driveDelivered = useRef(false);
+  const [opening, setOpening] = useState(false);
+  // A version of a saved map that waits for an answer, and the one whose changed copy is shown instead of it.
+  const [versionChoice, setVersionChoice] = useState(null), [keptInstead, setKeptInstead] = useState(null);
+  const [choiceBusy, setChoiceBusy] = useState(false), [choiceError, setChoiceError] = useState("");
+  const showRecord = useCallback((record, message, source) => {
+    showMap(record.bundle);
+    shownMapRef.current.copy = withoutBundle(record);
+    shownMapRef.current.source = source;
+    setLibraryStatus({ state: "saved", message, recordId: record.id });
+  }, [showMap]);
+  const openRemembered = useCallback((data, source) => {
+    const turn = (openingRef.current += 1);
+    const current = () => onScreenRef.current && openingRef.current === turn;
+    setVersionChoice(null); setKeptInstead(null); setChoiceError("");
+    let validated;
+    try { validated = validateThreadsArtifact(data); } catch { showMap(data); return; } // says why it cannot be read
+    replaceMap(null); setError(""); setOpening(true);
+    let timer;
+    const unanswered = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("This browser's library did not answer.")), LIBRARY_ANSWER_MS); });
+    const answer = openThreadsArtifact(validated, source);
+    void Promise.race([answer, unanswered]).then((result) => {
+      if (!current()) return;
+      if (result.outcome === "different") { setVersionChoice({ bundle: validated, source, record: result.record, edited: result.edited }); return; }
+      const kept = result.outcome === "kept";
+      showRecord(result.record, kept ? "Your saved copy" : "Saved on this device", source);
+      if (kept) setKeptInstead({ bundle: validated, source, record: result.record, edited: result.edited, known: true });
+    }).catch((cause) => {
+      console.error("[ThreadsViewer] Could not open the map in this browser's library:", cause);
+      if (!current()) return;
+      showMap(validated);
+      const shown = Object.assign(shownMapRef.current, { source, file: validated });
+      // An answer that comes after all: if what is stored is this very map, edits belong to it.
+      void answer.then(({ outcome, record }) => { if (outcome === "new" || outcome === "same") shown.copy ||= withoutBundle(record); }).catch(() => {});
+      setLibraryStatus({ state: "error", message: `Open, but not saved: ${String(cause?.message || cause)}` });
+    }).finally(() => { clearTimeout(timer); if (current()) setOpening(false); });
+  }, [replaceMap, showMap, showRecord]);
+  const answerChoice = useCallback((answer) => {
+    const choice = versionChoice, turn = openingRef.current;
+    if (!choice) return;
+    setChoiceError("");
+    // The copy is on the screen behind the question. It only goes on.
+    if (choice.known && answer === "keep") { setVersionChoice(null); return; }
+    setChoiceBusy(true);
+    const { bundle: file, source, record } = choice;
+    const carryOut = () => (answer === "keep" ? keepSavedArtifact(record.id, file)
+      : answer === "both" ? saveArtifactBeside(file, source) : replaceSavedArtifact(file, { ...source, asked: record }));
+    // When the copy is on the screen, a save of it that is still under way has to succeed first.
+    const { current: shown } = shownMapRef;
+    const work = Promise.resolve(shown.write).then(() => {
+      if (shown.unsaved) throw new Error("your last change is not saved on this device. Download the map first.");
+      return carryOut();
+    });
+    void work.then((stored) => {
+      if (!onScreenRef.current || openingRef.current !== turn) return;
+      setVersionChoice(null);
+      showRecord(stored, answer === "both" ? "Saved on this device as a second copy" : "Saved on this device", answer === "keep" ? undefined : source);
+      setKeptInstead(answer === "keep" ? { ...choice, record: stored, known: true } : null);
+    }).catch((cause) => {
+      console.error("[ThreadsViewer] Could not carry out the choice:", cause);
+      if (!onScreenRef.current || openingRef.current !== turn) return;
+      if (cause?.record) setVersionChoice({ ...choice, record: cause.record, edited: true, known: false });
+      setChoiceError(`That did not work, and nothing was changed: ${String(cause?.message || cause)}`);
+    }).finally(() => { if (onScreenRef.current) setChoiceBusy(false); });
+  }, [versionChoice, showRecord]);
+
+  // The question is about the copy as it is on the screen now.
+  const askForFile = () => {
+    const { copy, unsaved } = shownMapRef.current;
+    if (unsaved) { setClaimNotice("Your last change is not saved on this device. Download the map first; then use the file."); return; }
+    setVersionChoice({ ...keptInstead, record: { ...copy, bundle }, edited: artifactFingerprint(bundle) !== copy.opened });
+  };
+  /** Whatever is being opened, or asked, is no longer wanted. */
+  const leaveOpening = useCallback(() => {
+    openingRef.current += 1; driveDelivered.current = false;
+    setOpening(false); setVersionChoice(null); setKeptInstead(null); setChoiceBusy(false); setChoiceError("");
+  }, []);
+  const ingest = useCallback((data, { sourceName = "", driveFileId: sourceDriveFileId = "", remember = true } = {}) => {
+    if (remember && !privateMode) { openRemembered(data, { sourceName, driveFileId: sourceDriveFileId }); return; }
+    leaveOpening();
+    showMap(data);
+  }, [privateMode, openRemembered, leaveOpening, showMap]);
 
   useEffect(() => {
     if (!privateMode) return;
@@ -315,13 +404,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setSrcLoading(false);
     setLibraryStatus({ state: "public", message: "Public copy · edits stay in this view" });
   }, [ingest]);
-  useEffect(() => { if (publicId && !privateMode) { replaceMap(null); setError(""); setLibraryStatus(null); } }, [publicId, privateMode, replaceMap]);
+  useEffect(() => { if (publicId && !privateMode) { leaveOpening(); replaceMap(null); setError(""); setLibraryStatus(null); } }, [publicId, privateMode, leaveOpening, replaceMap]);
 
   // A Drive link is stable, while its short-lived OAuth token is deliberately
   // not. Reopen the validated artifact already saved for this exact Drive file
   // before mounting Google authorization. Explicit Refresh remains the only
   // operation that contacts Drive again.
   useEffect(() => {
+    // What Drive just gave is being opened, or waits for an answer; the saved copy must not be shown over it.
+    if (driveDelivered.current) return;
     if (privateMode || publicId || !driveFileId || artifactId || location.state?.threadsBundle || driveRefreshRequested) return;
     let cancelled = false;
     setSrcLoading(true);
@@ -333,6 +424,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           driveFileId,
           remember: false,
         });
+        shownMapRef.current.copy = withoutBundle(record);
         setLibraryStatus({ state: "saved", message: "Saved on this device", recordId: record.id });
       })
       .catch((storageError) => {
@@ -385,6 +477,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   useEffect(() => {
     if (privateMode || ephemeral || !artifactId) return;
     let cancelled = false;
+    leaveOpening();
     setSrcLoading(true);
     void getThreadsLibraryRecord(artifactId)
       .then((record) => {
@@ -393,6 +486,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           throw new Error("This saved conversation is no longer on this device.");
         }
         ingest(record.bundle, { sourceName: record.sourceName, remember: false });
+        shownMapRef.current.copy = withoutBundle(record);
         setLibraryStatus({ state: "saved", message: "Saved on this device", recordId: record.id });
       })
       .catch((loadError) => {
@@ -407,7 +501,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return () => {
       cancelled = true;
     };
-  }, [privateMode, ephemeral, artifactId, ingest, replaceMap]);
+  }, [privateMode, ephemeral, artifactId, ingest, leaveOpening, replaceMap]);
 
   // Optional ?src=<url> — fetch a hosted .threads (NOT an /api/ call). Lets a
   // share be a plain link to a hosted file without any backend.
@@ -783,9 +877,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     replaceMap(null);
     setError("");
     setLibraryStatus(null);
+    leaveOpening();
     setMobileMapOpen(false);
     navigate("/view");
-  }, [privateMode, onPrivateClose, navigate, replaceMap]);
+  }, [privateMode, onPrivateClose, navigate, leaveOpening, replaceMap]);
 
   const onGraphNavigationChange = useCallback((snapshot, { replace = false } = {}) => {
     setGraphNavigation(snapshot);
@@ -830,8 +925,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   if (privateMode && !bundle && !srcLoading) return <main className="min-h-dvh bg-[#fdfdfb] p-6 font-sans text-slate-800"><p role="alert" className="max-w-[65ch] text-sm leading-6">{error || "This private conversation map cannot be displayed."}</p><button type="button" className="mt-5 min-h-11 rounded-lg border border-slate-300 px-4 py-2 text-sm" onClick={onPrivateClose}>Back to private files</button></main>;
   if (!privateMode && publicId && !bundle) return <PublicThreadsLoader key={publicId} id={publicId} onArtifact={ingestPublic} />;
 
-  // ---- Loading state: fetching a hosted ?src= artifact --------------------
-  if (!bundle && srcLoading && !error) {
+  // ---- Another version of a map that is saved here: ask, before anything is written --------
+  if (versionChoice) {
+    return <SavedCopyChoice record={versionChoice.record} edited={versionChoice.edited} known={versionChoice.known} busy={choiceBusy} error={choiceError}
+      onKeep={() => answerChoice("keep")} onBoth={() => answerChoice("both")} onReplace={() => answerChoice("replace")} />;
+  }
+
+  // ---- Loading state: fetching a hosted ?src= artifact, or asking this browser's library ---
+  if (!bundle && (srcLoading || opening) && !error) {
     return (
       <div className="flex h-[100dvh] w-screen items-center justify-center bg-[#fafafa] font-sans">
         <div className="flex flex-col items-center gap-3 text-slate-500">
@@ -854,6 +955,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           refreshing={driveRefreshRequested}
           onCancel={driveRefreshRequested ? () => setDriveRefreshRequested(false) : undefined}
           onArtifact={(artifact, options) => {
+            driveDelivered.current = true;
             ingest(artifact, options);
             setDriveRefreshRequested(false);
           }}
@@ -925,6 +1027,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // Shown in every layout, so a claim check that ends after the reader changed view still says so.
   const sourceNotice = <>
     {originNotice}
+    {keptInstead && !originNotice && <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-xs text-slate-700">
+      <span className="py-1">{keptInstead.edited ? "This is your saved copy, with your changes. The file you opened is not." : "This is your saved copy. The file you opened is another version of it."}</span>
+      <button type="button" className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" onClick={askForFile}>Use the file instead</button>
+    </div>}
     {claimNotice && <p role="alert" className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 sm:px-5">{claimNotice}</p>}
   </>;
   const namesStayInView = privateMode || ephemeral || Boolean(publicId);

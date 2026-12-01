@@ -34,6 +34,7 @@ const engine = kind => class {
 vi.mock('../services/cloud/m5TailnetLiveSession.js', () => ({ M5TailnetLiveSession: class { constructor(o) { return new (engine('m5'))(o); } } }));
 vi.mock('../services/cloud/cloudConversationSession.js', () => ({ CloudConversationSession: class { constructor(o) { return new (engine('cloud'))(o); } } }));
 import SitesNewConversation from './SitesNewConversation.jsx';
+import { rememberMapConsent } from '../services/cloud/mapConsent.js';
 import { SitesRuntimeContext } from '../contexts/SitesRuntimeContext';
 
 const ID = '00000000-0000-4000-8000-0000000000aa', BOX = 'm5_tailnet:https://box.tail4741ad.ts.net:5443';
@@ -417,5 +418,58 @@ describe('leaving', () => {
     fixture.saved = null; await open(runtime(['m5_tailnet', 'soniox']), '/new'); await press('Start session'); await agree('Start transcription');
     await act(async () => last().onAudioChunk({ segment: 1, index: 0, blob: new Blob(['x']), mimeType: 'audio/webm' })); await settle(300);
     expect(fixture.writes.at(-1).recording.recipients).toEqual([BOX, 'soniox:fallback']); expect(last().resumeFrom).toBeUndefined();
+  });
+});
+
+// tests/intent/map-words-permission.md (repository root): words go to a map provider only after a yes, on a resume as well.
+describe('the answer about maps, across a resume', () => {
+  const ownKeys = (...backends) => ({ ...runtime(['m5_tailnet']), keys: Object.fromEntries(backends.map(b => [b, 'synthetic'])), preferences: { ...runtime(['m5_tailnet']).preferences, map: backends, mapChain: backends.map(backend => ({ backend, model: 'm' })) } });
+  const set = (...backends) => JSON.stringify(backends);
+  const long = 'We talk about a synthetic garden, then about a reading group, and then about who would look after both of them through the summer months.';
+  const sent = () => fetch.mock.calls.filter(([path]) => path === '/api/cloud/map/generate').length;
+  async function resumed(mapAnswer, value = ownKeys('anthropic')) {
+    fixture.realMap = true; fixture.saved = record({}, mapAnswer ? { mapAnswer } : {});
+    const answer = fetch.getMockImplementation();
+    fetch.mockImplementation(async (path, options) => (path === '/api/cloud/map/status' ? new Response(JSON.stringify({ available: true, personal: true, personal_available: true, audience: 'public', providers: { openrouter: { enabled: true, model: 'fixture/model', provider: 'Fixture', fallback_models: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      : path === '/api/cloud/map/generate' ? new Promise(() => {}) : answer(path, options)));
+    await open(value); for (let i = 0; i < 25; i++) await settle(50);
+    expect(sent()).toBe(0); // opening never sends
+    await press('Resume recording');
+    await act(async () => last().onTranscript({ finalText: long, partialText: '', partialTokens: [], finalTokens: [{ text: long, speaker: '1', startMs: 0, endMs: 4000 }] }));
+    for (let i = 0; i < 40; i++) await settle(50);
+    return sent();
+  }
+  it('control: a yes of this recording that still stands sends', async () => {
+    rememberMapConsent(['anthropic'], true);
+    expect(await resumed({ recipientSet: set('anthropic'), yes: true })).toBe(1);
+  }, 15_000);
+  it.each([
+    ['a no at Start, and a yes to others or later', { recipientSet: set('anthropic'), yes: false }, ['anthropic'], true],
+    ['a yes at Start that was withdrawn since', { recipientSet: set('anthropic'), yes: true }, ['anthropic'], false],
+    ['a yes at Start to other recipients than there are now', { recipientSet: set('gemini'), yes: true }, ['anthropic'], true],
+    ['a recording from before this was asked', null, ['anthropic'], true],
+  ])('sends nothing after %s', async (_, mapAnswer, asked, yes) => {
+    rememberMapConsent(asked, yes);
+    expect(await resumed(mapAnswer)).toBe(0);
+  }, 15_000);
+  it('keeps the answer with a new recording', async () => {
+    rememberMapConsent(['anthropic'], true); fixture.saved = null;
+    await open(ownKeys('anthropic'), '/new'); await press('Start session'); await agree('Start transcription');
+    await act(async () => last().onAudioChunk({ segment: 1, index: 0, blob: new Blob(['x']), mimeType: 'audio/webm' })); await settle(300);
+    expect(fixture.writes.at(-1).recording.mapAnswer).toEqual({ recipientSet: set('anthropic'), yes: true });
+  });
+});
+describe('the limit, across a pause', () => {
+  it('a pause that the limit made says so in the footer, and shows no time that is left', async () => {
+    fixture.saved = record({}, { recipients: ['soniox'] }, { provider: 'soniox' }); await open(runtime(['soniox'])); await press('Resume recording');
+    last().remainingMs = () => 0;
+    await act(async () => last().onStage({ stage: 'paused', limit: 'time', startedAt: 1, message: 'Recording stopped at its time limit. It is paused.' }));
+    const footer = host.querySelector('footer').textContent;
+    expect(footer).toContain('Recording stopped at its time limit. It is paused.'); expect(footer).not.toContain('0:00 left');
+  });
+  it('an ordinary pause shows the time that is left', async () => {
+    fixture.saved = record({}, { recipients: ['soniox'] }, { provider: 'soniox' }); await open(runtime(['soniox'])); await press('Resume recording');
+    last().remainingMs = () => 200_000; await press('Pause recording');
+    expect(host.querySelector('footer').textContent).toContain('3:20 left');
   });
 });

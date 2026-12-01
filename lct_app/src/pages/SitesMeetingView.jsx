@@ -85,7 +85,7 @@ export default function SitesMeetingView({ id }) {
         <CloseConversationTools onClose={() => setPanel(null)} />
         <div hidden={panel !== 'map'}>
           {!artifact?.source && <p className="pt-12 text-sm">The map becomes available after captions and the recording clock arrive.</p>}
-          {artifact?.source && <RecordingConversationMap hasAudio source={artifact.source} savedBundle={local.map} retention={local.ready ? local.retention : 'ephemeral'} backend={backend} onBackendChange={setBackend} onGeneratingChange={setGenerating} onMapStatusChange={setMapError} onMapChange={mapChanged} saving={saving} privateEnabled={privateEnabled} onPrivateSave={savePrivate} liveActive={!ended && !error} recordingBusy={!ended} />}
+          {artifact?.source && <RecordingConversationMap hasAudio source={artifact.source} savedBundle={local.map} retention={local.ready ? local.retention : 'ephemeral'} backend={backend} onBackendChange={setBackend} onGeneratingChange={setGenerating} onMapStatusChange={setMapError} onMapChange={mapChanged} saving={saving} privateEnabled={privateEnabled} onPrivateSave={savePrivate} liveActive={Boolean(data) && !ended && !error} recordingBusy={!ended} />}
         </div>
         <div hidden={panel !== 'files'} className="pt-12">
           <h2 className="font-medium">Files &amp; export</h2>

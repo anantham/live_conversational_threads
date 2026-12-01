@@ -321,7 +321,7 @@ describe('M5: whose words are whose', () => {
 describe('the other engine', () => {
   function cloud(extra = {}) {
     const inner = [], log = seen();
-    class Session { constructor(callbacks) { this.callbacks = callbacks; this.stop = vi.fn(async () => { this.callbacks.onAudio({ blob: new Blob(['a']), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', startedAt: now }); }); this.cancel = vi.fn(() => this.callbacks.onStage({ stage: 'cancelled', startedAt: now })); inner.push(this); }
+    class Session { constructor(callbacks) { this.callbacks = callbacks; this.end = how => this.callbacks.onStage({ stage: 'stopped', startedAt: now, ...how }); this.stop = vi.fn(async () => { this.callbacks.onAudio({ blob: new Blob(['a']), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', startedAt: now }); }); this.cancel = vi.fn(() => this.callbacks.onStage({ stage: 'cancelled', startedAt: now })); inner.push(this); }
       async start(options) { this.options = options; this.callbacks.onStage({ stage: 'recording', startedAt: now }); } }
     return { inner, log, session: new CloudConversationSession({ SessionClass: Session, onStage: v => log.stages.push(v), onAudio: v => log.audio.push(v), onAudioChunk: v => log.chunks.push(v), onTranscript: v => { log.transcript = v; }, ...extra }) };
   }
@@ -384,10 +384,15 @@ describe('the other engine', () => {
   it('at its time limit it pauses while earlier parts can still get their words, and Resume refuses instead of ending it', async () => {
     const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0, pending: [{ number: 3, offsetMs: 1 }] }), onFailure: failure => f.log.failures.push(failure.message) });
     await f.session.start({ transcribe: true, maxSessionSeconds: 60 }); expect(f.session.waitingParts()).toBe(1);
-    now += 55_000; await f.inner[0].stop();
-    expect(f.log.stages.at(-1)).toMatchObject({ stage: 'paused', message: expect.stringContaining('time limit') }); expect(f.log.failures).toEqual([]);
+    now += 55_000; f.inner[0].end({ limit: 'time', message: 'Recording stopped at its time limit. Nothing after that was recorded.' });
+    expect(f.log.stages.at(-1)).toMatchObject({ stage: 'paused', limit: 'time', message: 'Recording stopped at its time limit. Nothing after that was recorded. It is paused, so that earlier parts can still get their words.' }); expect(f.log.failures).toEqual([]);
     await expect(f.session.resume()).rejects.toThrow('duration limit'); expect(f.log.stages.at(-1).stage).toBe('paused');
     await f.session.stop(); expect(f.log.stages.at(-1).stage).toBe('stopped'); expect(f.log.failures).toHaveLength(1);
+  });
+  it('a microphone that goes away with such parts left is said, and is no time limit', async () => {
+    const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0, pending: [{ number: 3, offsetMs: 1 }] }) });
+    await f.session.start({ transcribe: true, maxSessionSeconds: 60 }); f.inner[0].end({ message: 'The microphone stopped, so the recording ended there. What was recorded until then is kept.' });
+    expect(f.log.stages.at(-1).limit).toBeUndefined(); expect(f.log.stages.at(-1)).toMatchObject({ stage: 'paused', message: expect.stringMatching(/^The microphone stopped.*It is paused, so that earlier parts/) });
   });
   it('Pause with such parts is still a pause, and Stop a stop', async () => {
     const f = cloud({ resumeFrom: from({ provider: 'soniox', elapsedMs: 0, countedMs: 0, pending: [{ number: 3, offsetMs: 1 }] }) }); await f.session.start({ transcribe: true, maxSessionSeconds: 60 });

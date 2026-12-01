@@ -33,13 +33,15 @@ export class CloudConversationSession {
       this.speakers = resumeFrom.speakers;
     }
   }
+  /** What the part that is being recorded adds, sleep not counted. */
+  runningMs() { return this.captureStarted == null ? 0 : this.current?.recordedMs?.() ?? Math.max(0, Date.now() - this.captureStarted); }
   /** Everything a later session needs to go on from here (recordingResume.js). */
   resumeInfo() {
     return {
       v: 1, provider: this.options?.transcribe ? 'soniox' : null,
-      elapsedMs: Math.round(this.usedMs + (this.captureStarted == null ? 0 : Math.max(0, Date.now() - this.captureStarted))),
+      elapsedMs: Math.round(this.usedMs + this.runningMs()),
       segment: this.segmentNumber, base: this.transcript.finalTokens.length, gaps: this.gaps, pending: this.pending, speakers: this.speakers,
-      countedMs: Math.max(0, Math.round(this.usedMs - this.otherMs + (this.captureStarted == null ? 0 : Math.max(0, Date.now() - this.captureStarted)))),
+      countedMs: Math.max(0, Math.round(this.usedMs - this.otherMs + this.runningMs())),
     };
   }
   stage(value) {
@@ -60,7 +62,7 @@ export class CloudConversationSession {
     if (remaining < (this.options.transcribe ? 15 : 1)) {
       // Resuming a saved recording must not end it: nothing has been recorded, and it can be finished as it is.
       if ((this.resumed && this.state === 'idle') || this.pending.length) throw new Error('This conversation has reached the duration limit of this transcription service, so it was not resumed. Your recording is kept. You can finish it.');
-      this.stage({ stage: 'stopped', startedAt: Date.now(), message: 'Conversation duration limit reached. Download or save your conversation.' });
+      this.stage({ stage: 'stopped', startedAt: Date.now(), limit: 'time', message: 'Too little of the time limit was left, so this recording was not resumed. Nothing more was recorded.' });
       return;
     }
     const epoch = ++this.epoch, number = ++this.segmentNumber;
@@ -80,12 +82,12 @@ export class CloudConversationSession {
         if (epoch !== this.epoch) return;
         if (value.stage === 'recording') this.captureStarted = Date.now();
         if (value.stage !== 'recording' && this.captureStarted != null) {
-          this.usedMs += Math.max(0, Date.now() - this.captureStarted);
+          this.usedMs += this.runningMs();
           this.captureStarted = null;
         }
-        // While earlier parts can still get their words, only a person ends the conversation, not the time limit.
+        // While earlier parts can still get their words, only a person ends the conversation, not a limit or the microphone.
         const keep = value.stage === 'stopped' && this.pending.length > 0 && !this.ending;
-        if (keep && !this.pauseRequested) value = { ...value, stage: 'paused', message: 'Paused: the time limit of this transcription service was reached. Microphone off.' };
+        if (keep && !this.pauseRequested) value = { ...value, stage: 'paused', message: `${value.message} It is paused, so that earlier parts can still get their words.` };
         if (value.stage === 'stopped' && this.pauseRequested) value = { ...value, stage: 'paused', message: 'Paused. Microphone off. Resume to continue this conversation.' };
         // The open microphone, for a level display only. Every stage outside capture reports it closed.
         this.callbacks.onMicStream?.(['authorizing', 'connecting', 'recording'].includes(value.stage) ? next.mediaStream || null : null);
@@ -112,6 +114,8 @@ export class CloudConversationSession {
     this.current = next;
     await next.start({ ...options, maxSessionSeconds: remaining });
   }
+  /** How long the conversation may still be recorded; null before it is. */
+  remainingMs() { return this.current?.remainingMs?.() ?? null; }
   emitAudio() {
     if (!this.segments.length) return;
     this.callbacks.onAudio?.({ ...this.segments.at(-1), complete: this.segments.every(s => s.complete), segments: [...this.segments], ...(this.gaps + this.pending.length ? { transcriptGaps: this.gaps + this.pending.length } : {}) });

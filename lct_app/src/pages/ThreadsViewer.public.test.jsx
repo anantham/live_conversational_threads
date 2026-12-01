@@ -8,7 +8,7 @@ const context = vi.hoisted(() => ({ id: "00000000-0000-4000-8000-000000000001", 
 vi.mock("react-router-dom", () => ({ useNavigate: () => context.navigate, useParams: () => ({ publicId: context.id }), useLocation: () => ({ pathname: `/public/${context.id}`, search: "?src=https%3A%2F%2Ffixture-ignored.invalid%2Fmap&driveFile=ignored", state: null }), Link: ({ to, children }) => <a href={to}>{children}</a> }));
 vi.mock("../services/dataProvider", () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock("../hooks/useMediaQuery", () => ({ COMPACT_VIEWER_QUERY: "", useMediaQuery: () => false }));
-vi.mock("../services/threadsLibraryStore", () => ({ rememberThreadsArtifact: async bundle => { context.local = bundle; return { id: "same-local-id" }; }, getThreadsLibraryRecord: vi.fn(), getThreadsLibraryRecordByDriveFileId: vi.fn() }));
+vi.mock("../services/threadsLibraryStore", () => ({ openThreadsArtifact: async bundle => { context.local = bundle; return { outcome: 'new', edited: false, record: { id: 'same-local-id', bundle } }; }, rememberThreadsArtifact: async bundle => { context.local = bundle; return { id: "same-local-id" }; }, getThreadsLibraryRecord: vi.fn(), getThreadsLibraryRecordByDriveFileId: vi.fn() }));
 vi.mock("../components/MinimalGraph", () => ({ default: ({ graphData }) => <div data-testid="graph">{graphData.map(node => node.node_name).join(" ")}</div> }));
 vi.mock("../components/MinimalLegend", () => ({ default: () => null }));
 vi.mock("../components/NodeDetail", () => ({ default: () => null }));

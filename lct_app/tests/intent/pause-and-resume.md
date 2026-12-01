@@ -11,3 +11,5 @@ Owner, 2026-11-30: "while it was recording I accidentally went back in the brows
 - **A failed save is never called saved.** What was stored before it is kept; on return the recording is "Interrupted" with the time that was stored.
 - **Ephemeral keeps nothing**, so leaving there warns, on browser Back too, and nothing is stored or resumable.
 - **Older records** (recording, cancelled, error) open the same way and resume if their audio came from a microphone recorder. Their used time is estimated from the stored chunks, never less than their words reach. A finished recording, an import, and a meeting are not resumable.
+- **Maps on a resume** are bound by what was answered when the recording began, which is stored with it (tests/intent/map-words-permission.md at the repository root). A recording without an answer needs a tick; opening one never sends words.
+- **A limit that pauses** (because earlier parts have no words yet) says in the footer that it is the limit, and shows no time left. A tab that hangs keeps its recording until it is closed or killed; one that crashed does not.
