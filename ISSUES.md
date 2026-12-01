@@ -3657,6 +3657,18 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
+## 2026-11-30 — One badly formed map ends live mapping (OPEN, owner's call)
+
+- **What:** `google/gemini-3.5-flash-lite` returned a map the Worker had to refuse in 7 of about 45 live map requests (`hierarchy/parent_missing` mostly, `node_evidence` once; small synthetic sample, one model). One refusal switches automatic updates off for the rest of the recording, by design, so in one run the map stayed at 511 of 1,817 characters, also after Stop.
+- **Impact:** the likeliest cause of the owner's "Last map did not finish". Not measured for Claude.
+- **Next:** owner's choice: ask again once or twice after `invalid_completion` before switching off (each retry is a paid call), and/or repair a missing parent in the Worker.
+
+## 2026-11-30 — The M5's live speaker tracking hears two voices as one (OPEN)
+
+- **What:** the first 60 s of the same synthetic recording (a man and a woman taking turns): two speakers when sent whole, one when sent as 6 s slices with a session id, also within a slice that holds both. Found with macOS voices; real voices not tested.
+- **Impact:** live maps name one speaker, and turns merge (20 turns became 9).
+- **Next:** measure with consented real voices before changing the tracker's thresholds. Not blocking.
+
 ## 2026-11-30 — A failed map attempt holds a concurrency slot for five minutes (OPEN)
 
 - **What:** an attempt gets `completed_at` only when a reply is accepted, so a refused or invalid one counts as unfinished until it is 5 minutes old. Two failures close the Site key's two slots; six close a visitor's own.

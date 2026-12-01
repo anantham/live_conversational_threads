@@ -114,6 +114,17 @@ Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by
 - **Review.** Grok (`grok-4.5`, code only: #304's session diff and tests as merged, and #302's unreviewed fix `c047b196`; sha256 `7d29e59e…`, `51af11af…`, `c9f0a1fe…`): **GO on both**, no data loss. One P2 on #304, confirmed by reading and logged in `ISSUES.md`.
 - **Not done:** Safari, Firefox, phones, a real microphone or M5, Node 24.
 
+## 2026-11-30 23:58 IST — A live end-to-end run, and the findings it showed were lost (Claude Code)
+
+Owner: "please merge [#302] ... run your own end to end tests so you can actually stream audio". #302 merged as `08b2b441` (its tree is the tested one). Branch `fix/live-checks-survive-map-updates`, a draft PR (ruling 7).
+
+- **The run [instrument].** The built page and real Worker of `main` on a port of their own, two synthetic voices into Chromium's microphone, the real M5 server, `google/gemini-3.5-flash-lite` on the test key (ruling 3; about $0.21 in all). The browser held a made-up key; the local server swapped it for openrouter.ai only and logged no words. Harness: `tmp/kept/live-e2e-20261130/` (gitignored).
+- **Found 1.** Stop rebuilt the map as complete from four fields, and every crux, claim, fact check and audit finding was gone from the page and the saved copy. Same audio, nothing left to map at Stop: `main` loses them, the fix keeps them. `withCarriedFindings` (`bundleFieldMerge.js`), used by `mapReady`.
+- **Found 2.** Each map update starts without findings while a claim is checked once per session, so checks already paid for were lost for good. `liveChecksRunner.js` remembers them (`verifications`); words already analysed whose map has no findings are analysed again.
+- **#302 in that run.** 23 of 23 checks on the final long run: one pill over nothing at 1280 and 375 px, Graph view opens mid-recording, never "unavailable" while requests are accepted, busy said when busy, back by itself in under 9 s with no press, a forced provider failure recovered, the final map covers 1,871 of 1,871 characters, 342 of 354 words kept.
+- **Checked.** 3,180 unit tests in 246 files, 30 Sites browser tests, no lint errors in touched files. 21 deliberate breaks: 19 caught; the two others are an early write of a ref (a race) and clearing the remembered checks for a new recording.
+- **Not done.** No independent review (Grok 402, Gemini until about 3 December). Real voices, Claude as the map model. Left open in `ISSUES.md`: rejected maps stop live updates, two voices become one speaker.
+
 ## 2026-11-30 20:45 IST — Live fact checks refused each other at admission (Claude Code)
 
 Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "Yes, fix it".
