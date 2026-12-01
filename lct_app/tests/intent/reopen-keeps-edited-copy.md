@@ -14,5 +14,6 @@ Every way of opening a map that is remembered here (a file, a file opened from t
 - What another tab stored meanwhile counts: the copy that is kept is the one in the store now.
 - If the library cannot be read or written, the file opens, and the page says that it is not saved.
 - A slow library answer that arrives after another map was opened, or the page was left, shows nothing.
+- A question about one Drive file does not stay under another one's address, and each Drive link finds its own saved copy.
 - Saving an imported transcript's map again replaces the copy this page saved, unless that copy was changed since; then it asks.
 - Not covered: two tabs editing one copy from different starting points (tests/intent/library-save-order.md).

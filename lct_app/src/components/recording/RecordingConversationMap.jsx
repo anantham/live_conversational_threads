@@ -67,6 +67,9 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
   const recipients = routes
     ? mapRecipientNames(routes, MAP_PROVIDERS)
     : MAP_PROVIDERS[backend].recipient;
+  // The box shows the yes also while setup is unavailable or not yet known: nothing is sent then, but it will be, and it
+  // must be possible to withdraw it meanwhile.
+  const ticked = consent || answeredYes;
   const [result, setResult] = useState(null), [error, setError] = useState(''), [url, setURL] = useState('');
   // Why nothing is known: the setup check 'failed', or was 'not-asked' because the one before it was still closing.
   const [setupFailed, setSetupFailed] = useState(null);
@@ -108,6 +111,8 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
     return () => { alive.current = false; cancel(); };
   }, [source.recordingId, checkStatus, cancel]);
   useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; attempts.current = 0; setAttemptCount(0); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
+  // A tick while paused was for one request. It does not stay over the answer of the recording that goes on.
+  useEffect(() => { if (liveActive && personalOnly) setConsent(null); }, [liveActive, personalOnly]);
   // A different chain means different recipients: automatic updates stop and do not start again by themselves.
   useEffect(() => { setAutomatic(false); }, [routeSelection]);
   // Automatic updates start by themselves once per recording. After a failure, the attempt limit, or the
@@ -264,7 +269,7 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
     {unavailable === 'budget' && <p className="mt-3 text-sm leading-6 text-slate-600">{sharedBudgetNotice(status)} Use “Retry generation setup” to check again.</p>}
     {unavailable === 'capacity' && <p className="mt-3 text-sm leading-6 text-slate-600">{capacityNotice(status)}</p>}
     {status?.audience === 'authenticated' && <p className="mt-3 text-sm text-slate-600">This generation test requires sign-in. <Link className="underline underline-offset-4" to="/private-files">Sign in from Private files</Link></p>}
-    <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={consent} disabled={!consent && (Boolean(activity) || saving || !status?.enabled)} onChange={event => { const agreed = event.target.checked; const remembers = answer(agreed); setConsent(agreed && !remembers ? routeSelection : null); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); if (activity === 'generate') cancel(); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
+    <label className="mt-4 flex items-start gap-3 text-sm leading-6"><input type="checkbox" className="mt-1" checked={ticked} disabled={!ticked && (Boolean(activity) || saving || !status?.enabled)} onChange={event => { const agreed = event.target.checked; const remembers = answer(agreed); setConsent(agreed && !remembers ? routeSelection : null); if (!agreed) { userToggledAuto.current = true; setAutomatic(false); if (activity === 'generate') cancel(); } }} />I have permission to send these finalized words to {recipients} to generate a map. Their processing policies apply.</label>
     {personalOnly && liveActive && <p className="mt-1 text-xs leading-5 text-slate-500">Your answer is remembered in this browser for these recipients. While it is yes, maps start by themselves in later recordings, meetings and audio imports.</p>}
     <label className="mt-3 flex items-start gap-3 text-sm leading-6"><input type="checkbox" aria-label="Update map while I speak" className="mt-1" checked={automatic} disabled={!consent || !status?.available || attempts.current >= maxAutoAttempts} onChange={event => { userToggledAuto.current = true; if (event.target.checked) setError(''); setAutomatic(event.target.checked); }} />Update map while I speak</label>
     <p className="mt-1 text-xs leading-5 text-slate-500">Updates use new confirmed words, at most once every {Math.round(autoIntervalMs / 1000)} seconds. Automatic updates stop after {maxAutoAttempts} attempts per conversation. {attemptCount > 0 && `${attemptCount} attempts used.`}</p>

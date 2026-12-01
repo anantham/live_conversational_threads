@@ -9,5 +9,11 @@ export async function saveImportedMap(bundle, source, ask = question => window.c
   if (outcome === 'new' || outcome === 'same') return record;
   // A second copy was kept on purpose, so it is asked about as well.
   if ((edited || record.copy) && !ask('Your library has another copy of this map, changed or kept by you. Replace it with this one? What is only in that copy will be lost.')) return null;
-  return replaceSavedArtifact(bundle, { ...source, asked: record });
+  try {
+    return await replaceSavedArtifact(bundle, { ...source, asked: record });
+  } catch (cause) {
+    // Changed in another tab meanwhile: asked again, about the copy as it is now.
+    if (cause?.record) return saveImportedMap(bundle, source, ask);
+    throw cause;
+  }
 }

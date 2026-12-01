@@ -17,6 +17,8 @@ providers that all used the visitor's own keys counted as permission: the words 
   an answer too. Unticking withdraws a remembered yes at any time (paused, finished), also while a map is being made: that
   request is cancelled and nothing more is sent. A tick that is about one request only (a pause, an import, a finished recording) is not remembered,
   starts nothing by itself afterwards, and is never made beforehand by a remembered yes.
+- While the setup check has failed or not answered, nothing is sent, but the box still shows a yes and it can be withdrawn:
+  otherwise the words would go out when setup comes back. A tick from a pause is gone when the recording goes on.
 - What was answered, for the recipients a recording began with, binds it from Start on, also before its first words: a yes given in another tab, or an older yes to recipients that come in
   later, does not start it. A no given in another tab stops it, also an update
   that is due, and a later yes there does not bring it back.

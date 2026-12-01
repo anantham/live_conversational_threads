@@ -1,3 +1,13 @@
+## 2026-12-01 19:26 IST — An independent review of the critical fixes (#325): one serious defect, fixed (Claude Code)
+
+Gemini (`gemini-4-hydrogen-high` through agy, available again) on two code-only packets (sha256 `bd4e4c6c…`, `59f142a6…`): **NO-GO, accepted.** Reported to the session that merges before anything was merged.
+
+- **Serious, reproduced, older than the combination (#323):** while the map setup check was failing or unanswered, a remembered yes showed as an unticked, disabled box. It could not be withdrawn, and when setup came back the words went out. The box now shows the yes and can be unticked.
+- **Also fixed:** a Drive link opened after another one was not looked up in the library, and a question about the first stayed; an import save that another tab overtook failed instead of asking again; "with your changes" was decided from an old state; a tick from a pause stayed over the recording's own no; one line that offers audio only did not say the limit.
+- **Not accepted:** a stale error in the question (it is cleared already; a deliberate break of my first fix for it changed nothing); the newest Drive link wins (decided in #308); automatic maps stop on a change of model (older, and it fails closed); a false conflict while a save is under way (the comparison is with the edited map, which is what gets stored).
+- **Second pass on the fixes** (sha256 `4cc79c60…`): GO, with the question under another Drive link, fixed after it.
+- **Checked.** Every fix has a test; 14 deliberate breaks, all caught but the one above, whose code is gone.
+
 ## 2026-12-01 18:35 IST — The four remaining critical fixes in one branch: #317, #320, #321, #323 (Claude Code)
 
 Branch `claude/combine-critical-fixes` from `main` `5adb8b65` (#318 is in it), a draft PR. The owner was asked "Merge the five fixes as each one passes?" and answered "Yes, merge the five" (relayed by the session that asked). Real merge commits of `69056b28`, `71b97e47`, `6784d32f` and `5b823b2e`, in that order.

@@ -190,3 +190,38 @@ it('a file that is no map says why and asks the library nothing', async () => {
   context.state = { threadsBundle: { nope: true }, sourceName: 'x' }; await render(); await settle();
   expect(context.calls).toEqual([]); expect(host.textContent).not.toContain('Loading');
 });
+
+it('after a map from Drive, another Drive link and another file have their own saved copies', async () => {
+  context.state = null; context.search = '?driveFile=abc'; window.history.replaceState(null, '', '/view?driveFile=abc');
+  await render(); await settle();
+  await act(async () => context.drive(map('From Drive'), { sourceName: 'Drive', driveFileId: 'abc' })); await settle(); expect(title()).toBe('From Drive');
+  context.lib.getThreadsLibraryRecordByDriveFileId = async fileId => record(`Saved ${fileId}`);
+  context.search = '?driveFile=def'; await render(); await settle(); expect(title()).toBe('Saved def');
+});
+it('says "with your changes" after "Open my copy" when another tab changed it while the question was open', async () => {
+  different({ edited: false, record: { ...record('Mine'), opened: artifactFingerprint(validateThreadsArtifact(map('Mine'))) } });
+  context.lib.keepSavedArtifact = async () => ({ ...record('Mine, changed there'), opened: artifactFingerprint(validateThreadsArtifact(map('Mine'))) });
+  await render(); await settle(); await press('Open my copy'); expect(host.textContent).toContain('This is your saved copy, with your changes.');
+});
+it('a copy that another tab replaced, unchanged since, is not called changed when the question comes again', async () => {
+  const theirs = record('Theirs'); theirs.opened = artifactFingerprint(validateThreadsArtifact(theirs.bundle));
+  different({ edited: true }); context.lib.replaceSavedArtifact = async () => { throw Object.assign(new Error('changed'), { record: theirs }); }; vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await render(); await settle(); await press('Replace my copy');
+  expect(host.querySelector('[role="dialog"]').textContent).toContain('Theirs'); expect(host.querySelector('[role="dialog"]').textContent).not.toContain('may have changes of yours');
+});
+it('an error of an earlier try is gone when the question is opened again', async () => {
+  context.lib.openThreadsArtifact = async () => ({ outcome: 'kept', edited: true, record: record('Mine') });
+  context.lib.saveArtifactBeside = async () => { throw new Error('full'); };
+  await render(); await settle(); await press('Use the file instead'); await press('Keep both'); expect(host.querySelector('[role="alert"]').textContent).toContain('full');
+  await press('Open my copy'); await press('Use the file instead'); expect(host.querySelector('[role="dialog"] [role="alert"]')).toBeNull();
+});
+it('a question about one Drive file does not stay under the address of another, and the first is found again', async () => {
+  context.state = null; context.search = '?driveFile=abc'; window.history.replaceState(null, '', '/view?driveFile=abc'); different();
+  await render(); await settle();
+  await act(async () => context.drive(map('From Drive'), { sourceName: 'Drive', driveFileId: 'abc' })); await settle();
+  expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+  context.search = '?driveFile=def'; await render(); await settle();
+  expect(host.querySelector('[role="dialog"]')).toBeNull(); expect(host.textContent).toContain('Drive gate');
+  context.lib.getThreadsLibraryRecordByDriveFileId = async fileId => record(`Saved ${fileId}`);
+  context.search = '?driveFile=abc'; await render(); await settle(); expect(title()).toBe('Saved abc');
+});
