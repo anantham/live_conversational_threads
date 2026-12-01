@@ -1,3 +1,20 @@
+## 2026-12-01 — Left open by the question before re-transcribing (branch `fix/ask-before-retranscribe`)
+
+- **There is no snapshot or undo (OPEN, the owner's decision).** The calls in `docs/API_DOCUMENTATION.md`, "Calls That Overwrite", delete at once, and an API client is not asked.
+- **Approving a revision does not apply it (OPEN, older).** The recording is transcribed again instead (TODO in `revisions_api.py`).
+- **Approving without a stored recording loses the revision (OPEN, older).** It is marked approved, then the re-transcription is refused (404) and the page does not say so: the call is fire-and-forget, so any failure of it is silent and the page is not reloaded.
+- **An approval and "Re-transcribe" can run at the same time (OPEN, older).** Nothing stops two runs of one conversation.
+- **A re-transcription rewrites the participants (OPEN, older).** The people picked become speaker labels, and "voice clip stays local" goes with them.
+
+## 2026-12-01 — Left open by the loopback default (branch `fix/selfhost-listen-on-this-computer`)
+
+- **`start_services.ps1` still binds the backend to `0.0.0.0` (OPEN).** Windows; its two servers are not changed here. Next: give it `scripts/listen_host.py` too, on a machine where it can be run.
+- **With `AUTH_TOKEN` alone the web page cannot reach the backend (OPEN, older).** It has nowhere to type the token. `VITE_AUTH_TOKEN` puts it into the page. Next: a login field, which is the owner's decision.
+- **The web page of `start.command` and `dev.js` works on this computer only (OPEN, older).** They set `VITE_BACKEND_API_URL` to `localhost`. `start.sh` unsets it, so its page goes through Vite's proxy and would also work behind Tailscale Serve. Next: do the same in the other two, after trying recording and import through the proxy.
+- **`AUTH_TOKEN` alone leaves recordings open (OPEN, older).** The launchers now refuse to open the network without `AUDIO_DOWNLOAD_TOKEN`; a backend started by other means only logs a warning (`middleware.py`).
+- **`lct_app/playwright.config.ts` starts its dev server on `0.0.0.0` (OPEN, small).** Only while those tests run.
+- **Six backend unit tests fail on the M5, not in CI (OPEN, older).** `test_egress_chokepoint`, two in `test_egress_redaction_gate` (a proxy in the environment answers), two in `test_otel_telemetry`, one in `test_semantic_authoring_consolidation`.
+
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
 - **Update to "audio under 300 ms gets a 500 from FluidAudio" below (2026-11-29, M5 speech server, "Smaller").** In the browser's live session that refusal for a slice recorded under 0.5 s, or a 415 for one under 0.1 s, no longer counts as a gap. The server still answers 500, and other callers still see it.
@@ -3638,6 +3655,18 @@ Found by a Claude review of the commit (receipt: `docs/reviews/2026-11-27-anthro
 - **Next step:** after publishing, import one public captioned video on the Site. If blocked, use the fallback in `docs/adr/2026-11-25-youtube-transcript-import.md` (a small service on the M5/Asus).
 - **Also open:** map generation is measured to about 20 minutes; a 107-minute transcript (120 KB request) fits the size caps but its map quality and output cap are untested.
 
+## 2026-11-30 — One badly formed map ends live mapping (OPEN, owner's call)
+
+- **What:** `google/gemini-3.5-flash-lite` returned a map the Worker had to refuse in 7 of about 45 live map requests (`hierarchy/parent_missing` mostly, `node_evidence` once; small synthetic sample, one model). One refusal switches automatic updates off for the rest of the recording, by design, so in one run the map stayed at 511 of 1,817 characters, also after Stop.
+- **Impact:** the likeliest cause of the owner's "Last map did not finish". Not measured for Claude.
+- **Next:** owner's choice: ask again once or twice after `invalid_completion` before switching off (each retry is a paid call), and/or repair a missing parent in the Worker.
+
+## 2026-11-30 — The M5's live speaker tracking hears two voices as one (OPEN)
+
+- **What:** the first 60 s of the same synthetic recording (a man and a woman taking turns): two speakers when sent whole, one when sent as 6 s slices with a session id, also within a slice that holds both. Found with macOS voices; real voices not tested.
+- **Impact:** live maps name one speaker, and turns merge (20 turns became 9).
+- **Next:** measure with consented real voices before changing the tracker's thresholds. Not blocking.
+
 ## 2026-11-30 — A failed map attempt holds a concurrency slot for five minutes (OPEN)
 
 - **What:** an attempt gets `completed_at` only when a reply is accepted, so a refused or invalid one counts as unfinished until it is 5 minutes old. Two failures close the Site key's two slots; six close a visitor's own.
@@ -3724,8 +3753,21 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
 - **Next step:** if it bothers anyone, take the time in the `ended` handler.
 
+## 2026-12-01 — A map whose node names a missing parent is refused and paid for (OPEN; found by the 2026-11-30 live test)
+
+- **What:** most of the 7 badly formed maps of about 45 were `hierarchy/parent_missing`. `generationReferenceRepair.js` repairs a consistent prefix or suffix drift only, so the whole map is refused over one link.
+- **Impact:** each is a paid call with nothing to show. Live updates now ask again by themselves (branch `fix/retry-badly-formed-map`), on the visitor's own keys; imports and the Site's key do not. Not a blocker.
+- **Next step:** owner's call, since it changes what the map may contain: drop or re-file a node whose parent does not exist, and say so in the audit signals. Measure on Claude first; its rate is not known.
+- **Also:** every try, failed ones included, uses one of the 30 AI requests a run of the 4175 preview allows.
+
 ## 2026-11-30 — Flagging a card does nothing in a map whose nodes are stored in nested lists (OPEN, minor, pre-existing)
 
 - **What:** `recordUserFlag` (`services/cloud/mapAudit.js`) looks for the node in the top level of `graph_data`. `.threads` files may hold lists inside it (`flattenThreadsGraph` reads both), and then it throws "That node is not in this map.", which `handleFlagNode` in `ThreadsViewer.jsx` swallows. Seen in Chromium while writing a test for something else.
 - **Impact:** "Flag misfiled" and "Flag irrelevant" look as if they worked; nothing is recorded or said. Maps this Site generates are flat.
 - **Next step:** look in the flattened graph, and show a message when the flag cannot be recorded.
+
+## 2026-12-01 — A recording that ends with a gap gets no last map by itself (OPEN; found by the streamed-audio test of the retry)
+
+- **What:** `complete` needs no transcript gap (`SitesNewConversation.jsx`), and automatic updates run only while recording or once complete. After Stop with a lost slice the pill stays at "N new words · Map now".
+- **Impact:** the last words are unmapped until someone presses Map now. They are saved. Seen with the Mac overloaded (load 200, the M5 server 6 to 17 s per 6 s slice). Not a blocker; a retry already promised does run.
+- **Next step:** let one last automatic map run after Stop whether or not there was a gap; the map already says "partial transcript".
