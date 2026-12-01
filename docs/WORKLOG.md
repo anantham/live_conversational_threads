@@ -1,3 +1,7 @@
+## 2026-12-01 20:18 IST — main (#309, live checks) merged into the critical fixes (#325) (Claude Code)
+
+`main` `8b5e340c` merged into `claude/combine-critical-fixes`; both logs hold every entry of both sides. No text conflict, but two of #309's unit tests failed in the combination: they pressed "Generate another map" on a finished recording without the permission, which #323 no longer ticks beforehand. The test now ticks it, and checks that the button is off before. No product code changed.
+
 ## 2026-12-01 19:26 IST — An independent review of the critical fixes (#325): one serious defect, fixed (Claude Code)
 
 Gemini (`gemini-4-hydrogen-high` through agy, available again) on two code-only packets (sha256 `bd4e4c6c…`, `59f142a6…`): **NO-GO, accepted.** Reported to the session that merges before anything was merged.

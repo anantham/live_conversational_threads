@@ -211,7 +211,11 @@ describe.each([['act', true], ['no-act', false]])('Sites live checks on a saved 
     await answer(0);
     await view.settle(200);
     expect(fixture.verify).toHaveLength(2);
-    await view.settleAfter(() => [...container.querySelectorAll('button')].find(b => b.textContent === 'Generate another map').click());
+    // A finished recording asks for each map (tests/intent/map-words-permission.md): without the tick nothing is sent.
+    const generate = [...container.querySelectorAll('button')].find(b => b.textContent === 'Generate another map');
+    expect(generate.disabled).toBe(true);
+    await view.settleAfter(() => [...container.querySelectorAll('label')].find(l => l.textContent.includes('I have permission')).querySelector('input').click());
+    await view.settleAfter(() => generate.click());
     await view.settle(200);
     expect(fixture.epistemic).toHaveLength(2);
     expect(fixture.epistemic[1].args.bundle.graph_data[0].node_name).toBe('Another moment');
