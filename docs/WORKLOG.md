@@ -1,3 +1,13 @@
+## 2026-12-01 02:16 IST — The Graph and Discussion menu: heading gone, arrows and alignment fixed (Claude Code)
+
+Branch `claude/menu-remove-more-tools` from `main` `849e2813`, rebased over #308, a draft PR. Owner, with a screenshot: "Remove more tools from there", and why are the two rows collapsed and misaligned; then "All three fixes".
+
+- `components/threads/ThreadsViewerToolbar.jsx`: the "More tools" heading removed, Close stays on the right; both disclosures name their own group; what Artifact details opens starts under its label.
+- `components/threads/viewerMenuRow.js` (new): the one look of a row, used by the actions, Artifact details and (through `rowClassName`, passed by `pages/ThreadsViewer.jsx`) `CardDisplaySettings.jsx`. Without it that component looks as before, so the phone deck's "Conversation options" is unchanged.
+- **Tests first.** `tests/e2e-sites/viewer-menu-rows.spec.js`: the menu as drawn, Graph and Discussion, 1280 and 375 px; 8 of 8 red before the fix with the numbers in `ISSUES.md`. Its first version had one check that passed only because the arrow had not finished turning; it now waits. Nine deliberate breakages, each caught. The jsdom test whose name promised alignment is renamed to what it reads.
+- **Suites.** Sites browser tests 43 of 43. Unit 3350 of 3351; the other (`publicDrive.test.js`) opens a local server, refused by the sandbox, and passes outside it. A first run at load 192 also had three timing failures in two untouched files; both pass alone, three times.
+- **Review.** Independent family: none. Gemini (Antigravity) 429 for about 68 h; `grok-review -m grok-4.5` empty.
+- **Not tested:** Safari and Firefox, a real phone, the published Site.
 ## 2026-12-01 04:16 IST — Outside review of #312 by a free model, its fixes, and `main` `3ab35055`
 
 Owner: "Yes, review it" (Particle, `particle-ai/particle-1:free`, code only, the private host masked, zero cost). Packets, replies and the pass mark, written before any run, are in the session's notes folder (`pr312-review`). Reviewed: `32375894`.

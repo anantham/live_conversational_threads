@@ -3,6 +3,7 @@ import PropTypes from "prop-types";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Compass, Download, Focus, FolderOpen, Network, MessageSquare, Layers, FilePlus2, RefreshCw, FileVideo } from "lucide-react";
 import ViewerFindMenu from "./ViewerFindMenu";
 import TooltipButton from "../TooltipButton";
+import { viewerMenuRow } from "./viewerMenuRow";
 
 const buttonClass = "min-h-11 rounded px-3 text-sm hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-700";
 const secondaryButtonClass = `${buttonClass} text-slate-700`;
@@ -53,23 +54,24 @@ export default function ThreadsViewerToolbar({
     </div>
     <div className="flex shrink-0 items-center justify-end gap-1">
       {sourceAvailable && <button type="button" className={`${secondaryButtonClass} flex w-11 items-center justify-center px-0`} aria-label="Source" title={sourceOpen ? "Hide source" : "Show source"} aria-pressed={sourceOpen} onClick={onToggleSource}><FileVideo aria-hidden="true" size={18} /></button>}
-      <details key={viewMode} ref={moreMenu} className="group relative">
-        <summary aria-label="More options" title="More options" className={`${secondaryButtonClass} flex min-h-11 w-10 cursor-pointer list-none items-center justify-center px-0`}><ChevronDown aria-hidden="true" size={16} className="transition-transform group-open:rotate-180" /><span className="sr-only">More</span></summary>
+      <details key={viewMode} ref={moreMenu} className="group/more relative">
+        <summary aria-label="More options" title="More options" className={`${secondaryButtonClass} flex min-h-11 w-10 cursor-pointer list-none items-center justify-center px-0`}><ChevronDown aria-hidden="true" size={16} className="transition-transform group-open/more:rotate-180" /><span className="sr-only">More</span></summary>
         <div className="fixed right-3 top-3 z-[70] max-h-[calc(100dvh-1.5rem)] w-[min(15rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
-          <div className="flex items-center justify-between px-3 text-xs font-medium text-slate-600">
-            <span>More tools</span>
+          <div className="flex items-center justify-end px-3 text-xs font-medium text-slate-600">
             <button type="button" onClick={() => { moreMenu.current.open = false; }} className="min-h-11 rounded px-2 hover:bg-slate-100">Close</button>
           </div>
           {actionItems.map(([label, action, Icon]) => {
             const handler = { download: onDownloadTranscript, focus: onEnterFocus, library: onOpenLibrary, another: onOpenAnother, refresh: onRefreshFromDrive }[action];
-            return handler && <button key={action} type="button" onClick={handler} className={`${secondaryButtonClass} flex w-full items-center gap-3 text-left`}><Icon aria-hidden="true" size={16} className="shrink-0"/><span>{label}</span></button>;
+            return handler && <button key={action} type="button" onClick={handler} className={viewerMenuRow}><Icon aria-hidden="true" size={16} className="shrink-0"/><span>{label}</span></button>;
           })}
           {cardSettings && <div className="border-t border-slate-100 py-2">{cardSettings}</div>}
-          {(coverage || libraryStatus) && <details className="group border-t border-slate-100 pt-2 text-xs text-slate-600">
-            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 py-2"><ChevronRight aria-hidden="true" size={16} className="shrink-0 transition-transform group-open:rotate-90"/><span>Artifact details</span></summary>
-            {coverage?.auditable && <p>Source links: {coverage.covered_turns} of {coverage.total_turns} turns</p>}
-            {coverage && !coverage.auditable && <p>Source links unavailable for this artifact.</p>}
-            {libraryStatus && <p>{libraryStatus.message}</p>}
+          {(coverage || libraryStatus) && <details className="group/artifact border-t border-slate-100 pt-2 text-xs text-slate-600">
+            <summary className={`${viewerMenuRow} cursor-pointer list-none`}><ChevronRight aria-hidden="true" size={16} className="shrink-0 transition-transform group-open/artifact:rotate-90"/><span>Artifact details</span></summary>
+            <div className="pb-2 pl-10 pr-3">
+              {coverage?.auditable && <p>Source links: {coverage.covered_turns} of {coverage.total_turns} turns</p>}
+              {coverage && !coverage.auditable && <p>Source links unavailable for this artifact.</p>}
+              {libraryStatus && <p>{libraryStatus.message}</p>}
+            </div>
           </details>}
         </div>
       </details>
