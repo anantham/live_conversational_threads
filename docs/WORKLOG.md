@@ -45,6 +45,17 @@ Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The 
 - **Review.** Independent family: none. Gemini (Antigravity) 429 for about 74 h on two models; `grok-review -m grok-4.5` gave no output in 240 s. Two fresh-context Claude reviews (same family, an extra net). First: 2 blocking (Back after opening another file offered this conversation's audio on it; a meeting without its MP3 called complete) and 7 others. Second, of the revised version: no blocking, damage joined instead of refused, a meeting's pieces in Files & export, focus lost, joined files over private storage's 2 MiB. All fixed except what ISSUES.md lists.
 - **Not tested:** Safari and Firefox (not installed for Playwright here), phones, VLC, a real microphone, the published Site.
 - **`main` `6b20ad76` (#302, #303, #307) merged, 23:36 IST.** One conflict, the signature of `RecordingConversationMap`: both sides kept. #304 (in #307) makes a header-only last slice common, and Chrome's is 110 bytes without a Segment [instrument: real recorders stopped after 0 to 120 ms], which the joiner refused: one Stop just after a cut would have turned the whole recording into a zip. Exactly that shape now counts as nothing recorded.
+## 2026-12-01 02:40 IST — A badly formed map is asked for again by itself, up to twice (Claude Code)
+
+Branch `fix/retry-badly-formed-map` from `main` `849e2813`, a draft PR. Owner's ruling: "Yes, retry twice".
+
+- **Why.** One badly formed answer from the model switched live updates off for the rest of the recording (`RecordingConversationMap.jsx`, `setAutomatic(false)` on any failure). 2026-11-30 live test: 7 of about 45 maps from `gemini-3.5-flash-lite`, mostly `hierarchy/parent_missing`; in one run the map stayed at 511 of 1,817 characters.
+- **What.** Automatic updates on and every route the visitor's own key: a badly formed map is asked for again, at most twice in a row, 3 s or more after the one before started, with the words there are by then. Each counts against the 20 attempts. `isBadlyFormedMap` (`openRouterClient.js`) is a list of validation stages: not refusals, cut-off or oversized replies, or unknown rejections. One the Site did not admit (`isNotAdmitted`, `liveChecksAdmission.js`: its own 429, nothing sent) counts the same, because a live check that had just started could otherwise end live mapping.
+- **Not on the Site's key:** two slots, a failed map holds one for five minutes, and the budget is shared.
+- **No new line on the screen.** The pill counts down as usual; the Map making status says the reason and that another try follows.
+- **Intent:** `tests/intent/live-map-retry.md`. **Tests:** `RecordingConversationMap.retry.test.jsx`, `sitesBadlyFormedMap.test.js` (real Worker and client, OpenRouter and Claude reply shapes).
+- **Not done:** the cause. Most of these maps fail because a node names a parent that does not exist, which the Worker could repair instead of refusing (`ISSUES.md`).
+
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 
 Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.
