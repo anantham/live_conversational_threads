@@ -1193,6 +1193,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           navigationRestoreKey={history.restoreKey}
           onNavigationStateChange={onGraphNavigationChange}
           semanticEdges={bundle.edges}
+          argumentTopology={bundle.argument_topology}
           focusNode={mapTarget}
           focusRequestKey={mapRequest}
           semanticZoom={false}

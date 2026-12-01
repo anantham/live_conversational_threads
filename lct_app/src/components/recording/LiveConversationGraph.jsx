@@ -63,7 +63,7 @@ export default function LiveConversationGraph({ bundle: storedBundle, transcript
           {viewToggle}
         </div>
         <div className="relative min-h-0 flex-1 bg-white">
-          <MinimalGraph graphData={nodes} semanticEdges={bundle.edges} selectedNode={selected} setSelectedNode={open}
+          <MinimalGraph graphData={nodes} semanticEdges={bundle.edges} argumentTopology={bundle.argument_topology} selectedNode={selected} setSelectedNode={open}
             focusNode={focus} focusRequestKey={focusKey} viewportReservationKey={String(transcriptVisible)} diagnosticsEnabled={false} hideWeaknessLenses />
         </div>
         {note}
