@@ -63,6 +63,7 @@ import { buildFocusedNeighborhood } from "./graphNeighborhoodFocus";
 import { isGraphNavigationKey, isReadingNavigationKey, navigateGraphNode, nextReadingPathNode } from "./graphNavigation";
 import { semanticLevelAfterViewportMove } from "./semanticTierControl";
 import { createViewportMotionTracker } from "./viewportMotionTracker";
+import { shareLabel, sharesToShow } from "./graph/speakerContributions";
 import { speakerDisplayName } from "../services/speakerDisplay";
 import { graphNavigationMeaning, graphNavigationSnapshot, restoreGraphNavigationState, validGraphViewport } from "./graph/graphNavigationSnapshot";
 
@@ -483,9 +484,8 @@ function MinimalGraphInner({
       // can be shown by stable color markers without repeating names in prose.
       const speakerTurns = Array.isArray(item.source_turns) ? item.source_turns : [];
       const contribution = item.speaker_contributions;
-      const speakerContributionLabel = contribution?.complete
-        ? contribution.speakers.map(({ id, percent }) => `${speakerDisplayName(speakerDisplayNames, id)} ${percent}%`).join(" · ")
-        : "Speaking time unknown";
+      const speakerContributionLabel = sharesToShow(contribution)
+        .map((share) => `${speakerDisplayName(speakerDisplayNames, share.id)} ${shareLabel(share)}`).join(" · ");
 
       // Speaker badge (prefer renamed display name over raw id)
       const speaker = speakerDisplayNames && item.speaker_id

@@ -6,10 +6,12 @@ import { flattenThreadsGraph } from '../../services/threadsArtifact.js';
 import { indexExplicitEdges } from '../../services/edgeContract.js';
 import { enrichGraphNodesWithProvenance } from '../graphProvenance.js';
 import { withThreadLanes } from '../threads/threadPresentation.js';
+import { readingCopy } from '../../services/mapSpeakers.js';
 import { buildSpeakerDisplayNames } from '../../services/speakerDisplay.js';
 import { buildSpeakerColorMapForNodes } from '../graph/colorModes.js';
 
-export default function LiveConversationGraph({ bundle, transcriptVisible, onConfigure, recording, children, quiet }) {
+export default function LiveConversationGraph({ bundle: storedBundle, transcriptVisible, onConfigure, recording, children, quiet }) {
+  const bundle = useMemo(() => readingCopy(storedBundle), [storedBundle]);
   const [mode, setMode] = useState('landscape');
   const [selected, setSelected] = useState(null), [focus, setFocus] = useState(null), [focusKey, setFocusKey] = useState(0);
   const nodes = useMemo(() => bundle ? withThreadLanes(enrichGraphNodesWithProvenance(indexExplicitEdges(flattenThreadsGraph(bundle.graph_data), bundle.edges, true), bundle.utterances || []), bundle.conversation_threads || []) : [], [bundle]);

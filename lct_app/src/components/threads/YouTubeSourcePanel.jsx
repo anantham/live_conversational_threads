@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import PanelResizeHandle from "../PanelResizeHandle";
 import SourceSpeakerEditor from "./SourceSpeakerEditor";
+import { readingCopy } from "../../services/mapSpeakers";
 import { mediaOffsetLabel } from "../../services/mediaSeek";
 import { recordSourceLoadTiming } from "../../services/sourceLoadTiming";
 import { nodeVideoPassages, selectYouTubeRef, validYouTubeRef, validMediaSeconds } from "../../services/youtubeMedia";
@@ -59,6 +60,10 @@ export default function YouTubeSourcePanel({ bundle, node, nodes, compact = fals
   const [active, setActive] = useState(null);
   const [blockedMessage, setBlockedMessage] = useState("");
   const passages = useMemo(() => (bundle.utterances || []).filter(u=>validMediaSeconds(u.timestamp_start)).sort((a,b)=>a.timestamp_start-b.timestamp_start), [bundle.utterances]);
+  const people = useMemo(() => {
+    const drawn = readingCopy(bundle).utterances || [];
+    return new Map((bundle.utterances || []).map((row, index) => [row, drawn[index]?.speaker_id]));
+  }, [bundle]);
   const selectedPassages = useMemo(() => nodeVideoPassages(node, nodes, bundle.utterances || []), [node, nodes, bundle.utterances]);
   const selectedPassageIds = useMemo(() => new Set(selectedPassages.map(u => u.id)), [selectedPassages]);
   const first = node ? selectedPassages[0]?.timestamp_start : passages[0]?.timestamp_start;
@@ -246,7 +251,7 @@ export default function YouTubeSourcePanel({ bundle, node, nodes, compact = fals
         <div ref={passageList} data-viewer-scroll="source-passages" aria-label="Source passages" tabIndex={0} onWheel={()=>{followPlayback.current=false;}} onTouchMove={()=>{followPlayback.current=false;}} onKeyDown={e=>{if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(e.key))followPlayback.current=false;}} className={`mt-1 space-y-1 overflow-y-auto ${compact ? "max-h-[35dvh]" : "max-h-[48dvh]"}`}>
           {passages.map((u) => <button key={u.id} type="button" data-node-source={selectedPassageIds.has(u.id) ? "true" : undefined} aria-current={playbackPassage?.id === u.id ? "true" : undefined} onClick={() => seek(u.timestamp_start)} className={`block w-full rounded border-l-2 px-2 py-2 text-left text-xs leading-5 ${selectedPassageIds.has(u.id) ? "border-amber-400" : "border-transparent"} ${playbackPassage?.id === u.id ? "bg-amber-50" : "hover:bg-stone-50"}`}>
             <span className="text-amber-700">{mediaOffsetLabel(u.timestamp_start)}</span>{" · "}
-            <span className="font-medium">{u.speaker_name || u.speaker_id || "Unknown"}</span>{" "}{u.text}
+            {people.get(u) && <><span className="font-medium">{people.get(u)}</span>{" "}</>}{u.text}
           </button>)}
         </div>
       )}

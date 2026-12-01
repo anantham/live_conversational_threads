@@ -3,20 +3,15 @@ import PropTypes from "prop-types";
 import { ChevronDown, ChevronRight, CornerDownRight, Link2 } from "lucide-react";
 import { AUTHORED_LEVELS, SPEAKER_COLORS } from "../graphConstants";
 import { buildDiscussionModel } from "./discussionModel";
-import { buildSpeakerContributions } from "../graph/speakerContributions";
+import { buildSpeakerContributions, shareLabel, sharesToShow } from "../graph/speakerContributions";
+import { normalizeSpeakerId } from "../../services/speakerDisplay";
+import { speakersToShow, wordsForRow } from "../../services/mapSpeakers";
 import { mediaOffsetLabel } from "../../services/mediaSeek";
 
 const EMPTY = [];
 const control = "min-h-11 rounded px-2 text-sm hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-700";
 const titleOf = (node) => node.node_name || node.title || "Untitled branch";
-const speakerIdOf = (row) => row?.speaker_id == null || String(row.speaker_id).trim() === "" ? null : String(row.speaker_id);
-const readableSpeaker = (id) => {
-  const diarized = /^SPEAKER[_ -]?0*(\d+)$/i.exec(id);
-  return diarized ? `Speaker ${Number(diarized[1]) + 1}` : id;
-};
-const namedSpeaker = (row, id) => [row?.speaker_name, row?.speaker_display]
-  .find((name) => typeof name === "string" && name.trim() && name.trim() !== id);
-const initialsOf = (label) => String(label).split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]).join("").toUpperCase();
+const avatarText = (words) => /^Speaker (S?\d+|[A-Z])$/.exec(words)?.[1] || words.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]).join("").toUpperCase();
 const referencePrefix = { 5: "Arc", 4: "Theme", 3: "Topic", 2: "Idea", 1: "Moment" };
 
 export default function DiscussionView({ nodes, utterances = EMPTY, speakerColorMap = {}, evidenceStatus = "ready", focusRequest, linkBase, expandedIds, onExpandedChange, navigationRestoreKey = 0, onOpenPassage }) {
@@ -31,7 +26,10 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
     if (onExpandedChange) onExpandedChange([...next]); else setLocalExpanded(next);
   }, [onExpandedChange]);
   const [focusTarget, setFocusTarget] = useState(null);
-  const contributions = useMemo(() => buildSpeakerContributions(nodes, utterances), [nodes, utterances]);
+  // People are drawn by the words for them; a passage nobody is known for has none (services/mapSpeakers.js).
+  const shown = useMemo(() => speakersToShow(utterances, nodes), [utterances, nodes]);
+  const contributions = useMemo(() => buildSpeakerContributions(nodes,
+    utterances.map((row) => ({ ...row, speaker_id: wordsForRow(row, shown) }))), [nodes, utterances, shown]);
   const [linkStatus, setLinkStatus] = useState("");
   const requestedNodeId = focusRequest?.id;
   const requestKey = focusRequest?.requestKey;
@@ -46,45 +44,41 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
     try { handledHash.current = window.location.hash.startsWith("#discussion=") ? decodeURIComponent(window.location.hash.slice(12)) : null; }
     catch { handledHash.current = null; }
   }, [navigationRestoreKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const speakers = useMemo(() => {
-    const labels = new Map();
-    model.utteranceById.forEach((row) => {
-      const id = speakerIdOf(row);
-      if (!id) return;
-      const name = namedSpeaker(row, id);
-      if (!labels.has(id) || name) labels.set(id, name || readableSpeaker(id));
-    });
-    return labels;
-  }, [model]);
   const colors = useMemo(() => {
-    const assigned = { ...speakerColorMap };
-    const used = new Set(Object.values(assigned));
-    [...speakers.keys()].forEach((id, index) => {
-      if (assigned[id]) return;
-      const preferred = SPEAKER_COLORS[(index + 1) % SPEAKER_COLORS.length];
-      const color = [preferred, ...SPEAKER_COLORS].find((candidate) => !used.has(candidate)) || preferred;
-      assigned[id] = color;
-      used.add(color);
+    const given = new Map();
+    model.utteranceById.forEach((row) => {
+      const words = wordsForRow(row, shown);
+      if (!words) return;
+      const color = speakerColorMap[words] || speakerColorMap[normalizeSpeakerId(row.speaker_id)];
+      if (!given.get(words)) given.set(words, color);
     });
-    return assigned;
-  }, [speakers, speakerColorMap]);
+    const used = new Set([...given.values()].filter(Boolean));
+    [...given].forEach(([words, color], index) => {
+      if (color) return;
+      const preferred = SPEAKER_COLORS[(index + 1) % SPEAKER_COLORS.length];
+      const next = [preferred, ...SPEAKER_COLORS].find((candidate) => !used.has(candidate)) || preferred;
+      given.set(words, next);
+      used.add(next);
+    });
+    return given;
+  }, [model, shown, speakerColorMap]);
   const speakersByNode = useMemo(() => {
     const result = new Map();
     const collect = (id) => {
       if (result.has(id)) return result.get(id);
       const ids = new Set();
       (model.utterancesByMoment.get(id) || EMPTY).forEach((utteranceId) => {
-        const speakerId = speakerIdOf(model.utteranceById.get(utteranceId));
-        if (speakerId) ids.add(speakerId);
+        const words = wordsForRow(model.utteranceById.get(utteranceId), shown);
+        if (words) ids.add(words);
       });
-      (model.childrenByParent.get(id) || EMPTY).forEach((child) => collect(child).forEach((speakerId) => ids.add(speakerId)));
-      const speakerIds = [...ids];
-      result.set(id, speakerIds);
-      return speakerIds;
+      (model.childrenByParent.get(id) || EMPTY).forEach((child) => collect(child).forEach((words) => ids.add(words)));
+      const people = [...ids];
+      result.set(id, people);
+      return people;
     };
     model.nodeById.forEach((_, id) => collect(id));
     return result;
-  }, [model]);
+  }, [model, shown]);
   const references = useMemo(() => {
     const counts = new Map();
     return new Map(model.nodes.map((node) => {
@@ -94,10 +88,10 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
       return [String(node.id), `${referencePrefix[level] || "Branch"} ${next}`];
     }));
   }, [model]);
-  const avatar = (id, size = "h-7 w-7") => <span key={id} aria-hidden="true"
+  const avatar = (words, size = "h-7 w-7") => <span key={words} aria-hidden="true"
     className={`inline-flex ${size} shrink-0 items-center justify-center rounded-full border border-slate-800/20 text-[11px] font-semibold text-slate-900`}
-    style={{ backgroundColor: colors[id] || SPEAKER_COLORS[0] }}>
-    {initialsOf(speakers.get(id) || readableSpeaker(id))}
+    style={{ backgroundColor: colors.get(words) }}>
+    {avatarText(words)}
   </span>;
   useEffect(() => {
     if (!focusTarget) return;
@@ -164,14 +158,13 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
   const renderUtterance = (id) => {
     const row = model.utteranceById.get(id);
     if (!row) return null;
-    const speakerId = speakerIdOf(row);
-    const speaker = speakerId ? speakers.get(speakerId) : namedSpeaker(row, "") || "Unknown speaker";
+    const speaker = wordsForRow(row, shown);
     return <li key={id} className="my-1 flex min-w-0 gap-3 rounded-lg px-2 py-3" data-utterance-id={id}
-      style={speakerId ? { backgroundColor: `${colors[speakerId] || SPEAKER_COLORS[0]}1a` } : undefined}>
-      {speakerId ? avatar(speakerId, "h-8 w-8") : <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[11px] font-semibold text-slate-900">{initialsOf(speaker)}</span>}
+      style={speaker ? { backgroundColor: `${colors.get(speaker)}1a` } : undefined}>
+      {speaker && avatar(speaker, "h-8 w-8")}
       <div className="min-w-0 flex-1">
         {onOpenPassage && <button type="button" onClick={() => onOpenPassage({ id: row.id, seconds: row.timestamp_start })} className="min-h-11 rounded px-1 text-xs text-amber-800 underline underline-offset-2" aria-label={`Open source passage${mediaOffsetLabel(row.timestamp_start) ? ` at ${mediaOffsetLabel(row.timestamp_start)}` : ""}`}>{mediaOffsetLabel(row.timestamp_start) || "Source"}</button>}
-        <p className="text-xs font-medium text-slate-600">{speaker}</p>
+        {speaker && <p className="text-xs font-medium text-slate-600">{speaker}</p>}
         <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-7 text-slate-800">{typeof row.text === "string" && row.text.length ? row.text : "Exact utterance text unavailable."}</p>
       </div>
     </li>;
@@ -182,7 +175,8 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
     const children = model.childrenByParent.get(id) || EMPTY;
     const rows = model.utterancesByMoment.get(id) || EMPTY;
     const contributorIds = speakersByNode.get(id) || EMPTY;
-    const contribution = node.speaker_contributions || contributions.get(String(id));
+    const contribution = contributions.get(String(id));
+    const shares = sharesToShow(contribution);
     const reference = references.get(id);
     const open = expanded.has(id);
     const regionId = `${prefix}-${id}`;
@@ -196,18 +190,18 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
         <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${tier?.chip || "bg-slate-100"} ${tier?.color || "text-slate-700"}`}>{reference}</span>
         <span className="min-w-0 flex-1">
           <span className="block break-words font-medium">{titleOf(node)}</span>
-          {contribution?.complete && <span className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs font-normal text-slate-600" aria-label="Share of speaking time">
-            {contribution.speakers.map(({id: speakerId, percent}) => <span key={speakerId} className="inline-flex items-center gap-1" title={`${speakers.get(speakerId) || 'Unknown speaker'}: ${percent}% of linked speaking time`}>
-              {avatar(speakerId, "h-5 w-5")}<span>{percent}%</span><span className="sr-only">{speakers.get(speakerId) || 'Unknown speaker'} of linked speaking time</span>
+          {shares.length > 0 && <span className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs font-normal text-slate-600" aria-label="Share of speaking time">
+            {shares.map((share) => <span key={share.id} className="inline-flex items-center gap-1" title={`${share.id}: ${shareLabel(share)} of linked speaking time`}>
+              {avatar(share.id, "h-5 w-5")}<span>{shareLabel(share)}</span><span className="sr-only">{share.id} of linked speaking time</span>
             </span>)}
           </span>}
-          {contribution?.totalPassages > 0 && !contribution.complete && <span className="mt-1 block text-xs font-normal text-slate-500">Speaking-time shares unavailable: timing is incomplete.</span>}
+          {contributorIds.length > 1 && contribution?.totalPassages > 0 && !contribution.complete && <span className="mt-1 block text-xs font-normal text-slate-500">Speaking-time shares unavailable: timing is incomplete.</span>}
         </span>
-        {contributorIds.length > 0 && !contribution?.complete && <span aria-hidden="true" className="mt-0.5 inline-flex shrink-0 items-center gap-1">
-          {contributorIds.slice(0, 3).map((speakerId) => avatar(speakerId, "h-5 w-5"))}
+        {contributorIds.length > 0 && !shares.length && <span aria-hidden="true" className="mt-0.5 inline-flex shrink-0 items-center gap-1">
+          {contributorIds.slice(0, 3).map((words) => avatar(words, "h-5 w-5"))}
           {contributorIds.length > 3 && <span className="text-xs text-slate-600">+{contributorIds.length - 3}</span>}
         </span>}
-        {contributorIds.length > 0 && <span className="sr-only">Speakers: {contributorIds.map((speakerId) => speakers.get(speakerId)).join(", ")}</span>}
+        {contributorIds.length > 0 && <span className="sr-only">Speakers: {contributorIds.join(", ")}</span>}
       </button>
       {linkBase && <button type="button" onClick={() => void copyBranchLink(id)} aria-label={`Copy link to ${reference}: ${titleOf(node)}`}
         className="mt-1 flex min-h-11 w-11 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-700">
@@ -236,8 +230,8 @@ export default function DiscussionView({ nodes, utterances = EMPTY, speakerColor
       <p className="mb-3 text-sm leading-6 text-slate-600">Open a branch to follow its ideas and exact words. A moment can belong to several ideas{linkBase ? "; shared links lead to the same passage." : "."}</p>
       <p role={linkStatus ? "status" : undefined} aria-live="polite" aria-atomic="true"
         className={linkStatus ? "mb-3 text-xs text-slate-700" : "sr-only"}>{linkStatus}</p>
-      {speakers.size > 0 && <div role="group" className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2" aria-label="Speaker colors">
-        {[...speakers].map(([id, label]) => <span key={id} className="inline-flex items-center gap-2 text-sm text-slate-800">{avatar(id)}<span>{label}</span></span>)}
+      {colors.size > 0 && <div role="group" className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2" aria-label="Speaker colors">
+        {[...colors.keys()].map((words) => <span key={words} className="inline-flex items-center gap-2 text-sm text-slate-800">{avatar(words)}<span>{words}</span></span>)}
       </div>}
       <ul className="divide-y divide-slate-200">{model.rootIds.map(renderBranch)}</ul>
       {model.unlinkedUtteranceIds.length > 0 && <details className="mt-4 border-t border-slate-200 pt-2">

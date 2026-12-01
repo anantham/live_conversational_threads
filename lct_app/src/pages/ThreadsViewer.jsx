@@ -39,12 +39,14 @@ import {
   readThreadsFile,
   validateThreadsArtifact,
 } from "../services/threadsArtifact";
+import { readingCopy } from "../services/mapSpeakers";
 import { indexExplicitEdges } from "../services/edgeContract";
 import { generatedMapHasAudio, readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
 import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoundaryCorrection } from "../services/cloud/boundaryLearningStore.js";
 import { recordUserFlag } from "../services/cloud/mapAudit.js";
 import { recordQualitySnapshot } from "../services/cloud/qualityLedgerStore.js";
 import { addReactionMarker } from "../components/threads/conversationTimelineModel";
+import { viewerLensRequest } from "../services/cloud/viewerLensRequest.js";
 import { runEpistemicAnalysis } from "../services/cloud/epistemicPipeline.js";
 import { findClaimIndex, withClaimEvidence, withEpistemic } from "../services/cloud/bundleFieldMerge.js";
 import { configuredMapRoutes, MAP_PROVIDERS, verifyFactualClaim } from "../services/cloud/openRouterClient.js";
@@ -55,6 +57,8 @@ import {
   getThreadsLibraryRecordByDriveFileId,
   rememberThreadsArtifact,
 } from "../services/threadsLibraryStore";
+
+const NO_ROWS = [];
 
 /**
  * Static, LCT-backend-free viewer for a `.threads` artifact (ADR-036).
@@ -250,10 +254,12 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const saveMap = useCallback((map, { saved, failed }, options) => {
     const shown = shownMapRef.current;
     const save = (shown.saves += 1);
-    // Where the map came from, given when it is opened. An edit's save stands in for the opening one, so it
-    // carries this too.
+    // Where the map came from, given when it is opened. Until a save that gives it is stored, an edit's save
+    // stands in for the opening one. After that it is only a fallback: another tab may have stored a newer one.
+    // Decided when the write runs, because an edit can be queued behind the opening save.
     if (options) shown.source = options;
-    void rememberThreadsArtifact(map, shown.source).then((record) => {
+    void rememberThreadsArtifact(map, () => (shown.stored ? { fallbackSource: shown.source } : shown.source)).then((record) => {
+      shown.stored = true;
       if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
@@ -451,23 +457,26 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     [handleFile],
   );
 
+  // Screens draw from this copy, which names only speakers the app knows. Saving, renaming, downloading,
+  // publishing and requests keep using `bundle`, the map as it is stored.
+  const reading = useMemo(() => readingCopy(bundle), [bundle]);
   const baseNodes = useMemo(
-    () => (bundle
+    () => (reading
       ? withThreadLanes(enrichGraphNodesWithProvenance(indexExplicitEdges(
-        flattenThreadsGraph(bundle.graph_data),
-        bundle.edges,
+        flattenThreadsGraph(reading.graph_data),
+        reading.edges,
         true,
-      ), bundle.utterances || []), bundle.conversation_threads || [])
+      ), reading.utterances || []), reading.conversation_threads || [])
       : []),
-    [bundle],
+    [reading],
   );
   const flatNodes = useMemo(() => {
-    const contributions = buildSpeakerContributions(baseNodes, bundle?.utterances || []);
+    const contributions = buildSpeakerContributions(baseNodes, reading?.utterances || []);
     return baseNodes.map(node => ({ ...node, speaker_contributions: contributions.get(String(node.id)) }));
-  }, [baseNodes, bundle?.utterances]);
-  const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, bundle?.utterances || [], bundle?.full_transcript), [flatNodes, bundle]);
+  }, [baseNodes, reading?.utterances]);
+  const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, reading?.utterances || [], reading?.full_transcript), [flatNodes, reading]);
   const speakerColorMap = useMemo(() => buildSpeakerColorMapForNodes(flatNodes), [flatNodes]);
-  const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(bundle || {}), [bundle]);
+  const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(reading || {}), [reading]);
   const findGroups = useMemo(() => buildViewerFindGroups(flatNodes), [flatNodes]);
   const onFindNode = useCallback((id) => {
     setViewMode("discussion");
@@ -554,6 +563,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       return;
     }
     const nodes = flatNodes || [];
+    // A file keeps the speakers as they are stored.
+    const storedNodes = flattenThreadsGraph(bundle.graph_data);
+    const stored = new Map(nodes.map((node, index) => [node, storedNodes[index]]));
     const chunks = nodes.filter(
       (n) => n.semantic_type === "chunk" || Number(n.semantic_level) === 1 || Number(n.level) === 1,
     );
@@ -586,7 +598,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           .slice()
           .sort((a, b) => seqOf(a) - seqOf(b))
           .forEach((n) => {
-            const sp = n.speaker_display || n.speaker_id || "?";
+            const source = stored.get(n) || n;
+            const sp = source.speaker_display || source.speaker_id || "?";
             const ex = (n.source_excerpt || n.summary || "").trim();
             if (ex) lines.push(`[${sp}] ${ex}`);
           });
@@ -691,22 +704,11 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setEpistemicRunning(true);
     setEpistemicError("");
     try {
-      const utterances = Array.isArray(current.utterances) ? current.utterances : [];
-      const source = {
-        recordingId: String(current.conversation_id || "viewer-map").slice(0, 80),
-        startedAt: Date.now(),
-        complete: true,
-        finalTokens: utterances.map((u, idx) => ({
-          text: (idx ? "\n" : "") + String(u.text || "").trim(),
-          speaker: String(u.speaker_display || u.speaker_name || u.speaker_id || "Speaker"),
-          startMs: Number.isFinite(u.timestamp_start) ? Math.round(u.timestamp_start * 1000) : null,
-          endMs: Number.isFinite(u.timestamp_end) ? Math.round(u.timestamp_end * 1000) : null,
-        })),
-      };
-      const enriched = await runEpistemicAnalysis({ source, bundle: current, routes: epistemicRoutes, signal: controller.signal });
+      const { source, bundle: numbered, restore } = viewerLensRequest(current);
+      const enriched = await runEpistemicAnalysis({ source, bundle: numbered, routes: epistemicRoutes, signal: controller.signal });
       // A different map is shown now (switching cancels this pass): these lenses belong to the old one.
       if (mapEpochRef.current !== epoch) return false;
-      const updated = withEpistemic(bundleRef.current, enriched.epistemic);
+      const updated = withEpistemic(bundleRef.current, restore(enriched.epistemic));
       // A message about an earlier claim check does not describe these claims.
       setClaimNotice("");
       commitEdit(updated);
@@ -986,7 +988,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         <div className={`flex min-h-0 min-w-0 flex-1 ${narrowViewer ? "flex-col" : ""}`}>
           {sourceOpen && renderSourcePanel(selectedNodeData || focusNode)}
           <SpatialLandscapeCanvas
-            bundle={bundle}
+            bundle={reading}
             nodes={flatNodes}
             speakerDisplayNames={speakerDisplayNames}
             speakerColorMap={speakerColorMap}
@@ -1022,7 +1024,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     {toolbar}
     <div className={`flex min-h-0 min-w-0 flex-1 ${narrowViewer ? "flex-col" : ""}`}>
       {sourceOpen && renderSourcePanel(null)}
-      <div className="min-h-0 min-w-0 flex-1"><DiscussionView nodes={flatNodes} utterances={bundle.utterances || []} speakerColorMap={speakerColorMap} focusRequest={discussionFocus} linkBase={discussionLinkBase} expandedIds={discussionExpanded} onExpandedChange={setDiscussionExpanded} navigationRestoreKey={history.restoreKey} onOpenPassage={openSourcePassage} /></div>
+      <div className="min-h-0 min-w-0 flex-1"><DiscussionView nodes={flatNodes} utterances={reading.utterances || NO_ROWS} speakerColorMap={speakerColorMap} focusRequest={discussionFocus} linkBase={discussionLinkBase} expandedIds={discussionExpanded} onExpandedChange={setDiscussionExpanded} navigationRestoreKey={history.restoreKey} onOpenPassage={openSourcePassage} /></div>
     </div>
     {flatNodes.length > 0 && <TimelineRibbon graphData={flatNodes} selectedNode={discussionFocus?.id}
       setSelectedNode={(value) => setDiscussionFocus((previous) => {
@@ -1035,6 +1037,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return (
       <div ref={viewerRoot} className="flex h-[100dvh] min-h-0 flex-col">{sourceNotice}{header}{toolbar}<div className="min-h-0 flex-1 [&>div]:h-full"><MobileConversationDeck
         bundle={bundle}
+        reading={reading}
         deckState={mobileDeckState}
         readingPath={mobileReadingPath}
         onReadingPathChange={setMobileReadingPath}
@@ -1149,7 +1152,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
             embedded
             node={selectedNodeData}
             chunkDict={bundle.chunk_dict || {}}
-            artifactUtterances={bundle.utterances || []}
+            artifactUtterances={reading.utterances || []}
             mediaRefs={bundle.media_refs || []}
             onSeekMedia={selectYouTubeRef(bundle) ? seekSourcePassage : undefined}
             onOpenPassage={openSourcePassage}

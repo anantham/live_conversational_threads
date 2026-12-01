@@ -39,6 +39,16 @@ it('is one button until asked for, and one button again when closed', async () =
   expect(container.textContent).not.toContain('Thought 1.');
 });
 
+it('closes the pin list with the rest, so opening again does not show it unasked', async () => {
+  await render({ thoughtPins: [pin(1)] });
+  await click('Checks'); await click('Pins (1 open)');
+  await click('Hide checks and pins'); await click('Checks');
+  expect(container.textContent).not.toContain('Thought 1.');
+  expect(button('Pins (1 open)').getAttribute('aria-expanded')).toBe('false');
+  await click('Pins (1 open)');
+  expect(container.textContent).toContain('Thought 1.');
+});
+
 it('says while closed what is on, what is running, what was found and how many pins there are', async () => {
   await render({ contradictionsOn: true, factCheckOn: true, factCheckRunning: true, contradictionCount: 2, factCheckCount: 3, thoughtPins: [pin(1), pin(2)] });
   expect(button('Checks').textContent).toBe('Checks· 5· 2 pins');

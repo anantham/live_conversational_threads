@@ -4,6 +4,7 @@ import { ExternalLink, GitBranch, MessageSquareText } from "lucide-react";
 
 import { formatSegmentCount, formatSourceDuration } from "../graphProvenance";
 import { buildMediaSeekUrl, mediaOffsetLabel } from "../../services/mediaSeek";
+import { utteranceSpeaker } from "./mobileConversationDeckModel";
 import {useCardDisplay} from "./CardDisplaySettings";
 
 const TIER_TEXT = {
@@ -13,15 +14,6 @@ const TIER_TEXT = {
   4: "text-purple-700",
   5: "text-slate-600",
 };
-
-function utteranceSpeaker(utterance) {
-  return String(
-    utterance?.speaker_name
-      || utterance?.speaker_display
-      || utterance?.speaker_id
-      || "Unknown speaker",
-  );
-}
 
 function wallClockLabel(timestamp) {
   const value = Number(timestamp);
@@ -171,19 +163,19 @@ function UtteranceCard({ mediaRef, snapshot, speakerColorMap }) {
       className="flex h-full min-h-0 flex-col overflow-y-auto touch-pan-y rounded-2xl border border-amber-300 bg-white px-5 py-5 shadow-[0_14px_40px_rgba(15,23,42,0.10)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500"
     >
       <div className="flex items-center justify-between gap-3 text-xs">
-        <span className="font-semibold text-slate-600">Exact utterance</span>
+        <span id={speaker ? undefined : headingId} className="font-semibold text-slate-600">Exact utterance</span>
         <span className="tabular-nums text-slate-400">
           {snapshot.position} of {snapshot.total}
         </span>
       </div>
-      <div className="mt-6 flex items-center gap-2.5">
+      {speaker && <div className="mt-6 flex items-center gap-2.5">
         <span
           aria-hidden="true"
           className="h-3 w-3 shrink-0 rounded-full"
           style={{ backgroundColor: speakerColor }}
         />
         <h2 id={headingId} className="text-base font-semibold text-slate-800">{speaker}</h2>
-      </div>
+      </div>}
       <blockquote className="mt-5 text-[1.2rem] leading-8 text-slate-800">
         {utterance?.text || utterance?.transcript || utterance?.content || "No transcript text is available."}
       </blockquote>
