@@ -168,7 +168,7 @@ describe('Sites recording page', () => {
     expect(transcriptionSwitch().checked).toBe(true);
     expect(transcriptionSwitch().disabled).toBe(false);
     expect(button('Start session').disabled).toBe(true);
-    expect(container.textContent).toContain('Turn it off in Settings to record audio only.');
+    expect(container.textContent).toContain('Turn it off in Settings to record audio only. Audio only stops by itself after 5 minutes at most.');
     await click('Start session');
     expect(container.querySelector('dialog')).toBeNull();
     expect(fixture.sessions).toHaveLength(0);

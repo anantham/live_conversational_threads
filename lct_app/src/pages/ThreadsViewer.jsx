@@ -79,6 +79,8 @@ import {
  * preference persistence, utterance loading). Audio is not part of the bundle.
  */
 
+// A copy that is not what it was opened with (or it is not known what that was) counts as changed.
+const changed = ({ bundle, opened }) => artifactFingerprint(bundle) !== opened;
 // Enough of a library record to save to it again.
 const withoutBundle = (record) => ({ ...record, bundle: undefined });
 // How long to wait for this browser's library before showing a map without it.
@@ -309,7 +311,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
 
   // Opening a map that is remembered here: the library decides first, because it may hold a changed copy of it
   // (tests/intent/reopen-keeps-edited-copy.md). `opening` counts the opens, so a late answer shows nothing.
-  const openingRef = useRef(0), driveDelivered = useRef(false);
+  const openingRef = useRef(0), driveDelivered = useRef("");
   const [opening, setOpening] = useState(false);
   // A version of a saved map that waits for an answer, and the one whose changed copy is shown instead of it.
   const [versionChoice, setVersionChoice] = useState(null), [keptInstead, setKeptInstead] = useState(null);
@@ -322,6 +324,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   }, [showMap]);
   const openRemembered = useCallback((data, source) => {
     const turn = (openingRef.current += 1);
+    driveDelivered.current = source.driveFileId || "";
     const current = () => onScreenRef.current && openingRef.current === turn;
     setVersionChoice(null); setKeptInstead(null); setChoiceError("");
     let validated;
@@ -366,11 +369,11 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       if (!onScreenRef.current || openingRef.current !== turn) return;
       setVersionChoice(null);
       showRecord(stored, answer === "both" ? "Saved on this device as a second copy" : "Saved on this device", answer === "keep" ? undefined : source);
-      setKeptInstead(answer === "keep" ? { ...choice, record: stored, known: true } : null);
+      setKeptInstead(answer === "keep" ? { ...choice, record: stored, edited: changed(stored), known: true } : null);
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not carry out the choice:", cause);
       if (!onScreenRef.current || openingRef.current !== turn) return;
-      if (cause?.record) setVersionChoice({ ...choice, record: cause.record, edited: true, known: false });
+      if (cause?.record) setVersionChoice({ ...choice, record: cause.record, edited: changed(cause.record), known: false });
       setChoiceError(`That did not work, and nothing was changed: ${String(cause?.message || cause)}`);
     }).finally(() => { if (onScreenRef.current) setChoiceBusy(false); });
   }, [versionChoice, showRecord]);
@@ -379,11 +382,11 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const askForFile = () => {
     const { copy, unsaved } = shownMapRef.current;
     if (unsaved) { setClaimNotice("Your last change is not saved on this device. Download the map first; then use the file."); return; }
-    setVersionChoice({ ...keptInstead, record: { ...copy, bundle }, edited: artifactFingerprint(bundle) !== copy.opened });
+    setVersionChoice({ ...keptInstead, record: { ...copy, bundle }, edited: changed({ ...copy, bundle }) });
   };
   /** Whatever is being opened, or asked, is no longer wanted. */
   const leaveOpening = useCallback(() => {
-    openingRef.current += 1; driveDelivered.current = false;
+    openingRef.current += 1; driveDelivered.current = "";
     setOpening(false); setVersionChoice(null); setKeptInstead(null); setChoiceBusy(false); setChoiceError("");
   }, []);
   const ingest = useCallback((data, { sourceName = "", driveFileId: sourceDriveFileId = "", remember = true } = {}) => {
@@ -412,7 +415,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // operation that contacts Drive again.
   useEffect(() => {
     // What Drive just gave is being opened, or waits for an answer; the saved copy must not be shown over it.
-    if (driveDelivered.current) return;
+    if (driveDelivered.current && driveDelivered.current === driveFileId) return;
+    if (driveDelivered.current && driveFileId) leaveOpening(); // a question about another Drive file is not asked here
     if (privateMode || publicId || !driveFileId || artifactId || location.state?.threadsBundle || driveRefreshRequested) return;
     let cancelled = false;
     setSrcLoading(true);
@@ -438,7 +442,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return () => {
       cancelled = true;
     };
-  }, [privateMode, artifactId, publicId, driveFileId, driveRefreshRequested, ingest, location.state]);
+  }, [privateMode, artifactId, publicId, driveFileId, driveRefreshRequested, ingest, leaveOpening, location.state]);
 
   const handleFile = useCallback(
     async (file) => {
@@ -955,7 +959,6 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           refreshing={driveRefreshRequested}
           onCancel={driveRefreshRequested ? () => setDriveRefreshRequested(false) : undefined}
           onArtifact={(artifact, options) => {
-            driveDelivered.current = true;
             ingest(artifact, options);
             setDriveRefreshRequested(false);
           }}

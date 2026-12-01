@@ -223,6 +223,7 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     await act(async () => permission().click()); expect(permission().checked).toBe(true);
     await rerender(personal, { source: source(' More words arrive after the resume, easily enough of them to count as new material for another update of the map, if there were one.') }); await tick(120_000);
     expect([automatic().checked, generateCalls().length, readMapConsent(['anthropic'])]).toEqual([false, 0, false]);
+    expect(permission().checked).toBe(false); // the recording's own answer is a no
   });
 
   it('a yes given in another tab does not start this recording, and a no given there stops it', async () => {
@@ -313,6 +314,18 @@ describe('words are sent for maps only after a yes to the recipients', () => {
     await mount(personal, { liveActive: false });
     await act(async () => permission().click()); await act(async () => permission().click());
     expect([permission().checked, readMapConsent(['anthropic'])]).toEqual([false, null]);
+  });
+
+  it.each([['has failed', () => json({}, 503)], ['has not answered', () => new Promise(() => {})]])('while the setup check %s, a remembered yes is shown and can be withdrawn, and then nothing is sent when setup comes back', async (_, down) => {
+    rememberMapConsent(['anthropic'], true);
+    const up = fetch.getMockImplementation(); let broken = true;
+    fetch.mockImplementation((path, options) => (broken && path === '/api/cloud/map/status' ? Promise.resolve(down()) : up(path, options)));
+    await mount(personal);
+    expect([permission().checked, permission().disabled, generateCalls().length]).toEqual([true, false, 0]);
+    await act(async () => permission().click());
+    expect([permission().checked, readMapConsent(['anthropic'])]).toEqual([false, false]);
+    broken = false; await tick(120_000);
+    expect([permission().checked, generateCalls().length]).toEqual([false, 0]);
   });
 
   it('an order with a Site key is ticked each time, whatever was answered', async () => {
