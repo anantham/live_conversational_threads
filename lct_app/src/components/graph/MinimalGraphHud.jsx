@@ -11,6 +11,12 @@ const LEGACY_TIER_SPECS = [
   { label: "themes", level: 3, chip: "bg-purple-50", border: "border-purple-400", color: "text-purple-700" },
 ];
 
+function focusLinkText({ directNeighborCount: here, outsideNeighborCount: outside = 0, emptyMessage }) {
+  const links = here > 0 ? `${here} direct ${here === 1 ? "link" : "links"}` : null;
+  if (outside > 0) return `${links || "No direct links"} here, ${outside} outside this view`;
+  return links || emptyMessage || "No direct semantic links at this level";
+}
+
 export default function MinimalGraphHud({
   diagnosticsEnabled = true,
   zoomLevel,
@@ -224,10 +230,9 @@ export default function MinimalGraphHud({
           <span className="min-w-0 truncate font-semibold" title={neighborhoodFocus.title}>
             Related to: {neighborhoodFocus.title}
           </span>
-          <span className="shrink-0 text-amber-700">
-            {neighborhoodFocus.directNeighborCount > 0
-              ? `${neighborhoodFocus.directNeighborCount} direct ${neighborhoodFocus.directNeighborCount === 1 ? "link" : "links"}`
-              : "No direct semantic links at this level"}
+          {/* Wraps on a phone, so a long reason leaves room for the card's name. */}
+          <span className="shrink-0 text-amber-700 max-sm:max-w-[10.5rem] max-sm:whitespace-normal">
+            {focusLinkText(neighborhoodFocus)}
           </span>
           <button
             type="button"
@@ -273,6 +278,8 @@ MinimalGraphHud.propTypes = {
   neighborhoodFocus: PropTypes.shape({
     title: PropTypes.string.isRequired,
     directNeighborCount: PropTypes.number.isRequired,
+    outsideNeighborCount: PropTypes.number,
+    emptyMessage: PropTypes.string,
   }),
   clearNeighborhoodFocus: PropTypes.func,
 };
