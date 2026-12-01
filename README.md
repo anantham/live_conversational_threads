@@ -19,6 +19,8 @@ Two double-clickable files in the project root:
 1. **First time only —** double-click **`setup-once.command`**. Installs Postgres + Python/Node deps, creates the local database, writes `lct_python_backend/.env`, and runs migrations.
 2. **Every time —** double-click **`start.command`**. Starts Postgres, the on-device STT server, the backend, and the frontend, then prints the URLs. Open **http://localhost:43173**. Press **Ctrl+C** in that window to stop everything.
 
+> **Only this computer can connect.** The app has no login unless you set one, so it listens on `127.0.0.1`. To use it from another device, read [Other devices](docs/LOCAL_SETUP.md#other-devices) first.
+
 > **The LLM runs separately.** Make sure **Ollama** (or your configured LM Studio / remote box) is running with a model pulled — `start.command` does not manage it. Settings → Runtime → *Active engines* shows each backend's live status, model, where it runs, and empirical speed/cost.
 >
 > If macOS blocks a `.command` ("unidentified developer"), right-click it → **Open** once.
