@@ -3755,11 +3755,24 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **Impact:** a false "could not be transcribed" beside the message that the microphone stopped. No audio or words are lost.
 - **Next step:** if it bothers anyone, take the time in the `ended` handler.
 
+## 2026-12-01 — A map whose node names a missing parent is refused and paid for (OPEN; found by the 2026-11-30 live test)
+
+- **What:** most of the 7 badly formed maps of about 45 were `hierarchy/parent_missing`. `generationReferenceRepair.js` repairs a consistent prefix or suffix drift only, so the whole map is refused over one link.
+- **Impact:** each is a paid call with nothing to show. Live updates now ask again by themselves (branch `fix/retry-badly-formed-map`), on the visitor's own keys; imports and the Site's key do not. Not a blocker.
+- **Next step:** owner's call, since it changes what the map may contain: drop or re-file a node whose parent does not exist, and say so in the audit signals. Measure on Claude first; its rate is not known.
+- **Also:** every try, failed ones included, uses one of the 30 AI requests a run of the 4175 preview allows.
+
 ## 2026-11-30 — Flagging a card does nothing in a map whose nodes are stored in nested lists (OPEN, minor, pre-existing)
 
 - **What:** `recordUserFlag` (`services/cloud/mapAudit.js`) looks for the node in the top level of `graph_data`. `.threads` files may hold lists inside it (`flattenThreadsGraph` reads both), and then it throws "That node is not in this map.", which `handleFlagNode` in `ThreadsViewer.jsx` swallows. Seen in Chromium while writing a test for something else.
 - **Impact:** "Flag misfiled" and "Flag irrelevant" look as if they worked; nothing is recorded or said. Maps this Site generates are flat.
 - **Next step:** look in the flattened graph, and show a message when the flag cannot be recorded.
+
+## 2026-12-01 — A recording that ends with a gap gets no last map by itself (OPEN; found by the streamed-audio test of the retry)
+
+- **What:** `complete` needs no transcript gap (`SitesNewConversation.jsx`), and automatic updates run only while recording or once complete. After Stop with a lost slice the pill stays at "N new words · Map now".
+- **Impact:** the last words are unmapped until someone presses Map now. They are saved. Seen with the Mac overloaded (load 200, the M5 server 6 to 17 s per 6 s slice). Not a blocker; a retry already promised does run.
+- **Next step:** let one last automatic map run after Stop whether or not there was a gap; the map already says "partial transcript".
 
 ## 2026-12-01 — Live checks send the transcript to the own-key providers without naming or asking them (OPEN, owner decision)
 
