@@ -22,8 +22,8 @@ const rows = () => [...idea().querySelectorAll('li')].map(li => li.textContent);
 it('a visit opens the note at that visit, another visit at that one, and closing forgets it', () => {
   render();
   expect(idea()).toBeNull();
-  click('01:05'); expect(rows()).toEqual(['1:05 · Speaker S1Rain barrels.']);
-  click('05:00'); expect(rows()).toEqual(['5:00 · Speaker S1Back to the barrels.']);
+  click('01:05'); expect(rows()).toEqual(['1:05Rain barrels.']);
+  click('05:00'); expect(rows()).toEqual(['5:00Back to the barrels.']);
   click('Close idea'); expect(idea()).toBeNull();
 });
 

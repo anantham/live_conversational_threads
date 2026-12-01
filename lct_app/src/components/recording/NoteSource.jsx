@@ -55,7 +55,7 @@ export default function NoteSource({ bundle, node, range = null, audio = null, p
       <ul className="mt-1 space-y-1">
         {passages.slice(0, shown).map(passage => {
           const timed = validMediaSeconds(passage.timestamp_start), at = timed ? mediaOffsetLabel(passage.timestamp_start) || '0:00' : '';
-          const who = passage.speaker_id ? speakerLabel({ speaker: passage.speaker_id }, speakerNames) : '';
+          const who = passage.speaker_id ? speakerLabel({ speaker: passage.speaker_id, displaySpeaker: passage.speaker_name || passage.speaker_display }, speakerNames) : '';
           const words = <><span className="mr-1 font-medium text-slate-700">{[at, who].filter(Boolean).join(' · ')}</span><span className="whitespace-pre-wrap">{passage.text}</span></>;
           return <li key={passage.id} className="flex items-start gap-1">
             {timed && canPlay && <button type="button" onClick={() => listen(passage)} aria-label={`Play from ${at}`} title={`Play from ${at}`}
