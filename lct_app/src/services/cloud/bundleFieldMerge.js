@@ -20,6 +20,20 @@ export function withNewAuditSignals(latest, added) {
   return { ...latest, audit_signals: [...signals, ...(Array.isArray(added) ? added : [])] };
 }
 
+const drawing = bundle => JSON.stringify([bundle?.conversation_id, bundle?.full_transcript, (bundle?.edges || []).map(e => [e.id, e.from_node_id, e.to_node_id, e.relation_type]),
+  (bundle?.graph_data || []).map(n => [n.id, n.semantic_level, n.node_name, n.summary || '', n.parent_id || null, n.source_ref?.utterance_ids || []])]);
+
+/**
+ * Stop rebuilds the map on screen from its nodes and edges, to mark it complete. What other passes and the user
+ * added (cruxes, claims and their fact checks, audit findings) is still true of it, so it moves over. A map that
+ * draws anything else, even of the same words, gets nothing: findings name the nodes of the map they were made on.
+ */
+export function withCarriedFindings(previous, next) {
+  if (!previous || !next || drawing(previous) !== drawing(next)) return next;
+  const missing = Object.keys(previous).filter(key => !Object.hasOwn(next, key));
+  return missing.length ? { ...next, ...Object.fromEntries(missing.map(key => [key, previous[key]])) } : next;
+}
+
 const claimText = claim => String(claim?.note || claim?.statement || '').trim();
 
 /**

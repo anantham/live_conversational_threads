@@ -60,6 +60,30 @@ function findLineIdForUtterances(ids, utterancesById, lines) {
   return null;
 }
 
+/** Resolve a pin against the current transcript, even when its lines have been resegmented. */
+export function resolvePinLineId(pin, lines) {
+  if (!lines.length) return null;
+  if (Number.isFinite(pin.audioMs)) {
+    const timed = lines.filter(line => Number.isFinite(line.startMs));
+    let nearest = null, bestDistance = Infinity;
+    for (const line of timed) {
+      const end = Number.isFinite(line.endMs) ? Math.max(line.startMs, line.endMs) : line.startMs;
+      const distance = Math.max(line.startMs - pin.audioMs, pin.audioMs - end, 0);
+      // Prefer the named speaker (if stable) at a genuine overlap, then the latest turn start.
+      const sameSpeaker = Boolean(pin.speaker && line.speaker === pin.speaker);
+      const nearestSameSpeaker = Boolean(pin.speaker && nearest?.speaker === pin.speaker);
+      const betterTie = sameSpeaker !== nearestSameSpeaker ? sameSpeaker : line.startMs > (nearest?.startMs ?? -Infinity);
+      if (distance < bestDistance || (distance === bestDistance && betterTie)) {
+        nearest = line;
+        bestDistance = distance;
+      }
+    }
+    // Provisional speech can be pinned before a matching line has reached the settled transcript.
+    if (timed.length) return bestDistance <= 1_000 ? nearest.id : null;
+  }
+  return lines.some(line => line.id === pin.lineId) ? pin.lineId : lines.at(-1).id;
+}
+
 export function countLiveCheckCategories(bundle) {
   const ep = bundle?.epistemic;
   if (!ep || typeof ep !== 'object') return { contradictions: 0, assumptions: 0, factChecks: 0 };

@@ -3,12 +3,13 @@
 //   PDF transcripts (never fakes WPM, silences, or overlaps from PDF estimates).
 // - Computes per-speaker baseline WPM and relative pace peaks/slowdowns, overlap/floor-yielding
 //   events, and post-silence transitions (same speaker continued vs other answered vs new thread).
-// - A passage with no identified speaker (UNATTRIBUTED_SPEAKER, matched on the raw id so a rename cannot
+// - A passage with no identified speaker (isNobody, decided by the raw id so a rename cannot
 //   hide it) is unknown: left out of pace baselines and overlap pairs, and a pause next to it is
 //   "unknown_speaker". Diarization intervals with no speaker are dropped; speaker 0 stays "0".
 
 import { formatVisitClock } from "./spatialLandscapeModel.js";
-import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from "../../services/speakerDisplay.js";
+import { isNobody } from "../../services/mapSpeakers.js";
+import { normalizeSpeakerId } from "../../services/speakerDisplay.js";
 
 const countWords = (text) => String(text || "").match(/\S+/g)?.length || 0;
 const MIN_PACE_SECONDS = 1.5;
@@ -25,11 +26,11 @@ function median(values) {
 
 function speakerNameOf(u, speakerDisplayNames) {
   const id = u?.speaker_id ? String(u.speaker_id) : "";
-  return (id && speakerDisplayNames?.[id]) || u?.speaker_name || u?.speaker_display || id || "Speaker";
+  return (id && speakerDisplayNames?.[id]) || u?.speaker_name || u?.speaker_display || id;
 }
 
 // Compared on the raw id, not the display name, so naming this speaker cannot make it count as a person.
-const isUnattributed = (u) => normalizeSpeakerId(u?.speaker_id) === UNATTRIBUTED_SPEAKER;
+const isUnattributed = (u) => isNobody(u?.speaker_id);
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -175,7 +176,9 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
 
   const floorSource = rawDiar.length >= 2 ? rawDiar : timed;
   // An unidentified passage is no one's solo time, and its overlap with a speaker is not known to be two people.
-  const floorPartition = computeFloorPartition(floorSource.filter((u) => !isUnattributed(u)), speakerDisplayNames);
+  // When some voice has no words of its own, the time left over would be called silence, so there are no floor shares.
+  const floorPartition = bundle?.all_voices_shown === false ? null
+    : computeFloorPartition(floorSource.filter((u) => !isUnattributed(u)), speakerDisplayNames);
 
   // 1. Per-speaker baseline WPM + relative pace shifts
   const samplesBySpeaker = new Map();
@@ -339,7 +342,7 @@ export function buildSpeakingDynamics(bundle, { approximateTiming = false, speak
         seconds: curr.timestamp_start,
         label: formatVisitClock(curr.timestamp_start) || "00:00",
         gapSeconds: round1(gap),
-        nextSpeaker: currSpeaker,
+        nextSpeaker: isUnattributed(prev) || isUnattributed(curr) ? "" : currSpeaker,
         outcome,
         excerpt: String(curr.text || "").trim(),
       });

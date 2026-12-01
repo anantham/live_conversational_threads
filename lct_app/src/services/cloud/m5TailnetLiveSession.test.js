@@ -951,3 +951,105 @@ describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
     expect(speakers).toEqual(['segment-1:1']);
   });
 });
+
+describe('PCM capture and continuous archive', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+  function pcmSession({ reply, connectFails = false } = {}) {
+    const track = { stop: vi.fn() }, starts = [];
+    const fetchMock = vi.fn(async (url, options) => String(url).endsWith('/health')
+      ? Response.json({ status: 'healthy', engine: 'synthetic-engine' })
+      : reply?.(options.body.get('file').name, options.signal) || Response.json({ segments: [] }));
+    const processor = { connect: vi.fn(), disconnect: vi.fn() };
+    const closed = vi.fn(async () => {});
+    class Context {
+      state = 'running';
+      sampleRate = 16000;
+      destination = {};
+      createMediaStreamSource() { return { connect() { if (connectFails) throw new Error('Synthetic refusal'); }, disconnect: vi.fn() }; }
+      createScriptProcessor() { return processor; }
+      close = closed;
+    }
+    class Recorder extends FakeMediaRecorder {
+      start(...args) { starts.push(args); super.start(); }
+    }
+    vi.stubGlobal('AudioContext', Context);
+    vi.stubGlobal('MediaRecorder', Recorder);
+    vi.stubGlobal('fetch', fetchMock);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [track] }) },
+    });
+    const onAudio = vi.fn(), onTranscript = vi.fn(), onMetrics = vi.fn(), onFailure = vi.fn();
+    const session = new M5TailnetLiveSession({ onAudio, onTranscript, onMetrics, onFailure });
+    const feed = seconds => processor.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(seconds * 16000).fill(0.2) },
+    });
+    const uploads = () => fetchMock.mock.calls.slice(1).map(([, options]) => options.body);
+    return { session, feed, uploads, starts, track, closed, onAudio, onTranscript, onMetrics, onFailure };
+  }
+  const segmentReply = (start, end, text) => Response.json({
+    _engine: 'synthetic-live-engine', _session_tracked: true, _session_tracking_epoch: 'synthetic-epoch',
+    segments: [{ start, end, text, speaker: '1' }],
+  });
+
+  it('uploads two independent WAV windows while starting the archive recorder only once', async () => {
+    const f = pcmSession({ reply: name => name === 'window-1.wav' ? segmentReply(6.1, 6.8, 'I agree') : segmentReply(0.1, 2.3, 'I agree with that.') });
+    await f.session.start();
+    f.feed(7);
+    await f.session.uploadQueue;
+    expect(f.onTranscript).toHaveBeenLastCalledWith(expect.objectContaining({ finalText: '', partialText: 'I agree' }));
+    f.feed(6);
+    await f.session.stop();
+    expect(f.starts).toEqual([[1000]]);
+    expect(f.uploads().map(body => body.get('file').name)).toEqual(['window-1.wav', 'window-2.wav']);
+    expect(f.uploads().every(body => body.get('file').size === 224044 && body.get('live_slice') === 'true')).toBe(true);
+    expect(f.uploads()[0].get('session_id')).toBe(f.uploads()[1].get('session_id'));
+    expect(f.onTranscript).toHaveBeenLastCalledWith(expect.objectContaining({ finalText: 'I agree with that.', partialText: '' }));
+    expect(f.onMetrics).toHaveBeenLastCalledWith(expect.objectContaining({ engine: 'synthetic-live-engine', audioSeconds: 13 }));
+    expect(f.onAudio).toHaveBeenLastCalledWith(expect.objectContaining({ complete: true, transcriptGaps: 0,
+      segments: [expect.objectContaining({ mimeType: 'audio/webm;codecs=opus', blob: expect.objectContaining({ size: 4 }) })] }));
+    expect(f.closed).toHaveBeenCalledOnce();
+    expect(f.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('inserts older recovered captions at their capture time without losing the archive', async () => {
+    let first = true;
+    const f = pcmSession({ reply: name => {
+      if (name !== 'window-1.wav') return segmentReply(1, 2, 'Later reply.');
+      if (first) { first = false; return new Response(null, { status: 500 }); }
+      return segmentReply(1, 2, 'Earlier passage.');
+    } });
+    await f.session.start();
+    f.feed(13);
+    await f.session.stop();
+    expect(f.uploads().map(body => body.get('file').name)).toEqual(['window-1.wav', 'window-2.wav', 'window-1.wav']);
+    expect(f.onTranscript).toHaveBeenLastCalledWith(expect.objectContaining({ finalText: 'Earlier passage.\nLater reply.' }));
+    expect(f.onAudio).toHaveBeenLastCalledWith(expect.objectContaining({ complete: true, transcriptGaps: 0 }));
+  });
+
+  it('closes a refused PCM tap before starting the existing archive and uploads no WAV', async () => {
+    const f = pcmSession({ connectFails: true });
+    await f.session.start(); await f.session.stop();
+    expect(f.starts).toEqual([[]]);
+    expect(f.uploads().map(body => body.get('file').name)).toEqual(['slice-1.webm']);
+    expect(f.closed).toHaveBeenCalledOnce();
+  });
+
+  it('bounds a blocked upload queue and keeps the archive when Stop gives up', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const f = pcmSession({ reply: (_name, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }) });
+    await f.session.start();
+    f.feed(67); // 11 windows; at most 8 PCM blobs may wait.
+    await Promise.resolve();
+    expect(f.session.untranscribed.size).toBe(8);
+    const stop = f.session.stop();
+    await vi.advanceTimersByTimeAsync(M5_FINALIZE_MS);
+    await stop;
+    expect(f.starts).toEqual([[1000]]);
+    expect(f.uploads()).toHaveLength(1);
+    expect(f.onAudio).toHaveBeenLastCalledWith(expect.objectContaining({ complete: true, transcriptGaps: 11 }));
+    expect(f.track.stop).toHaveBeenCalledOnce();
+  });
+});

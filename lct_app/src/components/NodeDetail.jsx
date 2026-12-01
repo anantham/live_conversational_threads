@@ -805,7 +805,7 @@ export default function NodeDetail({
                 className="mt-1 max-h-56 overflow-y-auto rounded bg-gray-50 border border-gray-100 px-2 py-1.5 text-xs text-gray-600 leading-relaxed"
               >
                 {visibleUtterances.rows.map((u) => {
-                  const label = u.speaker_name || u.speaker_id || "?";
+                  const label = u.speaker_name || u.speaker_id || (canEditSpeakers ? "?" : "");
                   const isEditing = editingUtteranceId === u.id;
                   const wallClock = utteranceClockLabel(u.timestamp_start);
                   const seekUrl = buildMediaSeekUrl(mediaRef, u.timestamp_start);
@@ -862,7 +862,7 @@ export default function NodeDetail({
                       ) : (
                         <span className="font-medium text-gray-500">{label}</span>
                       )}
-                      <span className="text-gray-300">: </span>
+                      {label && <span className="text-gray-300">: </span>}
                       <span>{u.text}</span>
                       {u._hl && !isEditing && (
                         <button

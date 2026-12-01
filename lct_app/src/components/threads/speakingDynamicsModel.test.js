@@ -371,7 +371,7 @@ describe("speakingDynamicsModel", () => {
         { utterances: [utt("a", "1", 0, 8), utt("b", UNATTRIBUTED_SPEAKER, 11, 11.6, "Yes.")] },
         { speakerDisplayNames: { "1": "Maya", [UNATTRIBUTED_SPEAKER]: "Ravi" } },
       );
-      expect(res.silences.map((s) => [s.nextSpeaker, s.outcome])).toEqual([["Ravi", "unknown_speaker"]]);
+      expect(res.silences.map((s) => [s.nextSpeaker, s.outcome])).toEqual([["", "unknown_speaker"]]);
     });
 
     it("leaves an unattributed passage out of pace baselines and pace shifts", () => {

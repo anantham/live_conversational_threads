@@ -6,11 +6,13 @@ import { flattenThreadsGraph } from '../../services/threadsArtifact.js';
 import { indexExplicitEdges } from '../../services/edgeContract.js';
 import { enrichGraphNodesWithProvenance } from '../graphProvenance.js';
 import { withThreadLanes } from '../threads/threadPresentation.js';
+import { readingCopy } from '../../services/mapSpeakers.js';
 import { buildSpeakerDisplayNames } from '../../services/speakerDisplay.js';
 import { buildSpeakerColorMapForNodes } from '../graph/colorModes.js';
 import NoteSource from './NoteSource.jsx';
 
-export default function LiveConversationGraph({ bundle, transcriptVisible, onConfigure, recording, children, quiet, audio = null, playbackBlocked = '', onShowInTranscript = null }) {
+export default function LiveConversationGraph({ bundle: storedBundle, transcriptVisible, onConfigure, recording, children, quiet, audio = null, playbackBlocked = '', onShowInTranscript = null }) {
+  const bundle = useMemo(() => readingCopy(storedBundle), [storedBundle]);
   const [mode, setMode] = useState('landscape');
   // The note that is open, and the visit it was opened at (null: the whole note).
   const [selected, setSelected] = useState(null), [range, setRange] = useState(null), [focus, setFocus] = useState(null), [focusKey, setFocusKey] = useState(0);
