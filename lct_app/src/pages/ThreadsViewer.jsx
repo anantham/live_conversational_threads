@@ -11,6 +11,7 @@ import TimelineRibbon from "../components/TimelineRibbon";
 import ThreadsFileButton from "../components/threads/ThreadsFileButton";
 import DriveThreadsGate from "../components/threads/DriveThreadsGate";
 import PublicDriveThreadsGate from "../components/threads/PublicDriveThreadsGate";
+import GeneratedMapNotice from "../components/threads/GeneratedMapNotice";
 import ThreadsViewerHeader from "../components/threads/ThreadsViewerHeader";
 import ThreadsViewerToolbar from "../components/threads/ThreadsViewerToolbar";
 import SpatialLandscapeCanvas from "../components/threads/SpatialLandscapeCanvas";
@@ -32,17 +33,19 @@ import { COMPACT_VIEWER_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { useViewerHistory } from "../hooks/useViewerHistory";
 import { buildSpeakerDisplayNames } from "../services/speakerDisplay";
 import { useLocalConversationAudio } from "../hooks/useLocalConversationAudio";
+import { useSavedAudioDownload } from "../hooks/useSavedAudioDownload";
 import {
   flattenThreadsGraph,
   readThreadsFile,
   validateThreadsArtifact,
 } from "../services/threadsArtifact";
 import { indexExplicitEdges } from "../services/edgeContract";
-import { readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
+import { generatedMapHasAudio, readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
 import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoundaryCorrection } from "../services/cloud/boundaryLearningStore.js";
 import { recordUserFlag } from "../services/cloud/mapAudit.js";
 import { recordQualitySnapshot } from "../services/cloud/qualityLedgerStore.js";
 import { addReactionMarker } from "../components/threads/conversationTimelineModel";
+import { viewerLensRequest } from "../services/cloud/viewerLensRequest.js";
 import { runEpistemicAnalysis } from "../services/cloud/epistemicPipeline.js";
 import { findClaimIndex, withClaimEvidence, withEpistemic } from "../services/cloud/bundleFieldMerge.js";
 import { configuredMapRoutes, MAP_PROVIDERS, verifyFactualClaim } from "../services/cloud/openRouterClient.js";
@@ -186,6 +189,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // A public copy can carry the same conversation id as a recording on this device; its page must not
   // play the owner's private local audio under a "visible to everyone" banner.
   const localAudioUrl = useLocalConversationAudio(conversationId, !hasYouTubeSource && !publicId);
+  // Downloads of the same local audio: only in the view of a map just generated from audio, and only for that
+  // conversation. Never for a public or private-cloud copy, nor for a file opened afterwards in this page.
+  const [audioConversationId, setAudioConversationId] = useState(null);
+  const savedAudio = useSavedAudioDownload(conversationId, ephemeral && conversationId === audioConversationId);
   useEffect(() => { setPlayheadSeconds(null); setAudioSeekRequest(null); }, [conversationId]);
   const audioSeekHandled = useCallback(() => setAudioSeekRequest(null), []);
   const [readingPath, setReadingPath] = useState({threadId: null, nodeIds: []});
@@ -244,10 +251,12 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const saveMap = useCallback((map, { saved, failed }, options) => {
     const shown = shownMapRef.current;
     const save = (shown.saves += 1);
-    // Where the map came from, given when it is opened. An edit's save stands in for the opening one, so it
-    // carries this too.
+    // Where the map came from, given when it is opened. Until a save that gives it is stored, an edit's save
+    // stands in for the opening one. After that it is only a fallback: another tab may have stored a newer one.
+    // Decided when the write runs, because an edit can be queued behind the opening save.
     if (options) shown.source = options;
-    void rememberThreadsArtifact(map, shown.source).then((record) => {
+    void rememberThreadsArtifact(map, () => (shown.stored ? { fallbackSource: shown.source } : shown.source)).then((record) => {
+      shown.stored = true;
       if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
@@ -265,6 +274,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     try {
       const validated = validateThreadsArtifact(data);
       replaceMap(validated);
+      setAudioConversationId(null); // only the handoff below turns it on, for its own map
       setHistorySession((value) => value + 1);
       setGraphNavigation(null);
       setGraphRevision(0);
@@ -368,8 +378,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       return;
     }
     ingest(routedBundle, { sourceName: location.state?.sourceName || "", remember: !ephemeral });
+    setAudioConversationId(generatedMapHasAudio(generatedMapId) ? routedBundle.conversation_id : null);
     releaseGeneratedMap(generatedMapId);
-    if (ephemeral) setLibraryStatus({ state: "memory", message: "Generated map · not saved" });
+    if (ephemeral) setLibraryStatus({ state: "memory", message: "Map copy · not saved" });
     setSrcLoading(false);
   }, [ingest, privateMode, publicId, ephemeral, generatedMapId, generatedBundle, location.state]);
 
@@ -683,22 +694,11 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setEpistemicRunning(true);
     setEpistemicError("");
     try {
-      const utterances = Array.isArray(current.utterances) ? current.utterances : [];
-      const source = {
-        recordingId: String(current.conversation_id || "viewer-map").slice(0, 80),
-        startedAt: Date.now(),
-        complete: true,
-        finalTokens: utterances.map((u, idx) => ({
-          text: (idx ? "\n" : "") + String(u.text || "").trim(),
-          speaker: String(u.speaker_display || u.speaker_name || u.speaker_id || "Speaker"),
-          startMs: Number.isFinite(u.timestamp_start) ? Math.round(u.timestamp_start * 1000) : null,
-          endMs: Number.isFinite(u.timestamp_end) ? Math.round(u.timestamp_end * 1000) : null,
-        })),
-      };
-      const enriched = await runEpistemicAnalysis({ source, bundle: current, routes: epistemicRoutes, signal: controller.signal });
+      const { source, bundle: numbered, restore } = viewerLensRequest(current);
+      const enriched = await runEpistemicAnalysis({ source, bundle: numbered, routes: epistemicRoutes, signal: controller.signal });
       // A different map is shown now (switching cancels this pass): these lenses belong to the old one.
       if (mapEpochRef.current !== epoch) return false;
-      const updated = withEpistemic(bundleRef.current, enriched.epistemic);
+      const updated = withEpistemic(bundleRef.current, restore(enriched.epistemic));
       // A message about an earlier claim check does not describe these claims.
       setClaimNotice("");
       commitEdit(updated);
@@ -912,7 +912,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const refreshFromDrive = !publicId && driveFileId ? () => setDriveRefreshRequested(true) : undefined;
   const originNotice = privateMode
     ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Private cloud copy · edits stay in this view</span><button type="button" onClick={onPrivateClose} className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700">Close private conversation</button></div>
-    : ephemeral ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Generated map · kept in this view · not saved</span><button type="button" className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" onClick={downloadMap}>Download map</button></div>
+    : ephemeral ? <GeneratedMapNotice audio={savedAudio} onDownloadMap={downloadMap} />
       : publicId && <div className="shrink-0 border-b border-slate-200 bg-amber-50 px-4 py-2 text-xs text-slate-700">Public copy · visible to everyone · edits stay in this view</div>;
   // Shown in every layout, so a claim check that ends after the reader changed view still says so.
   const sourceNotice = <>

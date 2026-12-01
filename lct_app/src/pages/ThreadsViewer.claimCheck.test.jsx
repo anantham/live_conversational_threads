@@ -17,9 +17,10 @@ import { act, StrictMode, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRecordingThreads } from '../services/cloud/recordingThreads.js';
+import { buildThreadsLibraryRecord } from '../services/threadsArtifact';
 
 const context = vi.hoisted(() => ({ bundle: null, params: {}, record: null }));
-const spies = vi.hoisted(() => ({ remember: null, verify: null, lenses: null }));
+const spies = vi.hoisted(() => ({ given: [], remember: null, verify: null, lenses: null }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () => context.params,
   useLocation: () => ({ pathname: '/view', search: '', state: { threadsBundle: context.bundle, remember: true, sourceName: 'fixture.threads' } }) }));
 vi.mock('../contexts/SitesRuntimeContext', () => ({ useSitesRuntime: () => ({
@@ -29,7 +30,10 @@ vi.mock('../services/cloud/openRouterClient.js', async importOriginal => ({
 vi.mock('../services/cloud/epistemicPipeline.js', () => ({ runEpistemicAnalysis: (...args) => spies.lenses(...args) }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => false }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (...args) => spies.remember(...args),
+vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (bundle, options) => {
+    spies.given.push(typeof options === 'function' ? options() : options); // what it would give if its write ran now
+    return spies.remember(bundle, options);
+  },
   getThreadsLibraryRecord: async () => context.record, getThreadsLibraryRecordByDriveFileId: () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: () => {} }));
 vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ bundle, nodes, onAddReaction, onVerifyClaim, onFlagNode, onBoundaryCorrection, onOpenVisit, onRunEpistemic, overflowMenu }) => (
@@ -68,6 +72,7 @@ let host, root;
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  spies.given = [];
   spies.remember = vi.fn(async () => ({ id: 'fixture-saved' }));
   context.params = {}; context.record = null;
   spies.verify = vi.fn();
@@ -438,20 +443,110 @@ it('clears a refusal when the lenses are run again, and keeps it when that run f
   expect(alerts().some(text => text.includes('Nothing was sent'))).toBe(false);
 });
 
-// The opening save is the only one given the file name and Drive link. A later edit's save stands in for it,
-// so it must carry them too; another map must not inherit them.
-it('saves the source of a map again with each edit, and not with the next map', async () => {
+// The opening save is the only one given the file name and Drive link. Until a save that carries them is stored, an
+// edit's save stands in for it and gives them as the opening does. After that they are only a fallback, for a copy
+// that was removed meanwhile: another tab may have stored newer ones. Another map must not inherit them.
+/** What a save gives, asked when its write runs, as the library asks it. */
+const given = options => (typeof options === 'function' ? options() : options);
+const lastGiven = () => spies.given.at(-1);
+/** The library, with the real rules for what a record holds. `stored.record` is what is on the device. */
+function realRecords() {
+  const stored = { record: null };
+  spies.remember = vi.fn(async (bundle, options) => {
+    stored.record = buildThreadsLibraryRecord(bundle, { ...given(options), existing: stored.record });
+    return stored.record;
+  });
+  return stored;
+}
+const origin = ({ sourceName, driveFileId }) => ({ sourceName, driveFileId });
+
+it('keeps a file name and Drive link stored by another tab when the map is edited here', async () => {
+  const stored = realRecords();
+  await act(async () => root.render(<ThreadsViewer />));
+  expect(origin(stored.record)).toEqual({ sourceName: 'fixture.threads', driveFileId: undefined });
+  // Another tab opens the same map from a renamed file on Drive.
+  stored.record = { ...stored.record, sourceName: 'renamed.threads', driveFileId: 'newer-drive-file' };
+  for (const edit of ['stub react', 'stub flag', 'stub split']) {
+    await click(edit);
+    expect(origin(stored.record), edit).toEqual({ sourceName: 'renamed.threads', driveFileId: 'newer-drive-file' });
+  }
+});
+
+it('gives the file name back when an edit saves a map that was removed meanwhile', async () => {
+  const stored = realRecords();
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub react');
+  stored.record = null;
+  await click('stub react');
+  expect(stored.record.sourceName).toBe('fixture.threads');
+});
+
+it('saves the source of a map with each edit until one save of it is stored, and not with the next map', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const opening = await startSave(null);
-  const source = spies.remember.mock.calls[0][1];
+  const source = spies.given[0];
   expect(source.sourceName).toBe('fixture.threads');
   await click('stub react');
-  expect(spies.remember.mock.calls.at(-1)[1]).toEqual(source);
+  expect(lastGiven()).toEqual(source);
   await act(async () => opening.reject(new Error('Synthetic storage failure')));
   expect(alerts()).toEqual([]);
-  await openOther();
+  // The edit's save was stored and carried it, so from here it is only a fallback.
   await click('stub react');
-  expect(spies.remember.mock.calls.at(-1)[1].sourceName).toBe('other.threads');
+  expect(lastGiven()).toEqual({ fallbackSource: source });
+  await openOther();
+  const other = lastGiven();
+  expect(other.sourceName).toBe('other.threads');
+  await click('stub react');
+  expect(lastGiven()).toEqual({ fallbackSource: other });
+});
+
+it('keeps giving the source after a save that failed', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const opening = await startSave(null);
+  const source = spies.given[0];
+  await act(async () => opening.reject(new Error('Synthetic storage failure')));
+  await click('stub react');
+  expect(lastGiven()).toEqual(source);
+});
+
+it('counts the opening save as stored even when a newer edit is still being saved', async () => {
+  const opening = await startSave(null);
+  const source = spies.given[0], edit = deferred();
+  spies.remember.mockImplementationOnce(() => edit.promise);
+  await click('stub react');
+  await act(async () => opening.resolve({ id: 'fixture-saved' }));
+  await click('stub react');
+  expect(lastGiven()).toEqual({ fallbackSource: source });
+  await act(async () => edit.resolve({ id: 'fixture-saved' }));
+});
+
+it('decides when the write runs, so an edit queued behind the opening save does not put back an old file name', async () => {
+  const stored = { record: null }, queue = [];
+  // The library's queue, by hand: a write runs, and asks what to give, only when its turn comes.
+  spies.remember = vi.fn((bundle, options) => new Promise(resolve => queue.push(() => {
+    stored.record = buildThreadsLibraryRecord(bundle, { ...given(options), existing: stored.record });
+    resolve(stored.record);
+  })));
+  const write = () => act(async () => queue.shift()());
+  await act(async () => root.render(<ThreadsViewer />));
+  await click('stub react'); // asked for while the opening save is still waiting
+  await write();
+  stored.record = { ...stored.record, sourceName: 'renamed.threads' };
+  await write();
+  expect(stored.record.sourceName).toBe('renamed.threads');
+  expect(stored.record.bundle.reaction_markers).toHaveLength(1);
+});
+
+it('a save stored after its map was left does not count as a save of the map now shown', async () => {
+  const opening = await startSave(null);
+  const pending = deferred();
+  spies.remember.mockImplementation(() => pending.promise); // the next map's opening save stays open
+  await openOther();
+  const other = lastGiven();
+  await act(async () => opening.resolve({ id: 'fixture-saved' }));
+  await click('stub react');
+  expect(lastGiven()).toEqual(other);
+  await act(async () => pending.resolve({ id: 'other-saved' }));
 });
 
 it('does not give a saved map the source of the map opened before it', async () => {
@@ -461,7 +556,8 @@ it('does not give a saved map the source of the map opened before it', async () 
   await act(async () => root.render(<ThreadsViewer />));
   await act(async () => { await Promise.resolve(); });
   await click('stub react');
-  const [saved, source] = spies.remember.mock.calls.at(-1);
+  const [saved] = spies.remember.mock.calls.at(-1), source = lastGiven();
   expect(saved.conversation_id).toBe('fixture-saved');
   expect(source?.sourceName).toBeUndefined();
+  expect(source?.fallbackSource?.sourceName).toBeUndefined();
 });

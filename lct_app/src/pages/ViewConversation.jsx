@@ -23,6 +23,7 @@ import { apiFetchCached, apiHeaders, API_BASE_URL, invalidateApiCache, readError
 import { useDataProvider } from "../services/dataProvider";
 import { fetchConversationParticipants } from "../services/participantsApi";
 import { measureAsync } from "../utils/performanceTelemetry";
+import { confirmApproveRevision, confirmRetranscribe } from "./confirmRetranscribe";
 
 function sanitizeNodeArray(chunk) {
   return (Array.isArray(chunk) ? chunk : []).filter(
@@ -295,7 +296,7 @@ export default function ViewConversation() {
   }, [conversationId]);
 
   const handleRevisionApprove = useCallback(async (revisionId) => {
-    if (revisionActionState.busy) return;
+    if (revisionActionState.busy || !confirmApproveRevision()) return;
     setRevisionActionState({ busy: true, error: "" });
     try {
       const resp = await dataProvider.conversations.approveRevision(conversationId, revisionId, {
@@ -310,7 +311,7 @@ export default function ViewConversation() {
       // Mark the revision gone locally; caller should also POST to data.next to re-run.
       setPendingRevisions((prev) => prev.filter((r) => r.id !== revisionId));
       setRevisionActionState({ busy: false, error: "" });
-      // Fire-and-forget the reprocess to apply the approved transcript.
+      // Fire-and-forget the reprocess. It transcribes the recording again; the approved text is not applied.
       if (data.next) {
         dataProvider.conversations.fetchNext(data.next, { headers: apiHeaders() }).catch(() => {});
       }
@@ -442,7 +443,7 @@ export default function ViewConversation() {
   }, [allNodes, selectedNode]);
 
   const handleReprocess = useCallback(async () => {
-    if (reprocessState.status === "running") return;
+    if (reprocessState.status === "running" || !confirmRetranscribe()) return;
     const abort = new AbortController();
     reprocessAbortRef.current = abort;
     setReprocessState({ status: "running", message: "Starting…", progress: 0 });
@@ -569,14 +570,14 @@ export default function ViewConversation() {
               type="button"
               onClick={handleReprocess}
               disabled={reprocessState.status === "running"}
-              className="flex items-center justify-center text-slate-400 hover:text-slate-600 transition-colors p-1 disabled:cursor-wait disabled:opacity-50"
-              title={reprocessState.status === "error" ? reprocessState.message : "Re-transcribe from stored audio (replaces utterances and graph)"}
-              aria-label="Re-transcribe conversation"
+              className="flex items-center justify-center gap-1 text-xs text-slate-500 hover:text-slate-700 transition-colors p-1 disabled:cursor-wait disabled:opacity-50"
+              title={reprocessState.status === "error" ? reprocessState.message : "Transcribe again from the recording. Replaces the words, names, map and analyses; asks first."}
             >
               <RefreshCw
                 size={16}
                 className={reprocessState.status === "running" ? "animate-spin" : reprocessState.status === "done" ? "text-green-500" : reprocessState.status === "error" ? "text-red-400" : ""}
               />
+              Re-transcribe…
             </button>
           )}
           {allNodes.length > 0 && (
@@ -637,10 +638,10 @@ export default function ViewConversation() {
               disabled={revisionActionState.busy}
               onClick={() => handleRevisionApprove(rev.id)}
               className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-green-700 hover:bg-green-100 disabled:opacity-50 disabled:cursor-wait"
-              title="Apply this revised transcript and rebuild the graph"
+              title="Transcribes the recording again and replaces the words, names, map and analyses. The revised text itself is not applied. Asks first."
             >
               <CheckCircle size={12} />
-              Approve
+              Approve and re-transcribe…
             </button>
             <button
               type="button"
