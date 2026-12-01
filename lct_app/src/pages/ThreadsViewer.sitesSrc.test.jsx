@@ -14,7 +14,7 @@ vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn(), useParams: () =
 const provider = vi.hoisted(() => ({ current: null }));
 vi.mock("../services/dataProvider", async importOriginal => ({ ...(await importOriginal()), useDataProvider: () => provider.current }));
 vi.mock("../hooks/useMediaQuery", () => ({ COMPACT_VIEWER_QUERY: "", useMediaQuery: () => false }));
-vi.mock("../services/threadsLibraryStore", () => ({ rememberThreadsArtifact: async () => ({ id: "local" }), getThreadsLibraryRecord: vi.fn(), getThreadsLibraryRecordByDriveFileId: vi.fn() }));
+vi.mock("../services/threadsLibraryStore", () => ({ openThreadsArtifact: async bundle => ({ outcome: 'new', edited: false, record: { id: 'local', bundle } }), rememberThreadsArtifact: async () => ({ id: "local" }), getThreadsLibraryRecord: vi.fn(), getThreadsLibraryRecordByDriveFileId: vi.fn() }));
 vi.mock("../components/MinimalGraph", () => ({ default: ({ graphData }) => <div data-testid="graph">{graphData.map(node => node.node_name).join(" ")}</div> }));
 vi.mock("../components/MinimalLegend", () => ({ default: () => null }));
 vi.mock("../components/NodeDetail", () => ({ default: () => null }));

@@ -1,3 +1,16 @@
+## 2026-12-01 03:02 IST — Opening a map again never replaces an edited copy without asking (Claude Code)
+
+Branch `fix/reopen-keeps-edited-copy` from `main` `849e2813`, `main` `3ab35055` (#308) merged in, a draft PR. From a documentation audit: opening the same `.threads` file or `?src=` link again, and a plain reload after opening a file from the Library, replaced the edited copy in this browser while the page said "Saved on this device". Reproduced on `main` first, in Chromium. Nothing merged or published. Decision: `docs/adr/2026-12-01-reopen-keeps-edited-copy.md`. Intent: `lct_app/tests/intent/reopen-keeps-edited-copy.md`.
+
+- **The library decides, in one transaction** (`threadsLibraryStore.js` `openThreadsArtifact`), and the viewer shows a map only after its answer. The version a copy was opened from shows the copy and offers the file; another version is a question (keep mine, keep both, replace), and until the answer nothing is written.
+- **Edits go to the copy that is shown**, not to whatever has the same conversation id, and not to something another tab stored in its place.
+- **Drive refresh and the import page's save** follow the same rule (`saveImportedMap.js`).
+- **#308 kept, in a new place.** Its file name rule (an edit's own is only a fallback) holds because opening now stores the source itself. Six of its unit tests in `ThreadsViewer.claimCheck.test.jsx` were about the opening save overtaking an edit, which can no longer happen; they were replaced by tests of what is there now. Its browser tests are unchanged and pass.
+- **Review.** Gemini (agy): quota, 68 h left. Grok: empty answer. A fresh-context Claude review, not an independent family, found 4 major and 9 minor defects, most of them reproduced (among them: opening a download of a changed copy made it count as unchanged; "keep both" ids were reused after a removal). All fixed, each with a test that fails on the reviewed version.
+- **Second review of the fixes**, by another fresh-context Claude agent: 2 medium and 3 low, reproduced, all fixed. A copy from before this rule has no instance, so an edit of it could still land on what another tab had put in its place; and after a refused "Replace", "Open my copy" opened a different copy than the one named. A third look found one low one, fixed: a save that failed while the question was open.
+- **Checked.** 42 deliberate breaks, all caught but one, which changed nothing and is gone.
+- **Not covered:** two tabs editing one copy from different starting points (as before).
+
 ## 2026-12-01 02:57 IST — The app asks before it transcribes a saved conversation again (Claude Code)
 
 Branch `fix/ask-before-retranscribe`, a draft PR. The owner: "Five critical first" (asked by another session); this is the second of the two about the self-hosted app. Only the click: the calls themselves are as before, and a snapshot or undo is the owner's decision.

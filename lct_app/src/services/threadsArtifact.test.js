@@ -3,6 +3,7 @@ import { selectYouTubeRef } from "./youtubeMedia";
 import { buildMediaSeekUrl, selectMediaRef } from "./mediaSeek";
 
 import {
+  artifactFingerprint,
   buildThreadsLibraryRecord,
   flattenThreadsGraph,
   validateThreadsArtifact,
@@ -178,5 +179,23 @@ describe("threads artifact contract", () => {
     expect(record.driveFileId).toBe("abc_DEF-1234");
     expect(record).not.toHaveProperty("accessToken");
     expect(record).not.toHaveProperty("refreshToken");
+  });
+
+  it("keeps what a copy stands for through an edit, and the place of a second copy", () => {
+    const first = buildThreadsLibraryRecord(artifact(), { recordId: "other~2", baseId: "other", copy: 2, versions: ["a"] });
+    expect(first).toMatchObject({ id: "other~2", baseId: "other", copy: 2, versions: ["a"] });
+    expect(first.title).toMatch(/ \(copy 2\)$/);
+    const edited = buildThreadsLibraryRecord(artifact(), { recordId: "other~2", existing: first, versions: ["a", "b"] });
+    expect(edited).toMatchObject({ id: "other~2", baseId: "other", copy: 2, versions: ["a", "b"], title: first.title });
+  });
+});
+
+describe("artifactFingerprint", () => {
+  it("does not depend on the order of keys, or on what JSON does not keep", () => {
+    expect(artifactFingerprint({ b: [{ d: 1, c: undefined }], a: 2 })).toBe(artifactFingerprint({ a: 2, b: [{ d: 1 }] }));
+  });
+  it("tells every kind of change apart, the order of a list included", () => {
+    const maps = [{ a: [1, 2] }, { a: [2, 1] }, { a: [1, 2], b: null }, { a: ["1", 2] }, { a: [1, 3] }, { a: { 0: 1, 1: 2 } }, { b: [1, 2] }, {}];
+    expect(new Set(maps.map(artifactFingerprint)).size).toBe(maps.length);
   });
 });

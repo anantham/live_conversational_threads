@@ -102,6 +102,26 @@ function stableTextHash(value) {
   return (hash >>> 0).toString(36);
 }
 
+const sorted = (value) => (Array.isArray(value) ? value.map(sorted)
+  : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
+
+/** The same for two maps with the same content, whatever the order of their keys. Not for security: two 53-bit hashes. */
+export function artifactFingerprint(bundle) {
+  const text = JSON.stringify(sorted(JSON.parse(JSON.stringify(bundle))));
+  const hash = (seed) => {
+    let a = 0xdeadbeef ^ seed, b = 0x41c6ce57 ^ seed;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      a = Math.imul(a ^ code, 2654435761);
+      b = Math.imul(b ^ code, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  };
+  return `${text.length.toString(36)}-${hash(0)}-${hash(1)}`;
+}
+
 function fallbackTitle(sourceName) {
   const cleaned = String(sourceName || "").replace(/\.threads$/i, "").trim();
   return cleaned || "Untitled conversation";
@@ -129,14 +149,32 @@ export function buildThreadsLibraryRecord(bundle, options = {}) {
   const sourceName = String(options.sourceName || kept?.sourceName || "").trim();
   const driveFileId = String(options.driveFileId || kept?.driveFileId || "").trim();
 
+  // What this copy is, kept through every save. Only while it is not stored (it was removed in another tab): `of`, what
+  // the page that saves knows of it.
+  const known = options.existing || options.of;
+  // A second copy of a conversation has its own id; an edit of it must not land on the first.
+  const id = options.recordId || threadsArtifactId(validated);
+  const baseId = known?.baseId || options.baseId || id;
+  const copy = known?.copy || options.copy || 0;
+  // The versions of the file that open this copy without a question: the one it was opened from, and those declined.
+  const versions = [...new Set([...(known?.versions || []), ...(options.versions || [])])];
+  // The content it was opened with. Other content now means that it was changed since.
+  const opened = options.opened || known?.opened;
+  // Which copy this is, when another is stored under the same id later (after a removal, or a replacement).
+  const instance = options.instance || known?.instance;
+  const title = String(validated.conversation_title || validated.conversation_name || "").trim() || fallbackTitle(sourceName);
+
   return {
-    id: threadsArtifactId(validated),
-    title:
-      String(validated.conversation_title || validated.conversation_name || "").trim() ||
-      fallbackTitle(sourceName),
+    id,
+    ...(baseId !== id ? { baseId } : {}),
+    ...(copy ? { copy } : {}),
+    ...(versions.length ? { versions } : {}),
+    ...(opened ? { opened } : {}),
+    ...(instance ? { instance } : {}),
+    title: copy ? `${title} (copy ${copy})` : title,
     sourceName,
     nodeCount: flattenThreadsGraph(validated.graph_data).length,
-    firstOpenedAt: options.existing?.firstOpenedAt || now,
+    firstOpenedAt: known?.firstOpenedAt || now,
     lastOpenedAt: now,
     ...(driveFileId ? { driveFileId } : {}),
     bundle: validated,
