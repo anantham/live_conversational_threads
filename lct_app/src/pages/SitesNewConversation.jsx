@@ -16,7 +16,9 @@ import { M5TailnetLiveSession } from '../services/cloud/m5TailnetLiveSession.js'
 import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
+import { mapRecipientNames, mapRecipients, ownKeysOnly, readMapConsent, rememberMapConsent } from '../services/cloud/mapConsent.js';
 import { recordRecordingTiming } from '../services/cloud/recordingTiming.js';
+import { AUDIO_ONLY_SECONDS, durationText } from '../services/cloud/recordingLimits.js';
 import { readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sitesCostStore.js';
 import RecordingTranscriptFiles from '../components/recording/RecordingTranscriptFiles.jsx';
 import RecordingAudioFiles from '../components/recording/RecordingAudioFiles.jsx';
@@ -26,6 +28,7 @@ import RecordingConversationMap from '../components/recording/RecordingConversat
 import { createRecordingTranscript } from '../services/cloud/recordingTranscript.js';
 import RecordingConsentDialog from '../components/recording/RecordingConsentDialog.jsx';
 import ConversationTranscriptionSetting from '../components/recording/ConversationTranscriptionSetting.jsx';
+import RecordingTimeLeft from '../components/recording/RecordingTimeLeft.jsx';
 import CloudRecordingToolbar from '../components/recording/CloudRecordingToolbar.jsx';
 import ConversationNavigation, { CloseConversationTools } from '../components/recording/ConversationNavigation.jsx';
 import ConversationServiceStatus from '../components/recording/ConversationServiceStatus.jsx';
@@ -68,6 +71,8 @@ export default function SitesNewConversation() {
   const [audio, setAudio] = useState(null), [transcript, setTranscript] = useState(emptyTranscript);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [saving, setSaving] = useState(false);
   const [saveStartedAt, setSaveStartedAt] = useState(null);
+  // What was answered about making maps when this recording began. In this page only: it is about this start.
+  const [mapAnswer, setMapAnswer] = useState(null);
   const [recording, setRecording] = useState(null), [saveSubject, setSaveSubject] = useState('Audio');
   const [generating, setGenerating] = useState(false);
   const runtime = useSitesRuntime();
@@ -263,8 +268,16 @@ export default function SitesNewConversation() {
     const plan = { transcribe, voiceProvider, sonioxFallback, m5Url, m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '' };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
-    if (hasRecordingConsent(recipients)) { void start(plan); return; }
-    setPendingRecording({ ...plan, recipients, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
+    const agreed = hasRecordingConsent(recipients);
+    // Whoever is named, or was answered for, now is who this recording may send words to, also when the order changes
+    // before its first words.
+    plan.mapOrder = { recipients: mapRecipients(mapRoutes), ownKeys: transcribe && ownKeysOnly(mapRoutes) };
+    // The same for who may receive the words for maps, when the order is all the visitor's own keys (mapConsent.js).
+    const words = plan.mapOrder.ownKeys ? plan.mapOrder.recipients : [];
+    const mapQuestion = words.length && readMapConsent(words) === null
+      ? { words, names: mapRecipientNames(mapRoutes, MAP_PROVIDERS) } : null;
+    if (agreed && !mapQuestion) { void start(plan); return; }
+    setPendingRecording({ ...plan, recipients, agreed, mapQuestion, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
   }
 
   // Start can begin a recording without the dialog, so two quick presses must not start two sessions.
@@ -277,7 +290,7 @@ export default function SitesNewConversation() {
     try { await begin(plan); } finally { starting.current = false; }
   }
 
-  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '', m5Token = '' }) {
+  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '', m5Token = '', mapOrder = null }) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     setPendingRecording(null);
     const id = globalThis.crypto?.randomUUID?.();
@@ -288,6 +301,7 @@ export default function SitesNewConversation() {
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
+    setMapAnswer(mapOrder && { id, recipientSet: JSON.stringify(mapOrder.recipients), yes: mapOrder.ownKeys && readMapConsent(mapOrder.recipients) === true });
     setRecording(nextRecording); archive.begin(nextRecording, archive.preference);
     navigate(archive.preference === 'local' ? `/new?local=${id}` : '/new', { replace: true });
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
@@ -299,7 +313,7 @@ export default function SitesNewConversation() {
       onStage: value => { if (alive.current && session.current === m5) { setActivity(value); archive.update({ stage: value.stage }); if (value.stage === 'stopped' && recoverableError.current) { const cleared = recoverableError.current; recoverableError.current = ''; setError(current => current === cleared ? '' : current); setVoiceHealth(current => current?.ok === false && current.detail === cleared ? null : current); } } },
       onAudio: value => { if (alive.current && session.current === m5) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
       onAudioChunk: chunk => { if (alive.current && session.current === m5) archive.append(chunk); },
-      onTranscript: value => { if (alive.current && session.current === m5) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } } },
+      onTranscript: value => { if (alive.current && session.current === m5) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } } },
       onMetrics: metrics => { if (alive.current && session.current === m5) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
       onMicStream: value => { if (alive.current && session.current === m5) setMicStream(value); },
       onFailure: failure => { if (alive.current && session.current === m5) { recoverableError.current = failure.recoverable ? failure.message : ''; setError(failure.message); setVoiceHealth({ service: 'm5_tailnet', ok: false, at: Date.now(), detail: failure.message }); } },
@@ -314,7 +328,7 @@ export default function SitesNewConversation() {
     }); return cloud; };
     const startCloud = cloud => {
       const key = runtime?.keys.soniox;
-      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : 300,
+      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : AUDIO_ONLY_SECONDS,
         ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
     };
     const next = useM5Live ? createM5() : createCloud();
@@ -327,7 +341,7 @@ export default function SitesNewConversation() {
       // The M5 server could not be reached before anything was recorded. Settings lists the speech
       // providers in order, so carry on with Soniox when it is set up (the consent dialog named it).
       if (useM5Live && failure?.canTryNext && sonioxFallback && sonioxLive) {
-        setError(''); setNotice(`${failure.message} Using Soniox instead.`);
+        setError(''); setNotice(`${failure.message} Using Soniox instead. It stops by itself after ${durationText(capabilities.transcription.max_session_seconds)} at most.`);
         // Nothing from the M5 attempt may describe the Soniox session.
         setVoiceHealth(null); setVoiceMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
         const cloud = createCloud();
@@ -465,12 +479,19 @@ export default function SitesNewConversation() {
       }
       currentText += token.text || '';
     }
-    const excerpt = (currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const provisional = transcript.partialTokens.at(-1);
+    const anchor = provisional || tokens.at(-1);
+    const excerpt = (provisional?.text?.trim() || currentText.trim() || transcript.partialText?.trim() || 'Pinned moment').slice(0, 140);
+    const audioMs = Number.isFinite(anchor?.startMs)
+      ? Math.round((anchor.startMs + (anchor.endMs ?? anchor.startMs)) / 2)
+      : activity?.stage === 'recording' ? Math.max(0, Date.now() - activity.startedAt + (activity.elapsedOffsetMs || 0)) : null;
+    const speaker = anchor?.speaker || currentSpeaker || '';
+    const shownSpeaker = anchor?.displaySpeaker || displaySpeaker;
     setThoughtPins(prev => [
       ...prev,
-      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, speaker: currentSpeaker || '', displaySpeaker, excerpt, status: 'open', at: Date.now() },
+      { id: `pin-${Date.now()}-${prev.length}`, lineId, startMs, audioMs, speaker, displaySpeaker: shownSpeaker, excerpt, status: 'open', at: Date.now() },
     ]);
-  }, [transcript.finalTokens, transcript.partialText]);
+  }, [transcript.finalTokens, transcript.partialTokens, transcript.partialText, activity]);
   const removePin = useCallback(pinId => setThoughtPins(prev => prev.filter(p => p.id !== pinId)), []);
   const setPinStatus = useCallback((pinId, status) => {
     setThoughtPins(prev => prev.map(p => (p.id === pinId ? { ...p, status } : p)));
@@ -597,6 +618,9 @@ export default function SitesNewConversation() {
     navigate('/view', { state: { generatedMapId: stageGeneratedMap(map, { audio: recording?.source !== 'youtube-import' }), remember: false } });
   }
   const settled = !active && activity?.stage !== 'paused';
+  const audioOnly = `You can still record audio. Audio only stops by itself after ${durationText(AUDIO_ONLY_SECONDS)} at most.`;
+  // Null on the M5, which has no limit. Read with each tick of the clock.
+  const leftMs = activity?.stage === 'recording' || activity?.stage === 'paused' ? session.current?.remainingMs?.() ?? null : null;
   // While a recording runs or is paused, the indicator describes the provider transcribing it. Once it has
   // ended or failed to start, the indicator describes the provider the next Start would use, so a failed
   // Soniox start cannot leave it on Soniox after the M5 has become the live provider.
@@ -610,8 +634,8 @@ export default function SitesNewConversation() {
         {archive.status.state === 'error' && <ConversationStorageStatus status={archive.status} preference={archive.preference} onRetry={archive.retry} />}
         {restoring && <p role="status">Opening saved conversation…</p>}
         {!supported && <p className="text-rose-800">This browser needs HTTPS, microphone access and audio-recording support.</p>}
-        {(slowSetup || activity || saving) && <><p role="status" className={(recordingNow || (activity?.quiet && !slowSetup)) && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
-        {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voicePaused ? 'Live transcription is closed for now. Shared transcription is paused on this Site. You can still record audio.' : voiceLimited ? 'Live transcription is closed for now. It has reached its shared limit. You can still record audio.' : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only.</> : 'Live transcription is not available yet. Local recording uses no transcription credits.'}</p>}
+        {(slowSetup || activity || saving) && <><p role="status" className={(recordingNow || ((activity?.quiet || (activity?.limit && settled)) && !slowSetup)) && !saving ? 'sr-only' : undefined}>{saving ? `Saving ${saveSubject.toLowerCase()} to your private files` : active ? activity.message : slowSetup ? 'Checking connections' : activity.message}</p>{(slowSetup || saving || activity?.stage === 'finalizing') && <p className="tabular-nums">{elapsed} s elapsed · Time remaining unknown</p>}{slowSetup && <button className="min-h-8 underline underline-offset-2" onClick={() => setupRequest.current?.abort()}>Cancel connection check</button>}{saving && <button className="min-h-8 underline underline-offset-2" onClick={() => saveRequest.current?.abort()}>Cancel private save</button>}</>}
+        {!setup && !active && activity?.stage !== 'paused' && !pendingRecording && !live && <p>{voicePaused ? `Live transcription is closed for now. Shared transcription is paused on this Site. ${audioOnly}` : voiceLimited ? `Live transcription is closed for now. It has reached its shared limit. ${audioOnly}` : transcribe ? <>Live transcription is unavailable. Turn it off in <button className="underline underline-offset-2" onClick={() => setPanel('settings')}>Settings</button> to record audio only. Audio only stops by itself after {durationText(AUDIO_ONLY_SECONDS)} at most.</> : `Live transcription is not available yet. Local recording uses no transcription credits. It stops by itself after ${durationText(AUDIO_ONLY_SECONDS)} at most.`}</p>}
         {active && micSilent && <p role="status" className="text-amber-800">No sound is reaching the microphone. Check which input your browser is using.</p>}
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
@@ -661,7 +685,7 @@ export default function SitesNewConversation() {
         </div>
         <div hidden={panel !== 'map'}>
           {!recordingArtifact?.source && <p className="pt-12 text-sm text-slate-600">Start transcription to map your conversation. Confirmed words will be available here as you speak.</p>}
-          {recordingArtifact?.source && <RecordingConversationMap savedBundle={map} retention={recording?.retention} backend={runtime?.preferences.map[0] || chosenBackend} onBackendChange={setBackend} onHealthChange={handleInferenceHealth} source={recordingArtifact.source} privateEnabled={privateSaving} saving={saving} onGeneratingChange={setGenerating} onMapChange={mapReady} onMapStatusChange={setMapError} onScheduleChange={setMapSchedule} mapNowRequest={mapNowRequest} onExplore={exploreMap} recordingBusy={active || activity?.stage === 'paused'} liveActive={activity?.stage === 'recording'} onPrivateSave={(file, subject) => void savePrivate(file, subject)} />}
+          {recordingArtifact?.source && <RecordingConversationMap startAnswer={mapAnswer} savedBundle={map} retention={recording?.retention} backend={runtime?.preferences.map[0] || chosenBackend} onBackendChange={setBackend} onHealthChange={handleInferenceHealth} source={recordingArtifact.source} privateEnabled={privateSaving} saving={saving} onGeneratingChange={setGenerating} onMapChange={mapReady} onMapStatusChange={setMapError} onScheduleChange={setMapSchedule} mapNowRequest={mapNowRequest} onExplore={exploreMap} recordingBusy={active || activity?.stage === 'paused'} liveActive={activity?.stage === 'recording'} onPrivateSave={(file, subject) => void savePrivate(file, subject)} />}
         </div>
         <div hidden={panel !== 'files'}>
           {map && <button className="min-h-11 text-sm underline underline-offset-4" onClick={() => setPanel('map')}>Download or save your map</button>}
@@ -672,6 +696,7 @@ export default function SitesNewConversation() {
       </aside>
     </section>
     <footer className="relative shrink-0 border-t border-gray-100 bg-white/80 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:px-4">
+      <RecordingTimeLeft ms={leftMs} ended={settled && activity?.limit ? activity.message : undefined} />
       <div className={active || activity?.stage === 'paused' ? "flex w-full items-center justify-between gap-2 max-[380px]:flex-col-reverse max-[380px]:items-stretch" : "grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2"}>
         <ConversationServiceStatus
           backend={backend}
@@ -697,6 +722,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={() => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); void start(plan); }} />}
+    {pendingRecording && <RecordingConsentDialog retention={archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} agreed={pendingRecording.agreed} mapRecipients={pendingRecording.mapQuestion?.names} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => setPendingRecording(null)} onConfirm={maps => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); if (plan.mapQuestion) rememberMapConsent(plan.mapQuestion.words, maps); void start(plan); }} />}
   </main>;
 }

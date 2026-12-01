@@ -29,8 +29,8 @@
 - The import page shows that first overview while the re-ask runs, says so, and starts nothing on it (no audit,
   publishing or epistemic pass). A cancel keeps it and says it is kept. A replacement restarts the live canvas,
   and names streamed by a reply that is not kept are dropped. Before a run, the consent line says the
-  transcript may be sent again and that a refused request goes to the next provider listed, for every detail
-  choice, and the run still waits for consent.
+  transcript may be sent again and that a refused request may go to another model or to the next provider listed, for
+  every detail choice, and the run still waits for consent.
 - Wherever a run stops, the page says what is true (2026-11-29): before this run's overview, "before the overview
   finished" at 0%; after the overview and before the first detail call, "before detail started" with the overview
   kept, at 10%; from the first detail call, the count of topic groups. An earlier run's map never counts.

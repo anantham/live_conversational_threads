@@ -1,11 +1,3 @@
-## 2026-12-01 — Left open by the question before re-transcribing (branch `fix/ask-before-retranscribe`)
-
-- **There is no snapshot or undo (OPEN, the owner's decision).** The calls in `docs/API_DOCUMENTATION.md`, "Calls That Overwrite", delete at once, and an API client is not asked.
-- **Approving a revision does not apply it (OPEN, older).** The recording is transcribed again instead (TODO in `revisions_api.py`).
-- **Approving without a stored recording loses the revision (OPEN, older).** It is marked approved, then the re-transcription is refused (404) and the page does not say so: the call is fire-and-forget, so any failure of it is silent and the page is not reloaded.
-- **An approval and "Re-transcribe" can run at the same time (OPEN, older).** Nothing stops two runs of one conversation.
-- **A re-transcription rewrites the participants (OPEN, older).** The people picked become speaker labels, and "voice clip stays local" goes with them.
-
 ## 2026-12-01 — Left open by the loopback default (branch `fix/selfhost-listen-on-this-computer`)
 
 - **`start_services.ps1` still binds the backend to `0.0.0.0` (OPEN).** Windows; its two servers are not changed here. Next: give it `scripts/listen_host.py` too, on a machine where it can be run.
@@ -14,6 +6,14 @@
 - **`AUTH_TOKEN` alone leaves recordings open (OPEN, older).** The launchers now refuse to open the network without `AUDIO_DOWNLOAD_TOKEN`; a backend started by other means only logs a warning (`middleware.py`).
 - **`lct_app/playwright.config.ts` starts its dev server on `0.0.0.0` (OPEN, small).** Only while those tests run.
 - **Six backend unit tests fail on the M5, not in CI (OPEN, older).** `test_egress_chokepoint`, two in `test_egress_redaction_gate` (a proxy in the environment answers), two in `test_otel_telemetry`, one in `test_semantic_authoring_consolidation`.
+
+## 2026-12-01 — Left open by the question before re-transcribing (branch `fix/ask-before-retranscribe`)
+
+- **There is no snapshot or undo (OPEN, the owner's decision).** The calls in `docs/API_DOCUMENTATION.md`, "Calls That Overwrite", delete at once, and an API client is not asked.
+- **Approving a revision does not apply it (OPEN, older).** The recording is transcribed again instead (TODO in `revisions_api.py`).
+- **Approving without a stored recording loses the revision (OPEN, older).** It is marked approved, then the re-transcription is refused (404) and the page does not say so: the call is fire-and-forget, so any failure of it is silent and the page is not reloaded.
+- **An approval and "Re-transcribe" can run at the same time (OPEN, older).** Nothing stops two runs of one conversation.
+- **A re-transcription rewrites the participants (OPEN, older).** The people picked become speaker labels, and "voice clip stays local" goes with them.
 
 ## 2026-11-30 — A sliver of audio reported as lost speech (branch `fix/tiny-last-slice`)
 
@@ -347,7 +347,7 @@ Last updated: 2026-11-09
 
 PR #218 (main into the Sites migration) was superseded by #238, which consolidated the Sites line into main with its own conflict resolutions. #218's review found these pre-existing viewer bugs; they were logged only on #218's branch, so they are carried here. Each was re-checked against main at `19c9e89e`. Line numbers are main's `lct_app/src/pages/ThreadsViewer.jsx`. Review receipt: `docs/reviews/2026-11-03-pr218-merge-resolution-agy.md` (its line numbers refer to #218's tree).
 
-- **Should-fix, still present: `/view?src=` reload overwrites speaker renames.** `renameSpeaker` (l.524) saves the renamed map to the device library under `threadsArtifactId` (the conversation id or name, or a content hash when the map has neither). On reload, the `?src=` effect (l.331) re-fetches the remote file and calls `ingest(data, { sourceName: src })` with `remember` defaulting to true. That overwrites the saved record with the unedited remote copy, although the source editor says "Edits stay in this browser". The `?driveFile=` effect (l.242) checks the library first; `?src=` does not. Next step: look up the library record before ingesting, as `?driveFile=` does, or change the caption for `?src=` maps. There is no library lookup by source URL yet, and `?src=` has no explicit refresh action, so a lookup-first fix needs both.
+- **FIXED on `fix/reopen-keeps-edited-copy` (2026-12-01; it was also true of files, of a reload after opening a file from the Library, and of every kind of edit; `docs/adr/2026-12-01-reopen-keeps-edited-copy.md`). Was: `/view?src=` reload overwrites speaker renames.** `renameSpeaker` (l.524) saves the renamed map to the device library under `threadsArtifactId` (the conversation id or name, or a content hash when the map has neither). On reload, the `?src=` effect (l.331) re-fetches the remote file and calls `ingest(data, { sourceName: src })` with `remember` defaulting to true. That overwrites the saved record with the unedited remote copy, although the source editor says "Edits stay in this browser". The `?driveFile=` effect (l.242) checks the library first; `?src=` does not. Next step: look up the library record before ingesting, as `?driveFile=` does, or change the caption for `?src=` maps. There is no library lookup by source URL yet, and `?src=` has no explicit refresh action, so a lookup-first fix needs both.
 - **Still present: in compact `cards` view the toolbar's Source toggle does nothing.** The cards branch (l.711) renders `{sourceNotice}{header}{toolbar}` and `MobileConversationDeck`, never `renderSourcePanel`, so `sourceOpen` has no visible effect. The deck always mounts `YouTubeSourcePanel` with its own collapse state, which renders nothing without a video. A text-only map in cards view can't open the transcript or rename speakers there, except by jumping to Discussion through a search result. For any map, the toggle still flips `sourceOpen`, adding a no-op back/forward step, and the panel then appears unexpectedly after switching to graph or Discussion.
 - **Still present (edge case): the `?src=` and `?driveFile=` effects don't check `generatedMapId`.** Both guard `location.state?.threadsBundle` (l.243, l.333) but not `generatedMapId`, so a generated-map handoff whose URL also carries `?src=` or `?driveFile=` could have the generated map replaced. Unlikely in practice, but worse when it happens: `releaseGeneratedMap` has already evicted the generated map, and `ephemeral` (l.82, derived from router state) stays true. The viewer then shows the generated-map notice, disables Discussion links and refuses to save renames for a map that `?src=` has just saved to the library.
 - **Low, partly addressed by #238: `DiscussionView` still opens a `#discussion=` branch in private and ephemeral views.** #238 stops the viewer switching to Discussion from the hash in private mode (l.96, l.149, l.185), but `DiscussionView`'s `openLinkedBranch` effect still reads the hash whenever Discussion is shown, ignoring `linkBase === null`. Those viewer guards check only `privateMode`, so an ephemeral generated map still switches to Discussion from the hash. Nothing reaches persistent storage and no node ids enter `window.history.state`, but expanding the branch changes `discussionExpanded` (and, in ephemeral views, `viewMode`), which adds an opaque back/forward step through `useViewerHistory`.
@@ -3581,6 +3581,8 @@ Still open:
 
 ## 2026-11-27 — Live maps start without the permission checkbox when a personal key is set (owner should confirm)
 
+> 2026-12-01: changed on `fix/ask-before-map-words` (draft). No owner ruling was found that made this deliberate. The recording dialog now asks once per set of recipients; see the amendment in `docs/adr/2026-10-03-recording-map-client.md`.
+
 - **What:** in the uncommitted Antigravity batch, `RecordingConversationMap.jsx` treats a configured personal key as consent (`consent = … || (hasPersonalRoute && status.enabled)`) and turns on "Update map while I speak" by itself. The checkbox still reads "I have permission to send these finalized words to …", and it now appears ticked without anyone ticking it. The site-key path is unchanged.
 - **Impact:** confirmed words go to the map provider every 25 s without that explicit step. The recording dialog still asks before capture starts. This was the owner's request ("why are the tangents not forming in real time"), so it is recorded for confirmation and for the next independent review, not reverted.
 - **Next step:** either keep it and reword the checkbox for personal keys, or move the permission into the recording dialog.
@@ -3771,3 +3773,15 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** `complete` needs no transcript gap (`SitesNewConversation.jsx`), and automatic updates run only while recording or once complete. After Stop with a lost slice the pill stays at "N new words · Map now".
 - **Impact:** the last words are unmapped until someone presses Map now. They are saved. Seen with the Mac overloaded (load 200, the M5 server 6 to 17 s per 6 s slice). Not a blocker; a retry already promised does run.
 - **Next step:** let one last automatic map run after Stop whether or not there was a gap; the map already says "partial transcript".
+
+## 2026-12-01 — Live checks send the transcript to the own-key providers without naming or asking them (OPEN, owner decision)
+
+- **What:** in `SitesNewConversation.jsx`, switching on contradictions or assumptions posts the whole transcript, and switching on facts posts the claims (and the transcript too when the map has no claims yet, `liveChecksRunner.js`), to every map provider in the order that uses the visitor's own key. The switch names no provider, and an answer of no to maps does not reach it. Found by the review of `fix/ask-before-map-words`, reproduced in a unit test; the code is older.
+- **Impact:** words of other people go to a company nobody agreed to. It takes a deliberate press, but of a button that says nothing about sending. The Privacy page and the Site README now say it.
+- **Next step:** ask there as for maps, or let the switch follow the answer for maps. Drafts #309 and #313 work on the same code.
+
+## 2026-12-01 — A unit test of the recording page fails when the computer is slow (OPEN, test only, pre-existing)
+
+- **What:** `SitesNewConversation.test.jsx` "confirms replacement after transcript-only failure…" presses Start before the conversation has been saved in this browser, and expects the question about unsaved audio. Under load the save wins and nothing is asked. It failed once in three full runs; on `main` `5adb8b65` it fails every time with a pause of 1.5 s before the press.
+- **Impact:** a red unit job that says nothing about the change under test.
+- **Next step:** hold the save open in that test (`fixture.write`), as its neighbours do.

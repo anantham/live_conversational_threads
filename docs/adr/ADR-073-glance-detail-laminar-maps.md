@@ -112,3 +112,9 @@ The text above is left as written. Where this addendum differs, it replaces it.
 - **Shared budget.** `main` (#294) gave the shared budget its own 429 codes while this PR was open. The overview
   retry does not wait them out: `budget_limit` and `budget_busy` end the overview at once, as on `main`, and a
   coverage re-ask they refuse keeps the first overview. Whether `budget_busy` should wait is open (`ISSUES.md`).
+
+## Third addendum — 2026-11-30: the consent line's last sentence
+The sentence quoted in the second addendum's Privacy point is replaced by "If a provider refuses a request, the same
+content may go to another model or to the next provider listed." (owner's wording). The old one said the content
+always goes on, and did not name another model of the same provider. What is sent has not changed. The other cases
+in which the line is not exact (`ISSUES.md`, 2026-11-29) still stand.

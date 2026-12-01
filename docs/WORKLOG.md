@@ -9,6 +9,66 @@ Branch `fix/neighborhood-links-not-computed` from `main` `6b20ad76`, draft PR #3
 - **Checked.** 42 new tests. 52 deliberate breaks of my own choosing: 51 caught, the other only computes a text that is not shown. 3,201 frontend tests; one file needs a local port and passes outside the sandbox. ESLint on the changed files: 0 errors (the whole project has 114, the same on `main`). Build ok. Chromium: before and after on the viewer at 1280 px and the shared page at 360, 390 and 1280 px, synthetic maps only.
 - **`main` `849e2813` (#306) merged in (`36b13a94`)**, no text conflict, no log entry lost. 3,392 tests on the result (the port one outside the sandbox), ESLint and build ok; the browser checks and the deliberate breaks were not repeated. #312 conflicts in one line of `LiveConversationGraph.jsx` and at the top of `ISSUES.md`.
 - **Not done.** No links are added to hosted maps (owner's choice: extra AI calls). Safari, Firefox, real phones. The live map was not opened in a browser.
+## 2026-12-01 20:29 IST — main (#311, #322) merged into the critical fixes (#325) (Claude Code)
+
+`main` `5916678c`. One conflict in code: the recording page's status line, which #311 makes quiet for an opened recording and #321 for a stop at a limit (said in the footer instead); it is now quiet for either. Two test stand-ins for the library got the function #320 opens maps with. #322's reading copy is only drawn; what is saved, compared and asked about stays the stored map.
+
+## 2026-12-01 20:22 IST — main (#313, #319) merged into the critical fixes (#325); the automatic retry and the yes (Claude Code)
+
+`main` `0fc7f965`. Conflicts: `RecordingConversationMap.jsx` (two additions beside each other) and `ISSUES.md`; both kept.
+
+- **#319 asks again by itself after a badly formed map.** A retry goes out through the same gate as every other map, and reads the answer when it is sent. Eight new tests in `RecordingConversationMap.retry.test.jsx`: unticked or taken back in another tab, while the map is made or while a retry is promised, other recipients, a stop with a gap: nothing is sent; a control sends. 8 deliberate breaks, all caught.
+- **Review of this merge:** Gemini (`gemini-4-hydrogen-high`, packet sha256 `2b37349f…`): GO, no findings.
+- **Two test files adapted, no product code:** #319's retry tests now have the yes that #323 asks for, and tick the box for a single request; #313's library stand-in has the function #320 opens maps with.
+
+## 2026-12-01 20:18 IST — main (#309, live checks) merged into the critical fixes (#325) (Claude Code)
+
+`main` `8b5e340c` merged into `claude/combine-critical-fixes`; both logs hold every entry of both sides. No text conflict, but two of #309's unit tests failed in the combination: they pressed "Generate another map" on a finished recording without the permission, which #323 no longer ticks beforehand. The test now ticks it, and checks that the button is off before. No product code changed.
+
+## 2026-12-01 19:26 IST — An independent review of the critical fixes (#325): one serious defect, fixed (Claude Code)
+
+Gemini (`gemini-4-hydrogen-high` through agy, available again) on two code-only packets (sha256 `bd4e4c6c…`, `59f142a6…`): **NO-GO, accepted.** Reported to the session that merges before anything was merged.
+
+- **Serious, reproduced, older than the combination (#323):** while the map setup check was failing or unanswered, a remembered yes showed as an unticked, disabled box. It could not be withdrawn, and when setup came back the words went out. The box now shows the yes and can be unticked.
+- **Also fixed:** a Drive link opened after another one was not looked up in the library, and a question about the first stayed; an import save that another tab overtook failed instead of asking again; "with your changes" was decided from an old state; a tick from a pause stayed over the recording's own no; one line that offers audio only did not say the limit.
+- **Not accepted:** a stale error in the question (it is cleared already; a deliberate break of my first fix for it changed nothing); the newest Drive link wins (decided in #308); automatic maps stop on a change of model (older, and it fails closed); a false conflict while a save is under way (the comparison is with the edited map, which is what gets stored).
+- **Second pass on the fixes** (sha256 `4cc79c60…`): GO, with the question under another Drive link, fixed after it.
+- **Checked.** Every fix has a test; 14 deliberate breaks, all caught but the one above, whose code is gone.
+
+## 2026-12-01 18:35 IST — The four remaining critical fixes in one branch: #317, #320, #321, #323 (Claude Code)
+
+Branch `claude/combine-critical-fixes` from `main` `5adb8b65` (#318 is in it), a draft PR. The owner was asked "Merge the five fixes as each one passes?" and answered "Yes, merge the five" (relayed by the session that asked). Real merge commits of `69056b28`, `71b97e47`, `6784d32f` and `5b823b2e`, in that order.
+
+- **Conflicts.** `ISSUES.md` with #317 (two new entries). #321 with #323: the recording dialog, `sites/README.md`, the Privacy page; all additions beside each other, both kept. The two logs were put together entry by entry, because the union rule splits and doubles whole entries; every entry of all five sides is there once.
+- **Found by reading the combination, fixed here:** what was answered about maps bound a recording only from its first words on, because the panel that sends them appears with them. An order changed before that, or a yes in another tab, could send words that this recording's dialog had not asked about. The page now passes on what was answered at Start. Older than the combination (#323). Four tests fail on the code before.
+- **Texts corrected:** Privacy, README and `ISSUES.md` on live checks (facts alone can send the whole transcript too) and on "20 times"; a fourth amendment of the 2026-11-26 decision record and `recording-consent-once.md` on the second tick.
+- **Tests of the crossings:** `lct_app/tests/e2e-sites/limit-yes-and-copy-together.spec.js` (Chromium), intent beside it.
+- **Review.** Grok: balance used up (402). Gemini: quota. Codex: not used, the owner ruled it out as a reviewer (2026-11-29). The OpenCode free models: the run was refused by the permission check. One fresh-context Claude review, not an independent family: the merge is sound; what it found is above.
+
+## 2026-12-01 03:08 IST — Words go to a map provider only after a yes (Claude Code)
+
+Branch `fix/ask-before-map-words` from `main` `3ab35055`, a draft PR. From a documentation audit: with only personal map keys a live recording sent its words to those companies without anyone ticking anything, while the recording box said that nothing is uploaded unless you choose it. Verified on `main` first (a browser test that fails there). Nothing merged or published. Intent: `tests/intent/map-words-permission.md`. Decision: amendment in `docs/adr/2026-10-03-recording-map-client.md`.
+
+- **Looked for an owner ruling first; there is none.** `ISSUES.md` of 27 November asked for a confirmation that was never given.
+- **Asked once per set of recipients** (`mapConsent.js`), in the recording dialog, apart from the recording promise, optional and unticked. Yes: maps start by themselves in later recordings, meetings and audio imports. No: they do not, and it is not asked again. Other recipients: asked again, and in the middle of a recording the maps stop until then.
+- **The box under AI map shows the answer** and changes it while words are coming in. A tick for one request is not remembered.
+- **Texts made true:** the dialog ("Nothing is uploaded…"), the panel, the Privacy page, `sites/README.md`.
+- **Review.** Gemini: quota, Grok: empty answer. A fresh-context Claude review, not an independent family: 4 major, 3 medium, 3 minor, most reproduced. Fixed: an untick while paused or after Stop did not withdraw the yes; a tick for one map turned automatic maps on at Resume; a yes from another tab started a recording that had begun with a no; with storage full an old yes survived; the dialog did not say how far the answer reaches or name the provider behind OpenRouter. A second review of those fixes found one more major: a finished meeting opened again counted as live until its first answer came, so a remembered yes sent its words. Fixed, with three smaller ones (other recipients in the middle of a recording, the request under way at an untick, a no from another tab counted too late). Not fixed, said in the texts and in `ISSUES.md`: the live checks send the transcript without naming or asking anyone (older code).
+- **Test intent changed.** `RecordingConversationMap.consent.test.jsx` said that permission is assumed with personal keys. That was the fault.
+
+## 2026-12-01 03:02 IST — Opening a map again never replaces an edited copy without asking (Claude Code)
+
+Branch `fix/reopen-keeps-edited-copy` from `main` `849e2813`, `main` `3ab35055` (#308) merged in, a draft PR. From a documentation audit: opening the same `.threads` file or `?src=` link again, and a plain reload after opening a file from the Library, replaced the edited copy in this browser while the page said "Saved on this device". Reproduced on `main` first, in Chromium. Nothing merged or published. Decision: `docs/adr/2026-12-01-reopen-keeps-edited-copy.md`. Intent: `lct_app/tests/intent/reopen-keeps-edited-copy.md`.
+
+- **The library decides, in one transaction** (`threadsLibraryStore.js` `openThreadsArtifact`), and the viewer shows a map only after its answer. The version a copy was opened from shows the copy and offers the file; another version is a question (keep mine, keep both, replace), and until the answer nothing is written.
+- **Edits go to the copy that is shown**, not to whatever has the same conversation id, and not to something another tab stored in its place.
+- **Drive refresh and the import page's save** follow the same rule (`saveImportedMap.js`).
+- **#308 kept, in a new place.** Its file name rule (an edit's own is only a fallback) holds because opening now stores the source itself. Six of its unit tests in `ThreadsViewer.claimCheck.test.jsx` were about the opening save overtaking an edit, which can no longer happen; they were replaced by tests of what is there now. Its browser tests are unchanged and pass.
+- **Review.** Gemini (agy): quota, 68 h left. Grok: empty answer. A fresh-context Claude review, not an independent family, found 4 major and 9 minor defects, most of them reproduced (among them: opening a download of a changed copy made it count as unchanged; "keep both" ids were reused after a removal). All fixed, each with a test that fails on the reviewed version.
+- **Second review of the fixes**, by another fresh-context Claude agent: 2 medium and 3 low, reproduced, all fixed. A copy from before this rule has no instance, so an edit of it could still land on what another tab had put in its place; and after a refused "Replace", "Open my copy" opened a different copy than the one named. A third look found one low one, fixed: a save that failed while the question was open.
+- **Checked.** 42 deliberate breaks, all caught but one, which changed nothing and is gone.
+- **Not covered:** two tabs editing one copy from different starting points (as before).
+
 ## 2026-12-01 02:57 IST — The app asks before it transcribes a saved conversation again (Claude Code)
 
 Branch `fix/ask-before-retranscribe`, a draft PR. The owner: "Five critical first" (asked by another session); this is the second of the two about the self-hosted app. Only the click: the calls themselves are as before, and a snapshot or undo is the owner's decision.
@@ -19,6 +79,19 @@ Branch `fix/ask-before-retranscribe`, a draft PR. The owner: "Five critical firs
 - **Tests**: `ViewConversation.retranscribe.test.jsx`, 10; of the first 8, 7 fail on the page before. 18 deliberate breaks, all caught. The real page in Chromium, desktop and phone size, with every backend call answered by the test: nothing sent after "no", the same calls as before after "yes". Unit 3,370 of 3,370, Sites browser tests 39 of 39, ESLint 156 problems as on `main`, app build passes. An earlier unit run, with the Mac at a load above 200, had 68 failures in three files; their names were not kept. A second had two, one a timing limit under load and one a port the sandbox refused.
 - **Review.** Codex (`gpt-6.1-terra`) on `3ad019c4`: No-Go, one finding, accepted. The question advised an export as a copy; the exports hold neither the analyses nor the participants' privacy choices. Gemini (quota) and Grok (balance) did not run.
 - **Not tested**: a real backend or database, Safari, Firefox, a real phone.
+
+## 2026-12-01 02:44 IST — A recording that has a limit says so before, during and after (Claude Code)
+
+Branch `fix/recording-says-its-limit` from `main` `3ab35055`, a draft PR. From a documentation audit: on the Site, recordings through Soniox and audio-only recordings stop by themselves (300 s, or 2 MiB a stretch), and the page then said "Recording complete." Verified on `main` first. The limits are unchanged. Nothing merged or published. Intent: `lct_app/tests/intent/recording-says-its-limit.md`. Decision: third amendment of `docs/adr/2026-11-26-recording-screen-without-consent-step.md`.
+
+- **The session knows its limits** (`recordingSession.js`): `remainingMs()` is the time left, or less when the audio would reach 2 MiB first; it stands still once the recording stops, so a paused conversation shows what is left. A stop at the limit is reported as `limit: 'time' | 'size'` with its own sentence. A person's stop is not.
+- **The page shows it** (`RecordingTimeLeft.jsx`, `SitesNewConversation.jsx`): one small line above the controls, amber in the last minute, said aloud at one minute and at fifteen seconds. After a stop at the limit the same place says so in amber; the footer is the one place that nothing covers.
+- **Found on the way, fixed here:** a microphone that went away during a recording through Soniox or audio only was not noticed, so the countdown would have run on and then named the limit. The recording now ends there and says so.
+- **Said before**: in the recording dialog (it was only under "Limits and storage", which is closed), in the lines that offer audio only, and when Soniox takes over from the M5.
+- **Review.** Gemini: quota, Grok: empty answer. Two fresh-context Claude reviews, not an independent family: 3 major and 6 minor, then 2 medium and 1 low in the fixes (a connection lost after the computer slept was called the time limit; the time shown after a sleep could not be resumed). All fixed. The time used by a conversation no longer counts sleep.
+- **Overlap:** draft #310 changes `SitesNewConversation.jsx` and `cloudConversationSession.js` too. Its "paused at the limit" state keeps its own message; `limit` travels with it.
+- **Not covered:** a saved recording opened later does not say that it ended at a limit.
+
 ## 2026-12-01 02:38 IST — The launchers listen on this computer only (Claude Code)
 
 Branch `fix/selfhost-listen-on-this-computer` from `main` `3ab35055`, a draft PR. The owner: "Five critical first" (asked by another session); this is the first of the two about the self-hosted app.
@@ -12117,3 +12190,10 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 - Tests: six in `SitesNewConversation.test.jsx`, two in `tests/e2e-sites/recording-back.spec.js` (fake microphone, audio only). 9 of 9 mutations caught. The two Explore tests now hold their save pending (proven with a 600 ms delay), and a new test covers the saved case.
 - Limits: Chromium only; Safari, Firefox and swipe gestures not tested. The `main.jsx` import is not needed while the page is in the main bundle, so no test fails without it today. Other pages are unchanged.
 - Review: NOT DONE. Google models refused (429, quota resets in about 101 h from 2026-11-29 16:55 IST) and Grok refused (402, balance exhausted). Packet sha256 `efad1438…` is ready; the PR stays a draft until a non-Claude review runs.
+
+## 2026-11-30 — The import consent line says content may go on, not that it does (branch fix/consent-next-provider)
+
+- Owner approved the wording: "If a provider refuses a request, the same content may go to another model or to the next provider listed." Replaced in `SitesTranscriptImport.jsx`; nothing about what is sent changes.
+- Checked against `sites/openRouter.js`: the Worker moves on for 401, 403, 404 and 429, and for a model with no route also to another model of the same provider; any other refusal ends the request.
+- Tests: the full-sentence test of the three detail choices in `SitesTranscriptImport.overviewReask.test.jsx`. With the old sentence back on the page, all three cases fail. ADR-073 third addendum, intent doc and `ISSUES.md` updated.
+- Held uncommitted until the owner answered "Yes, commit it": a commit starts the owner's review hook, which runs Codex with its normal settings. Grok refused before that (402, balance exhausted), and Gemini is out of quota until 3 December.

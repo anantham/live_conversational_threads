@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { ChevronDown, ChevronUp, Copy, Maximize2, Minimize2 } from 'lucide-react';
-import { buildTranscriptAnnotations } from './transcriptAnnotations.js';
+import { buildTranscriptAnnotations, resolvePinLineId } from './transcriptAnnotations.js';
 import { speakerLabel } from '../../services/speakerDisplay.js';
 
 function transcriptLines(tokens) {
@@ -9,10 +9,12 @@ function transcriptLines(tokens) {
   for (const token of tokens || []) {
     let line = lines.at(-1);
     if (!line || (token.speaker && token.speaker !== line.speaker) || (line.text.length > 240 && /[.!?]\s*$/.test(line.text))) {
-      line = { id: lines.length, text: '', speaker: token.speaker || line?.speaker, displaySpeaker: token.displaySpeaker, startMs: token.startMs };
+      line = { id: lines.length, text: '', speaker: token.speaker || line?.speaker, displaySpeaker: token.displaySpeaker, startMs: token.startMs, endMs: token.endMs ?? token.startMs };
       lines.push(line);
     }
     line.text += token.text;
+    const end = token.endMs ?? token.startMs;
+    if (Number.isFinite(end) && (!Number.isFinite(line.endMs) || end > line.endMs)) line.endMs = end;
   }
   return lines;
 }
@@ -113,7 +115,7 @@ export default function ConversationTranscriptPanel({
     const map = new Map();
     if (!Array.isArray(thoughtPins) || !thoughtPins.length || !lines.length) return map;
     for (const pin of thoughtPins) {
-      const target = lines.some(l => l.id === pin.lineId) ? pin.lineId : lines.at(-1)?.id;
+      const target = resolvePinLineId(pin, lines);
       if (target == null) continue;
       if (!map.has(target)) map.set(target, []);
       map.get(target).push(pin);

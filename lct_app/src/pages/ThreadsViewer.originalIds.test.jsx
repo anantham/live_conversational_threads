@@ -28,7 +28,8 @@ vi.mock('../services/cloud/epistemicPipeline.js', () => ({ runEpistemicAnalysis:
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: query => query === 'fixture-compact' && context.compact }));
 vi.mock('../services/cloud/localConversationStore', () => ({ readLocalConversation: async () => null }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: (...args) => spies.remember(...args),
+// Opening stores the map too (openThreadsArtifact), so it counts as a save here.
+vi.mock('../services/threadsLibraryStore', () => ({ openThreadsArtifact: async (bundle, options) => ({ outcome: 'new', edited: false, record: { ...await spies.remember(bundle, options), bundle } }), rememberThreadsArtifact: (...args) => spies.remember(...args),
   getThreadsLibraryRecord: async () => null, getThreadsLibraryRecordByDriveFileId: async () => null, listThreadsLibraryRecords: async () => [] }));
 vi.mock('../services/cloud/qualityLedgerStore.js', () => ({ recordQualitySnapshot: (...args) => spies.quality(...args) }));
 vi.mock('../components/threads/SpatialLandscapeCanvas', () => ({ default: ({ nodes, overflowMenu, onAddReaction, onFlagNode, onBoundaryCorrection, onRunEpistemic, onVerifyClaim }) => (
