@@ -48,6 +48,41 @@ Override ports explicitly for one run:
 FRONTEND_PORT=44173 BACKEND_PORT=44180 ./start.command
 ```
 
+## Other Devices
+
+`start.command`, `start.sh` and `npm run dev` listen on `127.0.0.1`: only this computer can connect. The app has no login
+unless you set one, and whoever can connect can read, play, change and delete every conversation.
+
+**From another computer**, keep the app on `127.0.0.1` and use an SSH tunnel for both ports, because the page that
+`start.command` and `npm run dev` serve calls the backend at `http://localhost:43180`:
+
+```bash
+ssh -L 43173:localhost:43173 -L 43180:localhost:43180 <this computer>
+```
+
+Then open `http://localhost:43173` there. The microphone works, because the browser sees `localhost`. With other ports
+(`FRONTEND_PORT`, `BACKEND_PORT`), use those. The page of `start.sh` sends its calls through itself, so one port is
+enough: `ssh -L 5173:localhost:5173 <this computer>`, then `http://localhost:5173`.
+
+**For programs on other devices**, the app can listen on every network. In `lct_python_backend/.env`:
+
+```text
+LCT_LISTEN_ON_NETWORK=1
+AUTH_TOKEN=<long random text>
+AUDIO_DOWNLOAD_TOKEN=<another one>
+```
+
+Without both tokens the launcher refuses to start: `AUTH_TOKEN` alone leaves the recordings open. Set them in that file,
+because an empty line there beats a value given on the command line. The connection is plain HTTP, so anyone who can
+watch the network can read the token.
+
+This does not make the web page usable from another device. Its calls go to `localhost`, which there is the other device,
+and it has no place to type the token. `VITE_AUTH_TOKEN` would put the token into the page and so hand it to everyone who
+can open it (the launcher warns).
+
+These settings do not change `start_services.ps1` (Windows), which still listens on every network, nor a backend that is
+started by other means.
+
 ## Shared STT Autostart
 
 `./start.command` enables shared Parakeet autostart by default (`STT_AUTOSTART=1`) to support backend-owned STT routing.

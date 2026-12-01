@@ -1,3 +1,12 @@
+## 2026-12-01 — Left open by the loopback default (branch `fix/selfhost-listen-on-this-computer`)
+
+- **`start_services.ps1` still binds the backend to `0.0.0.0` (OPEN).** Windows; its two servers are not changed here. Next: give it `scripts/listen_host.py` too, on a machine where it can be run.
+- **With `AUTH_TOKEN` alone the web page cannot reach the backend (OPEN, older).** It has nowhere to type the token. `VITE_AUTH_TOKEN` puts it into the page. Next: a login field, which is the owner's decision.
+- **The web page of `start.command` and `dev.js` works on this computer only (OPEN, older).** They set `VITE_BACKEND_API_URL` to `localhost`. `start.sh` unsets it, so its page goes through Vite's proxy and would also work behind Tailscale Serve. Next: do the same in the other two, after trying recording and import through the proxy.
+- **`AUTH_TOKEN` alone leaves recordings open (OPEN, older).** The launchers now refuse to open the network without `AUDIO_DOWNLOAD_TOKEN`; a backend started by other means only logs a warning (`middleware.py`).
+- **`lct_app/playwright.config.ts` starts its dev server on `0.0.0.0` (OPEN, small).** Only while those tests run.
+- **Six backend unit tests fail on the M5, not in CI (OPEN, older).** `test_egress_chokepoint`, two in `test_egress_redaction_gate` (a proxy in the environment answers), two in `test_otel_telemetry`, one in `test_semantic_authoring_consolidation`.
+
 ## 2026-12-01 — Left open by the question before re-transcribing (branch `fix/ask-before-retranscribe`)
 
 - **There is no snapshot or undo (OPEN, the owner's decision).** The calls in `docs/API_DOCUMENTATION.md`, "Calls That Overwrite", delete at once, and an API client is not asked.
