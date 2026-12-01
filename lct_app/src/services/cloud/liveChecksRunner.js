@@ -50,7 +50,9 @@ export function decideLiveChecks({
   // a change of checks (how a user retries once recording has stopped) tries again.
   const failedHere = Boolean(failed) && failed.length === length
     && Boolean(failed.wantEpistemic) === wantEpistemic && Boolean(failed.wantFacts) === wantFacts;
-  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && length !== lastCheckedLength && !failedHere;
+  // A new map of words already analysed has no findings of its own yet (an analysis that ran leaves some, even none).
+  const analysed = length === lastCheckedLength && Boolean(bundle.epistemic);
+  const freshEpistemic = (wantEpistemic || (wantFacts && !claims.length)) && !analysed && !failedHere;
   const uncheckedFacts = wantFacts && checkedClaims.size < maxSessionFacts && claims.some(claim => {
     const key = liveClaimKey(claim);
     return key && !claim.external_verification && !checkedClaims.has(key);
@@ -152,6 +154,7 @@ async function runLiveChecks({
   checkFallacies = false,
   checkFacts = false,
   checkedClaims = new Set(),
+  verifications = new Map(),
   signal,
   runEpistemic = runEpistemicAnalysis,
   verifyClaim = verifyFactualClaim,
@@ -184,11 +187,11 @@ async function runLiveChecks({
       const res = await admission.call(() => runEpistemic({ source, bundle: current, routes, signal }));
       if (!signal?.aborted && res?.bundle) {
         // Preserve any already-attached external verifications on matching claim texts.
-        const prevByText = new Map(
-          (current.epistemic?.factual_claims || [])
-            .filter(c => c?.external_verification)
-            .map(c => [normalizeClaimKey(claimTextOf(c)), c.external_verification]),
-        );
+        // A new map starts without findings, and a claim is checked once per session, so what earlier runs found
+        // out (`verifications`) is the only copy of checks already paid for.
+        const prevByText = new Map([...verifications, ...(current.epistemic?.factual_claims || [])
+          .filter(c => c?.external_verification)
+          .map(c => [normalizeClaimKey(claimTextOf(c)), c.external_verification])]);
         const mergedClaims = (res.bundle.epistemic?.factual_claims || []).map(c => {
           const prev = prevByText.get(normalizeClaimKey(claimTextOf(c)));
           return prev && !c.external_verification ? { ...c, external_verification: prev } : c;
@@ -252,6 +255,7 @@ async function runLiveChecks({
               ...(res.backend ? { backend: res.backend } : {}),
               ...(res.model ? { model: res.model } : {}),
             };
+            verifications.set(item.key, verification);
             const nextClaims = (current.epistemic?.factual_claims || []).map((row, idx) => (
               idx === item.index ? { ...row, external_verification: verification } : row
             ));

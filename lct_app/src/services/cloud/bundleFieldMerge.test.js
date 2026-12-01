@@ -1,8 +1,11 @@
 // Test intent:
 // - Each background pass replaces only the field it owns, and keeps every other field of the latest map.
+// - Stop rebuilds the same map as complete: everything the other passes added moves over, and nothing is replaced. A map
+//   that draws anything else, or of another conversation or other words, gets nothing.
 // - A claim check for a claim that is no longer in the map returns null, so the caller can say so.
 import { describe, expect, it } from 'vitest';
-import { findClaimIndex, withClaimEvidence, withEpistemic, withNewAuditSignals } from './bundleFieldMerge.js';
+import { createRecordingThreads } from './recordingThreads.js';
+import { findClaimIndex, withCarriedFindings, withClaimEvidence, withEpistemic, withNewAuditSignals } from './bundleFieldMerge.js';
 
 const latest = {
   conversation_id: 'map-1',
@@ -59,5 +62,43 @@ describe('bundleFieldMerge', () => {
     expect(withClaimEvidence(latest, 'c9', {})).toBeNull();
     expect(withClaimEvidence({ conversation_id: 'map-1' }, 'c1', {})).toBeNull();
     expect(withClaimEvidence(null, 'c1', {})).toBeNull();
+  });
+});
+
+describe('withCarriedFindings', () => {
+  const source = { recordingId: 'synthetic', startedAt: 1, finalTokens: [{ text: 'Hello there.', speaker: 'S1', startMs: 0, endMs: 900 }, { text: ' Again.', speaker: 'S2', startMs: 1000, endMs: 2000 }] };
+  const node = extra => ({ id: 'm', semantic_level: 1, semantic_type: 'chunk', node_name: 'Moment', summary: 'One.', source_ref: { utterance_ids: ['utterance-0001'] }, source_excerpt: 'Hello there.', ...extra });
+  const build = (nodes = [node()], extra = {}) => createRecordingThreads({ ...source, complete: false, ...extra, graph: { metadata: { conversation_title: 'Synthetic' }, nodes, edges: [] } }).bundle;
+  const found = { epistemic: { cruxes: [{ id: 'x' }], factual_claims: [{ id: 'c', external_verification: { status: 'supported' } }], normative_assumptions: [] }, audit_signals: [{ id: 's' }] };
+  const before = { ...build(), ...found };
+
+  it('keeps every finding when the same map is rebuilt as complete', () => {
+    const done = build(before.graph_data, { complete: true });
+    expect(withCarriedFindings(before, done)).toEqual({ ...done, ...found });
+    expect(withCarriedFindings(before, done).transcription_complete).toBe(true);
+  });
+
+  it('does not replace what the new map has itself, not even an empty finding', () => {
+    const done = { ...build(), epistemic: null };
+    expect(withCarriedFindings(before, done)).toEqual({ ...done, audit_signals: found.audit_signals });
+  });
+
+  it.each([
+    ['another name', build([node({ node_name: 'Other' })])],
+    ['another summary', build([node({ summary: 'Two.' })])],
+    ['another id', build([node({ id: 'n' })])],
+    ['other source words', build([node({ source_ref: { utterance_ids: ['utterance-0002'] }, source_excerpt: 'Again.' })])],
+    ['one node more', build([node(), node({ id: 'n', source_ref: { utterance_ids: ['utterance-0002'] }, source_excerpt: 'Again.' })])],
+    ['another parent', { ...build(), graph_data: [{ ...before.graph_data[0], parent_id: 'p' }] }],
+    ['another edge', { ...build(), edges: [{ id: 'e', from_node_id: 'm', to_node_id: 'n', relation_type: 'supports' }] }],
+    ['more words', build([node()], { finalTokens: [...source.finalTokens, { text: ' More.', speaker: 'S1', startMs: 3000, endMs: 4000 }] })],
+    ['another conversation', build([node()], { recordingId: 'other' })],
+  ])('carries nothing to a map with %s', (_what, next) => {
+    expect(withCarriedFindings(before, next)).toBe(next);
+  });
+
+  it('needs two maps', () => {
+    expect(withCarriedFindings(null, before)).toBe(before);
+    expect(withCarriedFindings(before, null)).toBeNull();
   });
 });

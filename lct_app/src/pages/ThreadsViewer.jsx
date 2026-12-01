@@ -47,6 +47,7 @@ import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoun
 import { recordUserFlag } from "../services/cloud/mapAudit.js";
 import { recordQualitySnapshot } from "../services/cloud/qualityLedgerStore.js";
 import { addReactionMarker } from "../components/threads/conversationTimelineModel";
+import { viewerLensRequest } from "../services/cloud/viewerLensRequest.js";
 import { runEpistemicAnalysis } from "../services/cloud/epistemicPipeline.js";
 import { findClaimIndex, withClaimEvidence, withEpistemic } from "../services/cloud/bundleFieldMerge.js";
 import { configuredMapRoutes, MAP_PROVIDERS, verifyFactualClaim } from "../services/cloud/openRouterClient.js";
@@ -785,22 +786,11 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setEpistemicRunning(true);
     setEpistemicError("");
     try {
-      const utterances = Array.isArray(current.utterances) ? current.utterances : [];
-      const source = {
-        recordingId: String(current.conversation_id || "viewer-map").slice(0, 80),
-        startedAt: Date.now(),
-        complete: true,
-        finalTokens: utterances.map((u, idx) => ({
-          text: (idx ? "\n" : "") + String(u.text || "").trim(),
-          speaker: String(u.speaker_display || u.speaker_name || u.speaker_id || "Speaker"),
-          startMs: Number.isFinite(u.timestamp_start) ? Math.round(u.timestamp_start * 1000) : null,
-          endMs: Number.isFinite(u.timestamp_end) ? Math.round(u.timestamp_end * 1000) : null,
-        })),
-      };
-      const enriched = await runEpistemicAnalysis({ source, bundle: current, routes: epistemicRoutes, signal: controller.signal });
+      const { source, bundle: numbered, restore } = viewerLensRequest(current);
+      const enriched = await runEpistemicAnalysis({ source, bundle: numbered, routes: epistemicRoutes, signal: controller.signal });
       // A different map is shown now (switching cancels this pass): these lenses belong to the old one.
       if (mapEpochRef.current !== epoch) return false;
-      const updated = withEpistemic(bundleRef.current, enriched.epistemic);
+      const updated = withEpistemic(bundleRef.current, restore(enriched.epistemic));
       // A message about an earlier claim check does not describe these claims.
       setClaimNotice("");
       commitEdit(updated);
