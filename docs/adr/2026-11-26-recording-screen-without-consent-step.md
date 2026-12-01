@@ -136,3 +136,9 @@ end the page said "Recording complete." Almost every conversation is longer, and
 Positions considered: raise the limit or go on in a new stretch by itself (the owner's decision: spending, session
 counts and file sizes depend on it); show the limit only in the last minute (a person planning an hour learns it too
 late); a dialog at the warning (takes the screen from someone who is talking).
+
+## Amendment 2026-12-01 (fourth, proposed): one more tick, only with the visitor's own map keys
+
+The dialog of the second amendment has one checkbox, and Start skips it once its destinations are agreed. With a map order
+of the visitor's own keys only, it has a second, optional tick about making maps, and it also comes when only that question
+is open. Reasons and rules: the 2026-12-01 amendment of `2026-10-03-recording-map-client.md`.

@@ -17,7 +17,7 @@ providers that all used the visitor's own keys counted as permission: the words 
   an answer too. Unticking withdraws a remembered yes at any time (paused, finished), also while a map is being made: that
   request is cancelled and nothing more is sent. A tick that is about one request only (a pause, an import, a finished recording) is not remembered,
   starts nothing by itself afterwards, and is never made beforehand by a remembered yes.
-- What was answered, for the recipients a recording began with, binds it: a yes given in another tab, or an older yes to recipients that come in
+- What was answered, for the recipients a recording began with, binds it from Start on, also before its first words: a yes given in another tab, or an older yes to recipients that come in
   later, does not start it. A no given in another tab stops it, also an update
   that is due, and a later yes there does not bring it back.
 - A finished meeting that is opened again is not live before its first answer arrives, so nothing starts by itself.
@@ -27,7 +27,7 @@ providers that all used the visitor's own keys counted as permission: the words 
   each time, as before.
 - The dialog names the model provider behind OpenRouter, and says that the answer counts for later recordings, meetings and
   audio imports. The panel, the Privacy page and the Site README say the same.
-- Not covered: the live checks (contradictions, assumptions, facts). Switching one on sends the transcript or the claims to
+- Not covered: the live checks (contradictions, assumptions, facts). Switching one on can send the transcript and the claims to
   the own-key providers without naming them. The Privacy page and the README say so; asking there is a change of its own.
 - Another wording version or an unreadable entry is no answer. Where it cannot be read or
   written the answer holds for the page.

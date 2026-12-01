@@ -8,6 +8,8 @@ Written 2026-11-29 for the owner's request to shorten the dialog and show it onc
   storage detail is still present, behind a closed disclosure, and the privacy link stays visible.
 - The first recording to a destination opens the dialog. Nothing starts until the box is ticked and the
   dialog is confirmed. Ticking the box and cancelling agrees to nothing.
+- Since 2026-12-01 it can have a second, optional tick about maps (tests/intent/map-words-permission.md), and it comes when
+  only that question is open, then without the recording promise.
 - After that, Start begins the same kind of recording with no dialog. Two quick presses of Start begin
   one session. The "Start another recording?" warning for unsaved audio is unchanged.
 - The dialog comes back when a recording would send audio somewhere not yet agreed to in this browser:

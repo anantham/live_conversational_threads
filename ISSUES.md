@@ -3751,6 +3751,12 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 
 ## 2026-12-01 — Live checks send the transcript to the own-key providers without naming or asking them (OPEN, owner decision)
 
-- **What:** in `SitesNewConversation.jsx`, switching on contradictions or assumptions posts the whole transcript, and switching on facts posts the claims, to every map provider in the order that uses the visitor's own key. The switch names no provider, and an answer of no to maps does not reach it. Found by the review of `fix/ask-before-map-words`, reproduced in a unit test; the code is older.
+- **What:** in `SitesNewConversation.jsx`, switching on contradictions or assumptions posts the whole transcript, and switching on facts posts the claims (and the transcript too when the map has no claims yet, `liveChecksRunner.js`), to every map provider in the order that uses the visitor's own key. The switch names no provider, and an answer of no to maps does not reach it. Found by the review of `fix/ask-before-map-words`, reproduced in a unit test; the code is older.
 - **Impact:** words of other people go to a company nobody agreed to. It takes a deliberate press, but of a button that says nothing about sending. The Privacy page and the Site README now say it.
 - **Next step:** ask there as for maps, or let the switch follow the answer for maps. Drafts #309 and #313 work on the same code.
+
+## 2026-12-01 — A unit test of the recording page fails when the computer is slow (OPEN, test only, pre-existing)
+
+- **What:** `SitesNewConversation.test.jsx` "confirms replacement after transcript-only failure…" presses Start before the conversation has been saved in this browser, and expects the question about unsaved audio. Under load the save wins and nothing is asked. It failed once in three full runs; on `main` `5adb8b65` it fails every time with a pause of 1.5 s before the press.
+- **Impact:** a red unit job that says nothing about the change under test.
+- **Next step:** hold the save open in that test (`fixture.write`), as its neighbours do.

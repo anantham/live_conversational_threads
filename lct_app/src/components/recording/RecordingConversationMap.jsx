@@ -22,7 +22,7 @@ const capacityNotice = ({ limitReached }) => limitReached === false
   : limitReached ? 'This Site has reached its limit on map requests. This page checks again by itself; the owner may need to raise the limit.'
     : 'Shared generation capacity is unavailable. This page checks again by itself; unresolved attempts may need owner review.';
 
-export default function RecordingConversationMap({ localOnly = false, source, savedBundle, retention = 'ephemeral', backend: selectedBackend, onBackendChange, onHealthChange, privateEnabled, saving, onPrivateSave, onGeneratingChange, onMapChange, onMapStatusChange, liveActive = false, recordingBusy = false, onMapAttempt, stopSignal, onScheduleChange, mapNowRequest = 0, onExplore, hasAudio = false }) {
+export default function RecordingConversationMap({ startAnswer, localOnly = false, source, savedBundle, retention = 'ephemeral', backend: selectedBackend, onBackendChange, onHealthChange, privateEnabled, saving, onPrivateSave, onGeneratingChange, onMapChange, onMapStatusChange, liveActive = false, recordingBusy = false, onMapAttempt, stopSignal, onScheduleChange, mapNowRequest = 0, onExplore, hasAudio = false }) {
   const runtime = useSitesRuntime();
   const routes = useMemo(() => runtime ? configuredMapRoutes(runtime) : null, [runtime]);
   // Only an order of the visitor's own keys has an answer that is remembered (mapConsent.js). One Site-key fallback in it
@@ -55,9 +55,11 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   // it does not tick the box for one request. What was answered for the recipients it began with binds a recording: other
   // recipients need a tick of their own, a yes given elsewhere since does not start it, and a no given elsewhere stops it
   // for good. Unticking the box always wins.
+  // A recording page says what was answered at Start (`startAnswer`): this panel comes with the first words, and the order
+  // can have changed before them. A meeting or import began here.
   const begunWith = useRef({}), [, setAnswered] = useState(0); // the second only renders what the first now says
   const recipientSet = JSON.stringify(wouldReceive), remembered = personalOnly ? readMapConsent(wouldReceive) : null;
-  if (liveActive && routes?.length && begunWith.current.id !== source.recordingId) begunWith.current = { id: source.recordingId, recipientSet, yes: remembered === true };
+  if (liveActive && routes?.length && begunWith.current.id !== source.recordingId) begunWith.current = startAnswer ? { ...startAnswer } : { id: source.recordingId, recipientSet, yes: remembered === true };
   const sameAsBegun = personalOnly && begunWith.current.id === source.recordingId && begunWith.current.recipientSet === recipientSet;
   if (sameAsBegun && remembered !== true) begunWith.current.yes = false;
   const answeredYes = sameAsBegun && begunWith.current.yes;
@@ -283,6 +285,6 @@ export default function RecordingConversationMap({ localOnly = false, source, sa
   </section>;
 }
 
-RecordingConversationMap.propTypes = { localOnly: PropTypes.bool, savedBundle: PropTypes.object, retention: PropTypes.string, backend: PropTypes.string, onBackendChange: PropTypes.func, onHealthChange: PropTypes.func, source: PropTypes.object.isRequired, privateEnabled: PropTypes.bool,
+RecordingConversationMap.propTypes = { startAnswer: PropTypes.shape({ id: PropTypes.string, recipientSet: PropTypes.string, yes: PropTypes.bool }), localOnly: PropTypes.bool, savedBundle: PropTypes.object, retention: PropTypes.string, backend: PropTypes.string, onBackendChange: PropTypes.func, onHealthChange: PropTypes.func, source: PropTypes.object.isRequired, privateEnabled: PropTypes.bool,
   saving: PropTypes.bool.isRequired, onPrivateSave: PropTypes.func.isRequired, onGeneratingChange: PropTypes.func.isRequired, onMapChange: PropTypes.func, onMapStatusChange: PropTypes.func, liveActive: PropTypes.bool, recordingBusy: PropTypes.bool, onMapAttempt: PropTypes.func, stopSignal: PropTypes.object,
   onScheduleChange: PropTypes.func, mapNowRequest: PropTypes.number, onExplore: PropTypes.func, hasAudio: PropTypes.bool };

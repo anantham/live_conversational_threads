@@ -1,3 +1,13 @@
+## 2026-12-01 18:35 IST — The four remaining critical fixes in one branch: #317, #320, #321, #323 (Claude Code)
+
+Branch `claude/combine-critical-fixes` from `main` `5adb8b65` (#318 is in it), a draft PR. The owner was asked "Merge the five fixes as each one passes?" and answered "Yes, merge the five" (relayed by the session that asked). Real merge commits of `69056b28`, `71b97e47`, `6784d32f` and `5b823b2e`, in that order.
+
+- **Conflicts.** `ISSUES.md` with #317 (two new entries). #321 with #323: the recording dialog, `sites/README.md`, the Privacy page; all additions beside each other, both kept. The two logs were put together entry by entry, because the union rule splits and doubles whole entries; every entry of all five sides is there once.
+- **Found by reading the combination, fixed here:** what was answered about maps bound a recording only from its first words on, because the panel that sends them appears with them. An order changed before that, or a yes in another tab, could send words that this recording's dialog had not asked about. The page now passes on what was answered at Start. Older than the combination (#323). Four tests fail on the code before.
+- **Texts corrected:** Privacy, README and `ISSUES.md` on live checks (facts alone can send the whole transcript too) and on "20 times"; a fourth amendment of the 2026-11-26 decision record and `recording-consent-once.md` on the second tick.
+- **Tests of the crossings:** `lct_app/tests/e2e-sites/limit-yes-and-copy-together.spec.js` (Chromium), intent beside it.
+- **Review.** Grok: balance used up (402). Gemini: quota. Codex: not used, the owner ruled it out as a reviewer (2026-11-29). The OpenCode free models: the run was refused by the permission check. One fresh-context Claude review, not an independent family: the merge is sound; what it found is above.
+
 ## 2026-12-01 03:08 IST — Words go to a map provider only after a yes (Claude Code)
 
 Branch `fix/ask-before-map-words` from `main` `3ab35055`, a draft PR. From a documentation audit: with only personal map keys a live recording sent its words to those companies without anyone ticking anything, while the recording box said that nothing is uploaded unless you choose it. Verified on `main` first (a browser test that fails there). Nothing merged or published. Intent: `tests/intent/map-words-permission.md`. Decision: amendment in `docs/adr/2026-10-03-recording-map-client.md`.

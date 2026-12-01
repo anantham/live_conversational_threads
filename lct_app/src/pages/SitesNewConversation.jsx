@@ -71,6 +71,8 @@ export default function SitesNewConversation() {
   const [audio, setAudio] = useState(null), [transcript, setTranscript] = useState(emptyTranscript);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [saving, setSaving] = useState(false);
   const [saveStartedAt, setSaveStartedAt] = useState(null);
+  // What was answered about making maps when this recording began. In this page only: it is about this start.
+  const [mapAnswer, setMapAnswer] = useState(null);
   const [recording, setRecording] = useState(null), [saveSubject, setSaveSubject] = useState('Audio');
   const [generating, setGenerating] = useState(false);
   const runtime = useSitesRuntime();
@@ -260,8 +262,11 @@ export default function SitesNewConversation() {
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
     const agreed = hasRecordingConsent(recipients);
+    // Whoever is named, or was answered for, now is who this recording may send words to, also when the order changes
+    // before its first words.
+    plan.mapOrder = { recipients: mapRecipients(mapRoutes), ownKeys: transcribe && ownKeysOnly(mapRoutes) };
     // The same for who may receive the words for maps, when the order is all the visitor's own keys (mapConsent.js).
-    const words = transcribe && ownKeysOnly(mapRoutes) ? mapRecipients(mapRoutes) : [];
+    const words = plan.mapOrder.ownKeys ? plan.mapOrder.recipients : [];
     const mapQuestion = words.length && readMapConsent(words) === null
       ? { words, names: mapRecipientNames(mapRoutes, MAP_PROVIDERS) } : null;
     if (agreed && !mapQuestion) { void start(plan); return; }
@@ -278,7 +283,7 @@ export default function SitesNewConversation() {
     try { await begin(plan); } finally { starting.current = false; }
   }
 
-  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '', m5Token = '' }) {
+  async function begin({ transcribe, voiceProvider: consentedProvider = null, sonioxFallback = false, m5Url = '', m5Token = '', mapOrder = null }) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     setPendingRecording(null);
     const id = globalThis.crypto?.randomUUID?.();
@@ -289,6 +294,7 @@ export default function SitesNewConversation() {
     setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
     setThoughtPins([]);
     const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference };
+    setMapAnswer(mapOrder && { id, recipientSet: JSON.stringify(mapOrder.recipients), yes: mapOrder.ownKeys && readMapConsent(mapOrder.recipients) === true });
     setRecording(nextRecording); archive.begin(nextRecording, archive.preference);
     navigate(archive.preference === 'local' ? `/new?local=${id}` : '/new', { replace: true });
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
@@ -664,7 +670,7 @@ export default function SitesNewConversation() {
         </div>
         <div hidden={panel !== 'map'}>
           {!recordingArtifact?.source && <p className="pt-12 text-sm text-slate-600">Start transcription to map your conversation. Confirmed words will be available here as you speak.</p>}
-          {recordingArtifact?.source && <RecordingConversationMap savedBundle={map} retention={recording?.retention} backend={runtime?.preferences.map[0] || chosenBackend} onBackendChange={setBackend} onHealthChange={handleInferenceHealth} source={recordingArtifact.source} privateEnabled={privateSaving} saving={saving} onGeneratingChange={setGenerating} onMapChange={mapReady} onMapStatusChange={setMapError} onScheduleChange={setMapSchedule} mapNowRequest={mapNowRequest} onExplore={exploreMap} recordingBusy={active || activity?.stage === 'paused'} liveActive={activity?.stage === 'recording'} onPrivateSave={(file, subject) => void savePrivate(file, subject)} />}
+          {recordingArtifact?.source && <RecordingConversationMap startAnswer={mapAnswer} savedBundle={map} retention={recording?.retention} backend={runtime?.preferences.map[0] || chosenBackend} onBackendChange={setBackend} onHealthChange={handleInferenceHealth} source={recordingArtifact.source} privateEnabled={privateSaving} saving={saving} onGeneratingChange={setGenerating} onMapChange={mapReady} onMapStatusChange={setMapError} onScheduleChange={setMapSchedule} mapNowRequest={mapNowRequest} onExplore={exploreMap} recordingBusy={active || activity?.stage === 'paused'} liveActive={activity?.stage === 'recording'} onPrivateSave={(file, subject) => void savePrivate(file, subject)} />}
         </div>
         <div hidden={panel !== 'files'}>
           {map && <button className="min-h-11 text-sm underline underline-offset-4" onClick={() => setPanel('map')}>Download or save your map</button>}
