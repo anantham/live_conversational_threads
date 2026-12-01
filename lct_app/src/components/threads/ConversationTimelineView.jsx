@@ -336,7 +336,7 @@ export default function ConversationTimelineView({
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="font-medium text-slate-800">
                       {q.speaker}
-                      {q.laneTitle ? <span className="font-normal text-slate-400"> · {q.laneTitle}</span> : null}
+                      {q.laneTitle ? <span className="font-normal text-slate-400">{q.speaker ? " · " : ""}{q.laneTitle}</span> : null}
                     </span>
                     <div className="flex items-center gap-2">
                       {q.status === "open_at_end" && (
@@ -516,7 +516,7 @@ export default function ConversationTimelineView({
                   <div>
                     <span className="font-medium text-slate-800">{item.gapSeconds}s pause</span>{" "}
                     <span className="text-slate-500">
-                      → {item.outcome === "new_thread" ? `new thread started by ${item.nextSpeaker}` : item.outcome === "same_continued" ? `${item.nextSpeaker} continued` : item.outcome === "unknown_speaker" ? `${item.nextSpeaker} spoke (not known if the speaker changed)` : `${item.nextSpeaker} answered`}
+                      {item.outcome !== "unknown_speaker" && "→ "}{item.outcome === "new_thread" ? (item.nextSpeaker ? `new thread started by ${item.nextSpeaker}` : "new thread") : item.outcome === "unknown_speaker" ? "" : item.outcome === "same_continued" ? `${item.nextSpeaker} continued` : `${item.nextSpeaker} answered`}
                     </span>
                     <p className="mt-0.5 text-slate-600">“{item.excerpt.slice(0, 140)}{item.excerpt.length > 140 ? "…" : ""}”</p>
                   </div>

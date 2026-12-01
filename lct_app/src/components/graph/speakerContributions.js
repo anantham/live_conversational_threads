@@ -40,6 +40,20 @@ function roundedPercents(speakers, totalSeconds) {
   return new Map(shares.map((share) => [share.id, share.base]));
 }
 
+/** "62%", and "<1%" for a share that is real but rounds to nothing. */
+export const shareLabel = ({ percent, seconds }) => (percent === 0 && seconds > 0 ? "<1%" : `${percent}%`);
+
+/**
+ * The shares a reader may see: two or more known people who together hold at least nine tenths of the time.
+ * Percentages are of all the time, so they are never rescaled to the known people.
+ */
+export function sharesToShow(contribution) {
+  if (!contribution?.complete) return [];
+  const people = contribution.speakers.filter(({ id }) => id !== UNKNOWN_SPEAKER);
+  const known = people.reduce((sum, { seconds }) => sum + seconds, 0);
+  return people.length >= 2 && 10 * known >= 9 * contribution.totalSeconds ? people : [];
+}
+
 /**
  * Resolve each node's source-linked speaking time. A passage linked through
  * several descendants counts once. Incomplete timing is reported explicitly;

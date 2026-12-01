@@ -31,7 +31,7 @@ describe("ConversationTimelineView silences", () => {
     return [...host.querySelectorAll('section[aria-label="Speaking dynamics"] li')].map((li) => li.textContent);
   };
 
-  it("says the speaker was not identified instead of claiming an answer", () => {
+  it("says only that there was a pause when the next speaker is not known", () => {
     const rows = silenceRows({
       utterances: [
         { id: "u1", speaker_id: "1", timestamp_start: 0, timestamp_end: 8, text: "Did the synthetic budget pass the review?" },
@@ -39,7 +39,7 @@ describe("ConversationTimelineView silences", () => {
       ],
     });
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toContain("not known if the speaker changed");
+    expect(rows[0]).toContain("3s pause “Yes.”");
     expect(rows[0]).not.toContain("answered");
   });
 

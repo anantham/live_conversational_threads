@@ -39,6 +39,7 @@ import {
   readThreadsFile,
   validateThreadsArtifact,
 } from "../services/threadsArtifact";
+import { readingCopy } from "../services/mapSpeakers";
 import { indexExplicitEdges } from "../services/edgeContract";
 import { generatedMapHasAudio, readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
 import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoundaryCorrection } from "../services/cloud/boundaryLearningStore.js";
@@ -56,6 +57,8 @@ import {
   getThreadsLibraryRecordByDriveFileId,
   rememberThreadsArtifact,
 } from "../services/threadsLibraryStore";
+
+const NO_ROWS = [];
 
 /**
  * Static, LCT-backend-free viewer for a `.threads` artifact (ADR-036).
@@ -454,23 +457,26 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     [handleFile],
   );
 
+  // Screens draw from this copy, which names only speakers the app knows. Saving, renaming, downloading,
+  // publishing and requests keep using `bundle`, the map as it is stored.
+  const reading = useMemo(() => readingCopy(bundle), [bundle]);
   const baseNodes = useMemo(
-    () => (bundle
+    () => (reading
       ? withThreadLanes(enrichGraphNodesWithProvenance(indexExplicitEdges(
-        flattenThreadsGraph(bundle.graph_data),
-        bundle.edges,
+        flattenThreadsGraph(reading.graph_data),
+        reading.edges,
         true,
-      ), bundle.utterances || []), bundle.conversation_threads || [])
+      ), reading.utterances || []), reading.conversation_threads || [])
       : []),
-    [bundle],
+    [reading],
   );
   const flatNodes = useMemo(() => {
-    const contributions = buildSpeakerContributions(baseNodes, bundle?.utterances || []);
+    const contributions = buildSpeakerContributions(baseNodes, reading?.utterances || []);
     return baseNodes.map(node => ({ ...node, speaker_contributions: contributions.get(String(node.id)) }));
-  }, [baseNodes, bundle?.utterances]);
-  const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, bundle?.utterances || [], bundle?.full_transcript), [flatNodes, bundle]);
+  }, [baseNodes, reading?.utterances]);
+  const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, reading?.utterances || [], reading?.full_transcript), [flatNodes, reading]);
   const speakerColorMap = useMemo(() => buildSpeakerColorMapForNodes(flatNodes), [flatNodes]);
-  const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(bundle || {}), [bundle]);
+  const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(reading || {}), [reading]);
   const findGroups = useMemo(() => buildViewerFindGroups(flatNodes), [flatNodes]);
   const onFindNode = useCallback((id) => {
     setViewMode("discussion");
@@ -557,6 +563,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       return;
     }
     const nodes = flatNodes || [];
+    // A file keeps the speakers as they are stored.
+    const storedNodes = flattenThreadsGraph(bundle.graph_data);
+    const stored = new Map(nodes.map((node, index) => [node, storedNodes[index]]));
     const chunks = nodes.filter(
       (n) => n.semantic_type === "chunk" || Number(n.semantic_level) === 1 || Number(n.level) === 1,
     );
@@ -589,7 +598,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           .slice()
           .sort((a, b) => seqOf(a) - seqOf(b))
           .forEach((n) => {
-            const sp = n.speaker_display || n.speaker_id || "?";
+            const source = stored.get(n) || n;
+            const sp = source.speaker_display || source.speaker_id || "?";
             const ex = (n.source_excerpt || n.summary || "").trim();
             if (ex) lines.push(`[${sp}] ${ex}`);
           });
@@ -978,7 +988,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         <div className={`flex min-h-0 min-w-0 flex-1 ${narrowViewer ? "flex-col" : ""}`}>
           {sourceOpen && renderSourcePanel(selectedNodeData || focusNode)}
           <SpatialLandscapeCanvas
-            bundle={bundle}
+            bundle={reading}
             nodes={flatNodes}
             speakerDisplayNames={speakerDisplayNames}
             speakerColorMap={speakerColorMap}
@@ -1014,7 +1024,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     {toolbar}
     <div className={`flex min-h-0 min-w-0 flex-1 ${narrowViewer ? "flex-col" : ""}`}>
       {sourceOpen && renderSourcePanel(null)}
-      <div className="min-h-0 min-w-0 flex-1"><DiscussionView nodes={flatNodes} utterances={bundle.utterances || []} speakerColorMap={speakerColorMap} focusRequest={discussionFocus} linkBase={discussionLinkBase} expandedIds={discussionExpanded} onExpandedChange={setDiscussionExpanded} navigationRestoreKey={history.restoreKey} onOpenPassage={openSourcePassage} /></div>
+      <div className="min-h-0 min-w-0 flex-1"><DiscussionView nodes={flatNodes} utterances={reading.utterances || NO_ROWS} speakerColorMap={speakerColorMap} focusRequest={discussionFocus} linkBase={discussionLinkBase} expandedIds={discussionExpanded} onExpandedChange={setDiscussionExpanded} navigationRestoreKey={history.restoreKey} onOpenPassage={openSourcePassage} /></div>
     </div>
     {flatNodes.length > 0 && <TimelineRibbon graphData={flatNodes} selectedNode={discussionFocus?.id}
       setSelectedNode={(value) => setDiscussionFocus((previous) => {
@@ -1027,6 +1037,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return (
       <div ref={viewerRoot} className="flex h-[100dvh] min-h-0 flex-col">{sourceNotice}{header}{toolbar}<div className="min-h-0 flex-1 [&>div]:h-full"><MobileConversationDeck
         bundle={bundle}
+        reading={reading}
         deckState={mobileDeckState}
         readingPath={mobileReadingPath}
         onReadingPathChange={setMobileReadingPath}
@@ -1140,7 +1151,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
             embedded
             node={selectedNodeData}
             chunkDict={bundle.chunk_dict || {}}
-            artifactUtterances={bundle.utterances || []}
+            artifactUtterances={reading.utterances || []}
             mediaRefs={bundle.media_refs || []}
             onSeekMedia={selectYouTubeRef(bundle) ? seekSourcePassage : undefined}
             onOpenPassage={openSourcePassage}
