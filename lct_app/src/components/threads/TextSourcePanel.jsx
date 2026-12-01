@@ -4,7 +4,8 @@ import { X } from "lucide-react";
 import SourceSpeakerEditor from "./SourceSpeakerEditor";
 import { validYouTubeRef } from "../../services/youtubeMedia";
 import { buildMediaSeekUrl, mediaOffsetLabel, selectMediaRef } from "../../services/mediaSeek";
-import { buildSpeakerDisplayNames, speakerDisplayName, transcriptSpeakerLabels } from "../../services/speakerDisplay";
+import { readingCopy } from "../../services/mapSpeakers";
+import { buildSpeakerDisplayNames, transcriptSpeakerLabels } from "../../services/speakerDisplay";
 import { activeUtteranceAtTime } from "./playheadSyncModel";
 
 function tierSummary(bundle) {
@@ -35,15 +36,18 @@ export default function TextSourcePanel({
   onAudioSeekHandled,
 }) {
   const transcript = typeof bundle.full_transcript === "string" ? bundle.full_transcript : "";
-  const utterances = useMemo(() => (Array.isArray(bundle.utterances) ? bundle.utterances : []), [bundle.utterances]);
+  const utterances = useMemo(() => {
+    const rows = readingCopy(bundle).utterances;
+    return Array.isArray(rows) ? rows : [];
+  }, [bundle]);
   const referenceNotes = bundle.meeting_metadata?.reference_notes || null;
   const hasGeminiNotes = Boolean(referenceNotes && (referenceNotes.summary || referenceNotes.quick_notes || referenceNotes.next_steps));
   const driveMediaRef = useMemo(() => {
     const selected = selectMediaRef(bundle.media_refs);
     return selected?.provider === "google_drive" ? selected : null;
   }, [bundle.media_refs]);
-  const speakerNames = useMemo(() => buildSpeakerDisplayNames(bundle), [bundle]);
-  const displayLabels = useMemo(() => transcriptSpeakerLabels(transcript, speakerNames), [transcript, speakerNames]);
+  // The full transcript is the source word for word, so only labels of people with a name are replaced in it.
+  const displayLabels = useMemo(() => transcriptSpeakerLabels(transcript, buildSpeakerDisplayNames(bundle)), [transcript, bundle]);
   const unsupportedRecording = (bundle.media_refs || []).some(ref => ref?.provider === "youtube" && !validYouTubeRef(ref));
   const [localMode, setLocalMode] = useState(() => selection?.kind === "utterance" || !transcript ? "utterances" : "transcript");
   const mode = !transcript && localMode !== "gemini" ? "utterances" : sectionMode || localMode;
@@ -178,14 +182,15 @@ export default function TextSourcePanel({
         const offset = mediaOffsetLabel(row.timestamp_start);
         const driveUrl = driveMediaRef ? buildMediaSeekUrl(driveMediaRef, row.timestamp_start) : null;
         return <div key={row.id} ref={firstSelected ? selectedRef : undefined} aria-current={selected ? "true" : undefined} data-playhead-active={isPlaying ? "true" : undefined} className={`mb-2 rounded p-2 transition-colors ${isPlaying ? "bg-emerald-50/80 ring-1 ring-inset ring-emerald-200" : selected ? "bg-amber-50 ring-1 ring-inset ring-amber-200" : "bg-white"}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-slate-700">{row.speaker_id ? speakerDisplayName(speakerNames, row.speaker_id) : row.speaker_name || row.speaker_display || "Source passage"}</span>
+          {(row.speaker_id || offset) && <div className="flex flex-wrap items-center justify-between gap-2">
+            {row.speaker_id ? <span className="font-medium text-slate-700">{row.speaker_id}</span>
+              : !driveUrl && <span className="tabular-nums text-slate-500">{offset}</span>}
             {driveUrl && offset && (
               <a href={driveUrl} target="_blank" rel="noreferrer" className="text-[11px] text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-slate-900">
                 Drive {offset} ↗
               </a>
             )}
-          </div>
+          </div>}
           <p className="mt-1 whitespace-pre-wrap break-words">{row.text}</p>
         </div>;
       })}

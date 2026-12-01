@@ -1,3 +1,7 @@
+## 2026-12-01 20:29 IST — main (#311, #322) merged into the critical fixes (#325) (Claude Code)
+
+`main` `5916678c`. One conflict in code: the recording page's status line, which #311 makes quiet for an opened recording and #321 for a stop at a limit (said in the footer instead); it is now quiet for either. Two test stand-ins for the library got the function #320 opens maps with. #322's reading copy is only drawn; what is saved, compared and asked about stays the stored map.
+
 ## 2026-12-01 20:22 IST — main (#313, #319) merged into the critical fixes (#325); the automatic retry and the yes (Claude Code)
 
 `main` `0fc7f965`. Conflicts: `RecordingConversationMap.jsx` (two additions beside each other) and `ISSUES.md`; both kept.
@@ -114,6 +118,15 @@ Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The 
 - **Review.** Independent family: none. Gemini (Antigravity) 429 for about 74 h on two models; `grok-review -m grok-4.5` gave no output in 240 s. Two fresh-context Claude reviews (same family, an extra net). First: 2 blocking (Back after opening another file offered this conversation's audio on it; a meeting without its MP3 called complete) and 7 others. Second, of the revised version: no blocking, damage joined instead of refused, a meeting's pieces in Files & export, focus lost, joined files over private storage's 2 MiB. All fixed except what ISSUES.md lists.
 - **Not tested:** Safari and Firefox (not installed for Playwright here), phones, VLC, a real microphone, the published Site.
 - **`main` `6b20ad76` (#302, #303, #307) merged, 23:36 IST.** One conflict, the signature of `RecordingConversationMap`: both sides kept. #304 (in #307) makes a header-only last slice common, and Chrome's is 110 bytes without a Segment [instrument: real recorders stopped after 0 to 120 ms], which the joiner refused: one Stop just after a cut would have turned the whole recording into a zip. Exactly that shape now counts as nothing recorded.
+## 2026-12-01 03:13 IST — The map shows a speaker only when the app knows who it is (Claude Code)
+
+Branch `fix/map-shows-known-speakers`, built on #313 and `main` `849e2813`, a draft PR. Owner, with a screenshot of 18 "segment-N:1" speakers: "Why are these segments not named in a natural language way?", then "Yes, do that" to the rule in `tests/intent/map-speakers.md`.
+
+- **What.** `services/mapSpeakers.js` decides who is shown; the map page, live map, phone cards and source panels draw from its reading copy. Saves, downloads, publishing and requests use the stored map. `renameArtifactSpeaker` now matches every spelling of an id (1 and "1") and accepts id 0.
+- **Why on #313.** Passages and lens quotes were mixed up on maps with unusual ids; naming voices makes such maps more common.
+- **Evidence [instrument].** Independent agents wrote the tests and a second implementation of the rules from the text alone; three reviewers and three skeptics reported 23 defects, all confirmed, some found twice. Fixed, except: text inside the full transcript (and Find results over it) keeps its source labels, because replacing them can alter spoken words.
+- **Legacy browser tests.** 34 of the 51 self-hosted viewer Playwright tests fail, the same 34 before and after this change (one spec here, `viewer-color-only`, got new expectations that could therefore not be run). Not fixed here.
+- **Not tested:** real recordings, Safari, Firefox, phones.
 ## 2026-12-01 02:40 IST — A badly formed map is asked for again by itself, up to twice (Claude Code)
 
 Branch `fix/retry-badly-formed-map` from `main` `849e2813`, a draft PR. Owner's ruling: "Yes, retry twice".
@@ -137,6 +150,15 @@ Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by
 - **Review.** Grok (`grok-4.5`, code only: #304's session diff and tests as merged, and #302's unreviewed fix `c047b196`; sha256 `7d29e59e…`, `51af11af…`, `c9f0a1fe…`): **GO on both**, no data loss. One P2 on #304, confirmed by reading and logged in `ISSUES.md`.
 - **Not done:** Safari, Firefox, phones, a real microphone or M5, Node 24.
 
+## 2026-12-01 01:01 IST — Opening a saved conversation adds no line to the screen (branch `fix/no-opened-line`)
+
+Owner, 30 November, about "Opened from this device. Your microphone is off.": "I don't like how this is written. Can we like remove this?"
+
+- `SitesNewConversation.jsx`: the activity set when a saved conversation opens is marked `quiet`, and a quiet activity's line is for screen readers only, like the status while recording. A slow connection check and a private save use the same line and still show.
+- Review (four agents, each finding checked by another): for an audio-only recording that line was the only visible sign that anything had opened; the page was byte for byte the same picture as a new one. Such a recording, and one cut off before its first word, now opens its audio in Files. No text was added, and a panel opened while the recording is being read stays as it is, also when it was closed again (Codex, on `223b3e0c`, `38fb0639` and `5c021b9c`). The owner has not chosen this; the alternatives are the blank page or keeping the line there.
+- Not changed: "Opening saved conversation…" while it is read, the lines after Stop ("Recording complete.", "Conversation complete.", "Recording finished (M5 Tailnet)."), and "Opened from this device." on the audio and YouTube import pages. Seen and older than this: a finished transcript without words still says "Your words will appear here."
+- Tests: 31 in `SitesNewConversation.test.jsx` (20 fail on `main`'s page, 2 on `223b3e0c`, 2 on `5c021b9c`, the rest pin what stays), and 8 in `tests/e2e-sites/opened-conversation.spec.js`, which measure what is drawn in Chromium at two widths (4 failed on `main`: the line was 728 and 335 px wide; 4 failed without the Files line). 50 mutations of mine, all caught. A reviewer had shown that 78 of 96 others survived the first commit's tests; the tests added since cover the kinds that mattered (other stages, a map, a second copy, the strip hidden, the announcement switched off, what the next recording says, on the M5 too). Left uncaught, as on `main`: another line newly made to depend on the opened state (unsupported browser, "Not saved on this device", elapsed time, the Cancel button, the saved notice, a failed check). A list of mutations says nothing about ones not on it.
+- Merging with `claude/pause-on-leave-resume`, which moved the first edited line into `present()`, above the conflict: take its side of that hunk and add `quiet: true` there; keep its stage expression. In the second hunk take its line with the class condition `((recordingNow && (active || !savedPause)) || (activity?.quiet && !slowSetup)) && !saving`; without the `savedPause` part a slow check on a paused recording loses its label. Open Files only when it has no saved pause. Its `SavedRecordingNotice` draws its own lines for a paused or interrupted recording, "Your microphone is off." among them: that is for the owner to decide, and the intent line above and the tests that open a cut-off recording must follow.
 ## 2026-11-30 23:58 IST — A live end-to-end run, and the findings it showed were lost (Claude Code)
 
 Owner: "please merge [#302] ... run your own end to end tests so you can actually stream audio". #302 merged as `08b2b441` (its tree is the tested one). Branch `fix/live-checks-survive-map-updates`, a draft PR (ruling 7).

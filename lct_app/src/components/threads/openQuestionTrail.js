@@ -68,8 +68,7 @@ export function buildOpenQuestionTrail(nodes, bundle, speakerDisplayNames = {}, 
     const speaker = (speakerId && speakerDisplayNames?.[speakerId])
       || u.speaker_name
       || u.speaker_display
-      || speakerId
-      || "Speaker";
+      || speakerId;
     const startSeconds = Number.isFinite(u.timestamp_start) ? u.timestamp_start : null;
     const label = formatVisitClock(startSeconds) || `Turn ${idx + 1}`;
     const owner = ownerByTurn.get(idx) || null;

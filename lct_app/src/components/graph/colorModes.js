@@ -15,6 +15,7 @@
  * position is reserved for semantic/contextual structure; color carries time.
  */
 
+import { isNobody } from "../../services/mapSpeakers";
 import { SPEAKER_COLORS } from "../graphConstants";
 
 export const COLOR_MODES = Object.freeze(["thread", "tier", "speaker", "temporal", "argument", "date", "rhetoric"]);
@@ -86,7 +87,7 @@ function speakerIdsOf(node) {
     ...(Array.isArray(node?.speaker_contributions?.speakers)
       ? node.speaker_contributions.speakers.map(speaker => speaker?.id || "")
       : []),
-  ].filter(Boolean);
+  ].filter((id) => id && !isNobody(id));
 }
 
 /** Build the shared palette from every represented source speaker. */
