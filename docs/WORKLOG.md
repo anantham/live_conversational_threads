@@ -1,3 +1,26 @@
+## 2026-12-01 20:32 IST — #325 with main (#309, #311, #313, #319, #322) merged into pause and resume (#310) (Claude Code)
+
+Conflicts: the recording page (four places, both sides kept) and `ISSUES.md`. #310 stays a draft.
+
+- **Opening a recording (#311 with #310):** the line "Opened from this device" is announced and not drawn here too, and an audio-only recording, or one cut off before its first word, opens its files, also when it can be resumed. Not in a tab that only shows what another tab has.
+- **A new recording also forgets the paid checks of the one before (#309).** A resumed one keeps them.
+
+## 2026-12-01 20:29 IST — main (#311, #322) merged into the critical fixes (#325) (Claude Code)
+
+`main` `5916678c`. One conflict in code: the recording page's status line, which #311 makes quiet for an opened recording and #321 for a stop at a limit (said in the footer instead); it is now quiet for either. Two test stand-ins for the library got the function #320 opens maps with. #322's reading copy is only drawn; what is saved, compared and asked about stays the stored map.
+
+## 2026-12-01 20:22 IST — main (#313, #319) merged into the critical fixes (#325); the automatic retry and the yes (Claude Code)
+
+`main` `0fc7f965`. Conflicts: `RecordingConversationMap.jsx` (two additions beside each other) and `ISSUES.md`; both kept.
+
+- **#319 asks again by itself after a badly formed map.** A retry goes out through the same gate as every other map, and reads the answer when it is sent. Eight new tests in `RecordingConversationMap.retry.test.jsx`: unticked or taken back in another tab, while the map is made or while a retry is promised, other recipients, a stop with a gap: nothing is sent; a control sends. 8 deliberate breaks, all caught.
+- **Review of this merge:** Gemini (`gemini-4-hydrogen-high`, packet sha256 `2b37349f…`): GO, no findings.
+- **Two test files adapted, no product code:** #319's retry tests now have the yes that #323 asks for, and tick the box for a single request; #313's library stand-in has the function #320 opens maps with.
+
+## 2026-12-01 20:18 IST — main (#309, live checks) merged into the critical fixes (#325) (Claude Code)
+
+`main` `8b5e340c` merged into `claude/combine-critical-fixes`; both logs hold every entry of both sides. No text conflict, but two of #309's unit tests failed in the combination: they pressed "Generate another map" on a finished recording without the permission, which #323 no longer ticks beforehand. The test now ticks it, and checks that the button is off before. No product code changed.
+
 ## 2026-12-01 19:26 IST — An independent review of the critical fixes (#325): one serious defect, fixed (Claude Code)
 
 Gemini (`gemini-4-hydrogen-high` through agy, available again) on two code-only packets (sha256 `bd4e4c6c…`, `59f142a6…`): **NO-GO, accepted.** Reported to the session that merges before anything was merged.
@@ -123,6 +146,26 @@ Branch `claude/map-view-download-audio` from `main` `74f962a2`, a draft PR. The 
 - **Review.** Independent family: none. Gemini (Antigravity) 429 for about 74 h on two models; `grok-review -m grok-4.5` gave no output in 240 s. Two fresh-context Claude reviews (same family, an extra net). First: 2 blocking (Back after opening another file offered this conversation's audio on it; a meeting without its MP3 called complete) and 7 others. Second, of the revised version: no blocking, damage joined instead of refused, a meeting's pieces in Files & export, focus lost, joined files over private storage's 2 MiB. All fixed except what ISSUES.md lists.
 - **Not tested:** Safari and Firefox (not installed for Playwright here), phones, VLC, a real microphone, the published Site.
 - **`main` `6b20ad76` (#302, #303, #307) merged, 23:36 IST.** One conflict, the signature of `RecordingConversationMap`: both sides kept. #304 (in #307) makes a header-only last slice common, and Chrome's is 110 bytes without a Segment [instrument: real recorders stopped after 0 to 120 ms], which the joiner refused: one Stop just after a cut would have turned the whole recording into a zip. Exactly that shape now counts as nothing recorded.
+## 2026-12-01 03:13 IST — The map shows a speaker only when the app knows who it is (Claude Code)
+
+Branch `fix/map-shows-known-speakers`, built on #313 and `main` `849e2813`, a draft PR. Owner, with a screenshot of 18 "segment-N:1" speakers: "Why are these segments not named in a natural language way?", then "Yes, do that" to the rule in `tests/intent/map-speakers.md`.
+
+- **What.** `services/mapSpeakers.js` decides who is shown; the map page, live map, phone cards and source panels draw from its reading copy. Saves, downloads, publishing and requests use the stored map. `renameArtifactSpeaker` now matches every spelling of an id (1 and "1") and accepts id 0.
+- **Why on #313.** Passages and lens quotes were mixed up on maps with unusual ids; naming voices makes such maps more common.
+- **Evidence [instrument].** Independent agents wrote the tests and a second implementation of the rules from the text alone; three reviewers and three skeptics reported 23 defects, all confirmed, some found twice. Fixed, except: text inside the full transcript (and Find results over it) keeps its source labels, because replacing them can alter spoken words.
+- **Legacy browser tests.** 34 of the 51 self-hosted viewer Playwright tests fail, the same 34 before and after this change (one spec here, `viewer-color-only`, got new expectations that could therefore not be run). Not fixed here.
+- **Not tested:** real recordings, Safari, Firefox, phones.
+## 2026-12-01 02:40 IST — A badly formed map is asked for again by itself, up to twice (Claude Code)
+
+Branch `fix/retry-badly-formed-map` from `main` `849e2813`, a draft PR. Owner's ruling: "Yes, retry twice".
+
+- **Why.** One badly formed answer from the model switched live updates off for the rest of the recording (`RecordingConversationMap.jsx`, `setAutomatic(false)` on any failure). 2026-11-30 live test: 7 of about 45 maps from `gemini-3.5-flash-lite`, mostly `hierarchy/parent_missing`; in one run the map stayed at 511 of 1,817 characters.
+- **What.** Automatic updates on and every route the visitor's own key: a badly formed map is asked for again, at most twice in a row, 3 s or more after the one before started, with the words there are by then. Each counts against the 20 attempts. `isBadlyFormedMap` (`openRouterClient.js`) is a list of validation stages: not refusals, cut-off or oversized replies, or unknown rejections. One the Site did not admit (`isNotAdmitted`, `liveChecksAdmission.js`: its own 429, nothing sent) counts the same, because a live check that had just started could otherwise end live mapping.
+- **Not on the Site's key:** two slots, a failed map holds one for five minutes, and the budget is shared.
+- **No new line on the screen.** The pill counts down as usual; the Map making status says the reason and that another try follows.
+- **Intent:** `tests/intent/live-map-retry.md`. **Tests:** `RecordingConversationMap.retry.test.jsx`, `sitesBadlyFormedMap.test.js` (real Worker and client, OpenRouter and Claude reply shapes).
+- **Not done:** the cause. Most of these maps fail because a node names a parent that does not exist, which the Worker could repair instead of refusing (`ISSUES.md`).
+
 ## 2026-11-30 21:41 IST — The four PRs left over from #305 combined (Claude Code)
 
 Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by the session that merges, relaying the owner's "merge all of them". Merge commits of #281 `d1e8e321`, #300 `c8d3c616` (a log entry only), #304 `92ff0481`, #302 `9fec2758`. Nothing merged into `main`, published, deployed or installed.
@@ -135,6 +178,26 @@ Branch `claude/combine-four-leftovers` on `main` `093dfc4c` (#305). Asked for by
 - **Review.** Grok (`grok-4.5`, code only: #304's session diff and tests as merged, and #302's unreviewed fix `c047b196`; sha256 `7d29e59e…`, `51af11af…`, `c9f0a1fe…`): **GO on both**, no data loss. One P2 on #304, confirmed by reading and logged in `ISSUES.md`.
 - **Not done:** Safari, Firefox, phones, a real microphone or M5, Node 24.
 
+## 2026-12-01 01:01 IST — Opening a saved conversation adds no line to the screen (branch `fix/no-opened-line`)
+
+Owner, 30 November, about "Opened from this device. Your microphone is off.": "I don't like how this is written. Can we like remove this?"
+
+- `SitesNewConversation.jsx`: the activity set when a saved conversation opens is marked `quiet`, and a quiet activity's line is for screen readers only, like the status while recording. A slow connection check and a private save use the same line and still show.
+- Review (four agents, each finding checked by another): for an audio-only recording that line was the only visible sign that anything had opened; the page was byte for byte the same picture as a new one. Such a recording, and one cut off before its first word, now opens its audio in Files. No text was added, and a panel opened while the recording is being read stays as it is, also when it was closed again (Codex, on `223b3e0c`, `38fb0639` and `5c021b9c`). The owner has not chosen this; the alternatives are the blank page or keeping the line there.
+- Not changed: "Opening saved conversation…" while it is read, the lines after Stop ("Recording complete.", "Conversation complete.", "Recording finished (M5 Tailnet)."), and "Opened from this device." on the audio and YouTube import pages. Seen and older than this: a finished transcript without words still says "Your words will appear here."
+- Tests: 31 in `SitesNewConversation.test.jsx` (20 fail on `main`'s page, 2 on `223b3e0c`, 2 on `5c021b9c`, the rest pin what stays), and 8 in `tests/e2e-sites/opened-conversation.spec.js`, which measure what is drawn in Chromium at two widths (4 failed on `main`: the line was 728 and 335 px wide; 4 failed without the Files line). 50 mutations of mine, all caught. A reviewer had shown that 78 of 96 others survived the first commit's tests; the tests added since cover the kinds that mattered (other stages, a map, a second copy, the strip hidden, the announcement switched off, what the next recording says, on the M5 too). Left uncaught, as on `main`: another line newly made to depend on the opened state (unsupported browser, "Not saved on this device", elapsed time, the Cancel button, the saved notice, a failed check). A list of mutations says nothing about ones not on it.
+- Merging with `claude/pause-on-leave-resume`, which moved the first edited line into `present()`, above the conflict: take its side of that hunk and add `quiet: true` there; keep its stage expression. In the second hunk take its line with the class condition `((recordingNow && (active || !savedPause)) || (activity?.quiet && !slowSetup)) && !saving`; without the `savedPause` part a slow check on a paused recording loses its label. Open Files only when it has no saved pause. Its `SavedRecordingNotice` draws its own lines for a paused or interrupted recording, "Your microphone is off." among them: that is for the owner to decide, and the intent line above and the tests that open a cut-off recording must follow.
+## 2026-11-30 23:58 IST — A live end-to-end run, and the findings it showed were lost (Claude Code)
+
+Owner: "please merge [#302] ... run your own end to end tests so you can actually stream audio". #302 merged as `08b2b441` (its tree is the tested one). Branch `fix/live-checks-survive-map-updates`, a draft PR (ruling 7).
+
+- **The run [instrument].** The built page and real Worker of `main` on a port of their own, two synthetic voices into Chromium's microphone, the real M5 server, `google/gemini-3.5-flash-lite` on the test key (ruling 3; about $0.21 in all). The browser held a made-up key; the local server swapped it for openrouter.ai only and logged no words. Harness: `tmp/kept/live-e2e-20261130/` (gitignored).
+- **Found 1.** Stop rebuilt the map as complete from four fields, and every crux, claim, fact check and audit finding was gone from the page and the saved copy. Same audio, nothing left to map at Stop: `main` loses them, the fix keeps them. `withCarriedFindings` (`bundleFieldMerge.js`), used by `mapReady`.
+- **Found 2.** Each map update starts without findings while a claim is checked once per session, so checks already paid for were lost for good. `liveChecksRunner.js` remembers them (`verifications`); words already analysed whose map has no findings are analysed again.
+- **#302 in that run.** 23 of 23 checks on the final long run: one pill over nothing at 1280 and 375 px, Graph view opens mid-recording, never "unavailable" while requests are accepted, busy said when busy, back by itself in under 9 s with no press, a forced provider failure recovered, the final map covers 1,871 of 1,871 characters, 342 of 354 words kept.
+- **Checked.** 3,180 unit tests in 246 files, 30 Sites browser tests, no lint errors in touched files. 21 deliberate breaks: 19 caught; the two others are an early write of a ref (a race) and clearing the remembered checks for a new recording.
+- **Not done.** No independent review (Grok 402, Gemini until about 3 December). Real voices, Claude as the map model. Left open in `ISSUES.md`: rejected maps stop live updates, two voices become one speaker.
+
 ## 2026-11-30 20:45 IST — Live fact checks refused each other at admission (Claude Code)
 
 Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "Yes, fix it".
@@ -145,6 +208,15 @@ Branch `fix/live-fact-check-pacing` from `main` `638c15bf`, a draft PR. Owner: "
 - **Independent review.** Grok (`grok-4.5`), code-only packets `0d4ed109…` (incomplete: no diff; NO-GO on a race this change did not add) and `7f5affe1…` (complete: GO). Its point about bare 429s was taken afterwards and not reviewed again. Gemini is out of quota until about 3 December.
 - **Not done.** Not run in a browser. The toolbar over the map title is #300's.
 - **Merged `main` `093dfc4c` (#305, ten PRs).** No text conflicts. One test failed on the combination: #281 asserted that an admission refusal carries no code, and it now carries the Worker's `attempt_limit`. What that test is about (both causes are retried, 2 retries then fail) is unchanged and still passes; its assertion on the code now expects `attempt_limit`. The 33 breaks that still apply were repeated on the combination and all fail a test.
+
+## 2026-12-01 01:04 IST — The lens pass quotes the words it found (branch `fix/lens-quotes-right-words`)
+
+Found while tracing why speakers are shown as "segment-4:1" (two agents, each by running the real viewer). Giving two neighbouring speakers the same name made Cruxes, Claims and Normative show the wrong quotes, and for a map kept on the device the wrong link was saved.
+
+- Cause: `ThreadsViewer.jsx` rebuilt the recording with each passage's name as its speaker. Neighbours with one name became one passage, so every later passage number in the reply was too low. The same happened to neighbours that share an id or have none, renamed or not.
+- Change: new `services/cloud/viewerLensRequest.js`. One label per passage (`turn-N`), as a detail segment already does, and the map's own passage ids are turned into the numbers the request uses and back again (Codex, on `0cf0db0e`: a file from elsewhere can have any ids, and its findings landed on no passage or, when its ids looked like the numbers, on a wrong one). The model is not given speakers. Names typed in the viewer, which this request used to carry to the Site's Worker, are no longer in it.
+- Not changed: findings already saved on the wrong words stay as they are. Running the lenses again replaces them.
+- Tests: new `ThreadsViewer.lensPassages.test.jsx`, 16 tests with the real viewer, pipeline and transcript builder; 14 failed on `main`. 24 mutations, all caught, one of them only after a test was sharpened. Intent: `lct_app/tests/intent/lens-passages.md`.
 
 ## 2026-11-30 20:34 IST — `main` `74f962a2` (#289) merged into `feat/collapse-live-tags` (PR #300)
 

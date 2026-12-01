@@ -22,22 +22,14 @@ import {
   mobileDeckSnapshot,
   moveMobileDeck,
   returnMobileDeckToLive,
+  utteranceSpeaker,
 } from "./mobileConversationDeckModel";
 
 const SWIPE_THRESHOLD = 44;
 const DOMINANCE_RATIO = 1.15;
 
-function speakerLabel(utterance) {
-  return String(
-    utterance?.speaker_name
-      || utterance?.speaker_display
-      || utterance?.speaker_id
-      || "Unknown speaker",
-  );
-}
-
 function buildSpeakerMap(utterances) {
-  const labels = [...new Set((utterances || []).map(speakerLabel).filter(Boolean))];
+  const labels = [...new Set((utterances || []).map(utteranceSpeaker).filter(Boolean))];
   return Object.fromEntries(
     labels.map((label, index) => [label, SPEAKER_COLORS[index % SPEAKER_COLORS.length]]),
   );
@@ -45,6 +37,7 @@ function buildSpeakerMap(utterances) {
 
 export default function MobileConversationDeck({
   bundle,
+  reading = bundle,
   deckState: controlledDeckState,
   graphNodes,
   libraryStatus,
@@ -61,8 +54,8 @@ export default function MobileConversationDeck({
   onReadingPathChange,
 }) {
   const model = useMemo(
-    () => buildMobileConversationDeck(graphNodes, bundle.utterances || []),
-    [bundle.utterances, graphNodes],
+    () => buildMobileConversationDeck(graphNodes, reading.utterances || []),
+    [reading.utterances, graphNodes],
   );
   const { commitDeckState, deckState } = useMobileConversationDeckState({
     controlledDeckState,
@@ -160,8 +153,8 @@ export default function MobileConversationDeck({
     return ids.map((id) => model.utteranceById.get(String(id))).filter(Boolean);
   }, [model.utteranceById, snapshot.entry, snapshot.item]);
   const speakerColorMap = useMemo(
-    () => buildSpeakerMap(bundle.utterances || []),
-    [bundle.utterances],
+    () => buildSpeakerMap(reading.utterances || []),
+    [reading.utterances],
   );
   const mediaRef = useMemo(() => selectMediaRef(bundle.media_refs || []), [bundle.media_refs]);
   const title = bundle.conversation_title || bundle.conversation_name || "Conversation";
@@ -355,6 +348,7 @@ export default function MobileConversationDeck({
 }
 
 MobileConversationDeck.propTypes = {
+  reading: PropTypes.object,
   bundle: PropTypes.shape({
     conversation_title: PropTypes.string,
     conversation_name: PropTypes.string,
