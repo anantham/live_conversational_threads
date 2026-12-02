@@ -70,7 +70,8 @@ for (const [name, width, height] of [['desktop', 1280, 800], ['phone', 375, 812]
     const tools = page.getByRole('complementary', { name: 'Conversation tools' });
     await expect(tools.getByText(sentence)).toBeVisible();
     await expect(tools.locator('audio')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Start session' })).toBeEnabled();
+    // One that was cut off can be resumed (lct_app/tests/intent/pause-and-resume.md); Resume is never under the panel.
+    await expect(page.getByRole('button', { name: stage === 'stopped' ? 'Start session' : 'Resume recording' })).toBeEnabled();
     expect(await page.evaluate(() => window.__micAsked)).toBe(0);
     await tools.getByRole('button', { name: 'Close tools' }).click();
     await expect(tools).toBeHidden();

@@ -48,7 +48,8 @@ async function transaction(mode, action, milliseconds = 5000) {
     catch { fail(failure()); }
   });
 }
-export async function saveLocalConversation(snapshot, chunks = [], expectedRevision = null) {
+/** `addOnly`: a chunk that is already stored is never written over; the whole save is refused instead. */
+export async function saveLocalConversation(snapshot, chunks = [], expectedRevision = null, { addOnly = false } = {}) {
   if (!snapshot?.id || snapshot.id !== snapshot.recording?.id) throw new Error('Conversation identity is missing.');
   for (const chunk of chunks) {
     if (chunk.recordingId !== snapshot.id || !Number.isInteger(chunk.segment) || chunk.segment < 1 || !Number.isInteger(chunk.index) || chunk.index < 0 || !chunk.blob?.size) throw new Error('Invalid recording chunk.');
@@ -64,8 +65,15 @@ export async function saveLocalConversation(snapshot, chunks = [], expectedRevis
         fail(Object.assign(new Error('A newer copy was saved or removed in another tab. Download this tab’s files before reopening the saved copy.'), { code: 'archive_conflict' }));
         return;
       }
-      records.put({ ...snapshot, version: VERSION, revision });
-      for (const chunk of chunks) audio.put(chunk);
+      try {
+        records.put({ ...snapshot, version: VERSION, revision });
+        for (const chunk of chunks) {
+          if (!addOnly) { audio.put(chunk); continue; }
+          audio.add(chunk).onerror = event => {
+            if (event.target.error?.name === 'ConstraintError') fail(Object.assign(new Error('This part of the recording is already saved in this browser. Nothing was written over it. Download this tab’s files before reopening the saved copy.'), { code: 'archive_chunk_exists' }));
+          };
+        }
+      } catch { fail(failure()); }
     };
     return () => revision;
   }, 5000 + Math.ceil(bytes / (8 * 1024 * 1024)) * 1000);
@@ -97,7 +105,7 @@ export async function readLocalConversation(id) {
     const mimeType = chunks[0].mimeType;
     const blob = new Blob(chunks.map(c => c.blob), { type: mimeType });
     const contiguous = chunks.every((c, i) => c.index === i);
-    return { number, blob, mimeType, complete: Boolean(contiguous && metadata?.complete && metadata.bytes === blob.size),
+    return { number, blob, mimeType, chunks: chunks.length, complete: Boolean(contiguous && metadata?.complete && metadata.bytes === blob.size),
       ...(Number.isFinite(metadata?.offsetMs) ? { offsetMs: metadata.offsetMs } : {}) };
   });
   return { ...result.record, revision: record.revision ?? record.updatedAt, map, mapUnreadable, audio: segments.length ? { ...segments.at(-1), segments, complete: segments.every(s => s.complete) && (record.segments || []).every(s => grouped.has(s.number)) } : null };

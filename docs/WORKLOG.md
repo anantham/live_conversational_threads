@@ -1,3 +1,10 @@
+## 2026-12-01 20:32 IST — #325 with main (#309, #311, #313, #319, #322) merged into pause and resume (#310) (Claude Code)
+
+Conflicts: the recording page (four places, both sides kept) and `ISSUES.md`. #310 stays a draft.
+
+- **Opening a recording (#311 with #310):** the line "Opened from this device" is announced and not drawn here too, and an audio-only recording, or one cut off before its first word, opens its files, also when it can be resumed. Not in a tab that only shows what another tab has.
+- **A new recording also forgets the paid checks of the one before (#309).** A resumed one keeps them.
+
 ## 2026-12-01 02:16 IST — The Graph and Discussion menu: heading gone, arrows and alignment fixed (Claude Code)
 
 Branch `claude/menu-remove-more-tools` from `main` `849e2813`, rebased over #308, a draft PR. Owner, with a screenshot: "Remove more tools from there", and why are the two rows collapsed and misaligned; then "All three fixes".
@@ -64,6 +71,15 @@ Gemini (`gemini-4-hydrogen-high` through agy, available again) on two code-only 
 - **Not accepted:** a stale error in the question (it is cleared already; a deliberate break of my first fix for it changed nothing); the newest Drive link wins (decided in #308); automatic maps stop on a change of model (older, and it fails closed); a false conflict while a save is under way (the comparison is with the edited map, which is what gets stored).
 - **Second pass on the fixes** (sha256 `4cc79c60…`): GO, with the question under another Drive link, fixed after it.
 - **Checked.** Every fix has a test; 14 deliberate breaks, all caught but the one above, whose code is gone.
+
+## 2026-12-01 18:53 IST — Pause and resume (#310) on the four critical fixes; why its browser check failed (Claude Code)
+
+`claude/combine-critical-fixes` `66132d24` (#325) merged into `claude/pause-on-leave-resume`. #310 stays a draft.
+
+- **Conflicts:** the recording page, the recording dialog, the map panel, `cloudConversationSession.js`, the decision index, the two logs (put together entry by entry). Both sides kept.
+- **The answer about maps across a resume.** It is stored with the recording (`recording.mapAnswer`), because a resume in another visit asks nothing about maps. A no at Start, a yes to other recipients, a yes that was withdrawn, or a recording from before this was asked: no words go out until the box is ticked.
+- **The limit across a pause.** A pause that the limit made, while earlier parts have no words, says so in the footer and shows no time left; before, it would have been for screen readers only. A microphone that went away there is no longer called the time limit. The time used no longer counts sleep.
+- **The failing browser check** ("a crash in the middle of a slice…", failed on `1a17ef53`, both attempts). Not the code: the DevTools command `Page.crash` left the tab hanging on CI's Linux. In CI's trace no crash event came and closing the context hung; and a tab that hangs still holds its recording, so the second one rightly said "open in another tab". Reproduced here by stopping the tab's process (the same screen). The test now kills that process and waits until the browser reports the crash.
 
 ## 2026-12-01 18:35 IST — The four remaining critical fixes in one branch: #317, #320, #321, #323 (Claude Code)
 
@@ -133,6 +149,18 @@ Branch `fix/selfhost-listen-on-this-computer` from `main` `3ab35055`, a draft PR
 - **Deliberate breaks**: 30. 29 caught; the other (the helper's exit code 0 on refusal) changes nothing, because the launchers also refuse an empty address.
 - **Review.** Codex (`gpt-6.1-terra`, commit hook) on `c88cf585`: No-Go, two findings. Accepted: the documentation offered a one-port tunnel and Tailscale Serve, which cannot work while the page calls `localhost:43180`; corrected. Rejected: that an IPv4-only bind newly breaks the proxy to `localhost`. `0.0.0.0` is IPv4-only too; measured on Node 26, both refuse `::1` and both answer `localhost`, also with address-family fallback off. On `f0251e10`: No-Go, three findings, all accepted. `start.command` sourced the `.env` after the address was decided, so a `LISTEN_HOST=0.0.0.0` line in it opened the network with no token; it is decided after now. A `VITE_AUTH_TOKEN` that refers to another file was not warned about. The tunnel's ports were wrong for `start.sh`. Gemini (quota) and Grok (balance) did not run.
 - **Not tested**: a real start (no database or server was touched), Windows, the SSH tunnel, a Docker container calling the host.
+
+## 2026-11-30 23:54 IST — Leaving a recording pauses it, and the same address resumes it (Claude Code)
+
+Branch `claude/pause-on-leave-resume` from `main` `093dfc4c`, `6b20ad76` merged; a draft PR. The owner: "while it was recording I accedintly went bacl in the browser now am I fucked? can I have caching auto pause so resume is possible if I go back to the same url". Nothing merged, published or installed. Decision record: `docs/adr/2026-11-30-pause-on-leave-and-resume.md`. Rules: `lct_app/tests/intent/pause-and-resume.md`.
+
+- **Before (read in `main`).** Leaving set `alive` false and cancelled the session, so the recorder's last data was dropped (up to 6 s on the M5, whose recorder handed over nothing until a slice ended), untranscribed slices lost their words, and a return could only start a new conversation. Every session numbers its parts from 1, so a simple resume would have written over stored audio: chunks are keyed by recording, part and index.
+- **What changed.** `recordingResume.js` (what a saved recording has and needs), `recordingOwnership.js` (one tab, by Web Locks), `leave()`/`resumeInfo()`/`resumeFrom` in both engines, the M5 recorder's data every second, an add-only store write, `SavedRecordingNotice.jsx`, and Resume, Finish and Transcribe in `SitesNewConversation.jsx`. Built on #293's leave gate.
+- **Evidence [instrument].** Built Site, Chrome, fake microphone, stand-in M5: one recording left by Back (40.0 s spoken, "Paused · 0:40"), reload (75.0 s, "Interrupted · 1:14") and closing the page (105.0 s, "Interrupted · 1:43"), resumed each time and stopped after 130.0 s: 23 parts, the words of each once and in order, times rising, one speaker, 128.96 s by the record and 128.76 s when joined with #306's joiner and decoded to the end. One slice was sent twice, because the reload cut off its reply. The real M5 server returned the same words for a synthetic-speech slice recorded in one-second chunks as for a whole one, and read a cut-short one as far as it goes.
+- **#304 and this.** A refused sliver is recognised by how long it recorded, which a slice read back from the store had lost: leaving just after a cut would have left a part without words that no retry could clear. The length is stored with the part.
+- **Reviews.** Independent family: not available (Gemini 429, Grok no answer, tried the same day for #306). Three rounds by one fresh-context Claude reviewer (same family, an extra net). Round 1: 5 blocking (an open microphone nobody owned after Resume then Finish; leaving during Finish ended the recording with gaps; a page writing after its lock was gone; a Soniox fallback past its limit ending an M5 recording; a new tracker's speaker taken for an earlier person), 12 others. Round 2, of the fixes: 1 blocking (a second press on Finish became Stop), 11 others; its 150-run fuzz found no lost, repeated or misordered words. Round 3: 1 blocking (the open microphone again: I had removed a guard because no mutation test missed it), and a silent loss the first two rounds had missed (a crash right after a cut stored that slice as if it had words), 4 others. All but wording changes have a test, and those tests were run against the code before the fixes: 44 of 142, 31 of 165 and 7 of 138 fail there. The reviewer's own fuzz, run unmodified on the final code: 2,000 sessions, 1,007 crashes (582 on the M5), no lost, repeated or misordered words and no part that is neither worded nor listed; before round 3 it found 54 (19 such parts, 35 line breaks). Nobody has reviewed the fixes of round 3.
+- **Not tested:** Safari, Firefox, phones, a real microphone, real Soniox, a full disk (a failing store was simulated), the published Site.
+- **`main` `849e2813` (#306) merged, 2026-12-01 01:19 IST.** Three conflicts, each two neighbouring additions, both kept: the panel's signature and prop types, `exploreMap`, and two blocks at the top of `conversationArchive.js`. Explore is not offered while a recording is live, so the map view's download cannot read the store before a page that was left has saved; nothing had to change there. Two browser tests hold the two features together (one file after leaving and resuming, partial until finished; a part cut short by an abrupt end, as far as it goes). The owner's scenario again, ending with the app's own download: 130.0 s spoken, 129.48 s by the record, 129.24 s played to the end.
 
 ## 2026-11-30 23:39 IST — Two small faults from #305: the pin list, and an old file name put back (Claude Code)
 

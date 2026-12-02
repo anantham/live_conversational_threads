@@ -28,7 +28,7 @@ const capacityNotice = ({ limitReached }) => limitReached === false
   : limitReached ? 'This Site has reached its limit on map requests. This page checks again by itself; the owner may need to raise the limit.'
     : 'Shared generation capacity is unavailable. This page checks again by itself; unresolved attempts may need owner review.';
 
-export default function RecordingConversationMap({ startAnswer, localOnly = false, source, savedBundle, retention = 'ephemeral', backend: selectedBackend, onBackendChange, onHealthChange, privateEnabled, saving, onPrivateSave, onGeneratingChange, onMapChange, onMapStatusChange, liveActive = false, recordingBusy = false, onMapAttempt, stopSignal, onScheduleChange, mapNowRequest = 0, onExplore, hasAudio = false }) {
+export default function RecordingConversationMap({ startAnswer, localOnly = false, source, savedBundle, retention = 'ephemeral', backend: selectedBackend, onBackendChange, onHealthChange, privateEnabled, saving, onPrivateSave, onGeneratingChange, onMapChange, onMapStatusChange, liveActive = false, recordingBusy = false, onMapAttempt, stopSignal, onScheduleChange, mapNowRequest = 0, onExplore, usedAttempts = 0, onAttemptsChange, hasAudio = false }) {
   const runtime = useSitesRuntime();
   const routes = useMemo(() => runtime ? configuredMapRoutes(runtime) : null, [runtime]);
   // Only an order of the visitor's own keys has an answer that is remembered (mapConsent.js). One Site-key fallback in it
@@ -41,7 +41,7 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
   const [localBackend, setLocalBackend] = useState('openrouter');
   const backend = selectedBackend ?? localBackend;
   const setBackend = value => { setLocalBackend(value); onBackendChange?.(value); };
-  const [automatic, setAutomatic] = useState(false), [attemptCount, setAttemptCount] = useState(0);
+  const [automatic, setAutomatic] = useState(false), [attemptCount, setAttemptCount] = useState(usedAttempts);
   const userToggledAuto = useRef(false), autoStarted = useRef(false);
   const [retryCount, setRetryCount] = useState(0), retries = useRef(0), latestAutomatic = useRef(automatic);
   latestAutomatic.current = automatic;
@@ -118,7 +118,10 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
     alive.current = true; setConsent(null); setStatus(null); void checkStatus();
     return () => { alive.current = false; cancel(); };
   }, [source.recordingId, checkStatus, cancel]);
-  useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; attempts.current = 0; setAttemptCount(0); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
+  // A recording that was left and resumed goes on counting, so leaving does not buy more updates.
+  const startingAttempts = useRef(usedAttempts), reportedAttempts = useRef(usedAttempts);
+  startingAttempts.current = usedAttempts;
+  useEffect(() => { setResult(null); setServed(null); setAutomatic(false); userToggledAuto.current = false; autoStarted.current = false; attempts.current = startingAttempts.current; reportedAttempts.current = attempts.current; setAttemptCount(attempts.current); lastText.current = ''; mappedText.current = ''; lastAttempt.current = 0; }, [source.recordingId]);
   // A tick while paused was for one request. It does not stay over the answer of the recording that goes on.
   useEffect(() => { if (liveActive && personalOnly) setConsent(null); }, [liveActive, personalOnly]);
   // A different chain means different recipients: automatic updates stop and do not start again by themselves.
@@ -147,6 +150,7 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
     if (!mappedText.current && typeof savedBundle.full_transcript === 'string') { mappedText.current = savedBundle.full_transcript; lastText.current ||= savedBundle.full_transcript; }
     setResult({ bundle: savedBundle, json, filename, file: new File([json], filename, { type: 'application/json' }) });
   }, [savedBundle, source.recordingId, result?.bundle]);
+  useEffect(() => { if (attemptCount === reportedAttempts.current) return; reportedAttempts.current = attemptCount; onAttemptsChange?.(attemptCount); }, [attemptCount, onAttemptsChange]);
   useEffect(() => { onMapStatusChange?.(error); }, [error, onMapStatusChange]);
   useEffect(() => { onGeneratingChange(activity === 'generate'); return () => onGeneratingChange(false); }, [activity, onGeneratingChange]);
   useEffect(() => {
@@ -311,4 +315,4 @@ export default function RecordingConversationMap({ startAnswer, localOnly = fals
 
 RecordingConversationMap.propTypes = { startAnswer: PropTypes.shape({ id: PropTypes.string, recipientSet: PropTypes.string, yes: PropTypes.bool }), localOnly: PropTypes.bool, savedBundle: PropTypes.object, retention: PropTypes.string, backend: PropTypes.string, onBackendChange: PropTypes.func, onHealthChange: PropTypes.func, source: PropTypes.object.isRequired, privateEnabled: PropTypes.bool,
   saving: PropTypes.bool.isRequired, onPrivateSave: PropTypes.func.isRequired, onGeneratingChange: PropTypes.func.isRequired, onMapChange: PropTypes.func, onMapStatusChange: PropTypes.func, liveActive: PropTypes.bool, recordingBusy: PropTypes.bool, onMapAttempt: PropTypes.func, stopSignal: PropTypes.object,
-  onScheduleChange: PropTypes.func, mapNowRequest: PropTypes.number, onExplore: PropTypes.func, hasAudio: PropTypes.bool };
+  onScheduleChange: PropTypes.func, mapNowRequest: PropTypes.number, onExplore: PropTypes.func, usedAttempts: PropTypes.number, onAttemptsChange: PropTypes.func, hasAudio: PropTypes.bool };

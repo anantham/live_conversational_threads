@@ -15,7 +15,7 @@ vi.mock('../components/recording/ConversationServiceStatus.jsx', async () => {
 vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async (...args) => fixture.write?.(...args) }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
 vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: class {
-  constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); this.cancelled = false; }
+  constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); this.cancelled = false; this.stops = 0; }
   async start(options) {
     this.options = options;
     // recordingSession.js: a failed start reports the error stage and the failure, then rejects.
@@ -25,6 +25,7 @@ vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: clas
       : { stage: 'recording', message: options.transcribe ? 'Recording and transcribing.' : 'Recording locally.', startedAt: Date.now() });
   }
   async stop() {
+    this.stops += 1;
     if (fixture.waitingForMic) { this.cancel(); return; } // recordingSession.js: stop() during setup cancels
     this.callbacks.onAudio({ blob: new Blob(['synthetic audio'], { type: 'audio/webm' }), mimeType: 'audio/webm', complete: true }); this.callbacks.onStage({ stage: 'stopped', message: 'Recording complete.', startedAt: Date.now() }); }
   cancel() {
@@ -456,7 +457,9 @@ describe('Sites recording page', () => {
         await open({ recording: recordingOf(transcribe), transcript: wordless, audio: audio(stage === 'stopped'), stage });
         expect(shownPanel().querySelector('audio')).toBeTruthy();
         expect(shownPanel().textContent).toContain(sentence);
-        expect(lines(true)).toEqual([]); expect(lines(false)).toEqual([OPENED]);
+        // One that was cut off can be resumed (tests/intent/pause-and-resume.md), and says what is saved instead.
+        if (stage === 'stopped') { expect(lines(true)).toEqual([]); expect(lines(false)).toEqual([OPENED]); }
+        else { expect(container.textContent).toMatch(/Interrupted · \d+:\d\d saved/); expect(container.textContent).not.toContain(OPENED); expect(button('Resume recording')).toBeTruthy(); }
         await click('Close tools'); expect(shownPanel()).toBeNull();
       });
 
@@ -740,11 +743,11 @@ describe('Sites recording page', () => {
     expect(button('Save audio privately').textContent).toBe('Save audio privately');
   });
 
-  it('cancels on navigation and releases local playback URLs without late callback leakage', async () => {
+  it('releases local playback URLs on navigation, without late callback leakage', async () => {
     await mount(); await record(); await click('Stop recording');
     const active = fixture.sessions[0];
     await act(async () => root.unmount()); root = null;
-    expect(active.cancelled).toBe(true); expect(revokeURL).toHaveBeenCalledWith('blob:synthetic-audio');
+    expect(active.stops).toBe(1); expect(revokeURL).toHaveBeenCalledWith('blob:synthetic-audio');
     await act(async () => active.callbacks.onAudio({ blob: new Blob(['late']), mimeType: 'audio/webm', complete: false }));
     expect(createURL).toHaveBeenCalledTimes(1);
     const receipts = JSON.parse(localStorage.getItem('lct.recording_timing.v1'));
@@ -1686,7 +1689,7 @@ describe('Sites recording page: browser Back and Forward', () => {
     await act(async () => { await vi.waitFor(() => expect(page()).toBeNull(), { timeout: 4000 }); });
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(window.location.pathname).toBe('/home-b');
-    expect(fixture.sessions.at(-1).cancelled).toBe(true);
+    expect(fixture.sessions.at(-1)).toMatchObject({ stops: 1, cancelled: false }); // saved here, so leaving pauses
   });
 
   it('asks for a stopped recording that is not saved', async () => {
@@ -1794,7 +1797,7 @@ describe('Sites recording page: browser Back and Forward', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true), session = fixture.sessions.at(-1);
     await act(async () => container.querySelector('a[aria-label="Back to home"]').click());
     expect(page()).toBeNull();
-    expect(session.cancelled).toBe(true);
+    expect(session).toMatchObject({ stops: 1, cancelled: false });
     await go(-1); await returned(window.history.state.idx);
     expect(confirm).toHaveBeenCalledTimes(1);
   });

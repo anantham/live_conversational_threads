@@ -29,7 +29,7 @@ function limit({ transcribe, viaM5, sonioxFallback, maxSeconds }) {
 
 // Shown the first time a recording would send audio somewhere the person has not yet agreed to in this
 // browser. The page decides when; this component only asks.
-export default function RecordingConsentDialog({ transcribe, retention = 'ephemeral', maxSeconds, voiceProvider = 'soniox', sonioxFallback = false, m5Server = '', agreed = false, mapRecipients = '', onCancel, onConfirm }) {
+export default function RecordingConsentDialog({ transcribe, retention = 'ephemeral', maxSeconds, voiceProvider = 'soniox', sonioxFallback = false, m5Server = '', agreed = false, mapRecipients = '', confirmLabel = '', onCancel, onConfirm }) {
   const viaM5 = transcribe && voiceProvider === 'm5_tailnet';
   const limitText = limit({ transcribe, viaM5, sonioxFallback, maxSeconds });
   const dialog = useRef(null), permission = useRef(null), submitting = useRef(false);
@@ -82,7 +82,7 @@ export default function RecordingConsentDialog({ transcribe, retention = 'epheme
       <a href="/privacy" target="_blank" rel="noreferrer" className="mt-1 inline-flex min-h-8 items-center text-xs underline underline-offset-4">Privacy and data use</a>
       <div className="mt-5 flex flex-wrap justify-end gap-3">
         <button type="button" className={button} onClick={onCancel}>Cancel</button>
-        <button type="submit" className={`${button} border-slate-900 bg-slate-900 text-white hover:bg-slate-800`} disabled={!consent}>{transcribe ? 'Start transcription' : 'Start recording'}</button>
+        <button type="submit" className={`${button} border-slate-900 bg-slate-900 text-white hover:bg-slate-800`} disabled={!consent}>{confirmLabel || (transcribe ? 'Start transcription' : 'Start recording')}</button>
       </div>
     </form>
   </dialog>;
@@ -95,6 +95,7 @@ RecordingConsentDialog.propTypes = {
   voiceProvider: PropTypes.string,
   sonioxFallback: PropTypes.bool,
   m5Server: PropTypes.string,
+  confirmLabel: PropTypes.string,
   agreed: PropTypes.bool,
   mapRecipients: PropTypes.string,
   onCancel: PropTypes.func.isRequired,

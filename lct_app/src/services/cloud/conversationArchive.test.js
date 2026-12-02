@@ -117,3 +117,12 @@ it('uses revision acknowledgements and surfaces conflict without discarding unco
   expect(write.mock.calls[1][2]).toBe('revision-1'); expect(states.at(-1)).toMatchObject({ state: 'error', message: 'Newer copy in another tab' });
   write.mockResolvedValueOnce('revision-2'); await archive.flush({ retry: true }); expect(write.mock.lastCall[1].map(c => c.index)).toEqual([1]);
 });
+it('passes "never write over a chunk" on only when asked, and says why a save was refused', async () => {
+  const write = vi.fn(async () => 'r'), archive = new ConversationArchive(recording, { write, addOnly: true });
+  archive.append(chunk(0)); await archive.flush(); expect(write.mock.lastCall[3]).toEqual({ addOnly: true });
+  const plain = vi.fn(async () => 'r'), other = new ConversationArchive(recording, { write: plain });
+  other.append(chunk(0)); await other.flush(); expect(plain.mock.lastCall).toHaveLength(3);
+  const states = [], refused = new ConversationArchive({ ...recording, originalOnDevice: true }, { addOnly: true, onStatus: s => states.push(s), write: async () => { throw Object.assign(new Error('already saved'), { code: 'archive_chunk_exists' }); } });
+  refused.append(chunk(0)); await refused.flush();
+  expect(states.at(-1)).toEqual({ state: 'error', message: 'already saved' }); // and it is not taken for an original that did not fit
+});

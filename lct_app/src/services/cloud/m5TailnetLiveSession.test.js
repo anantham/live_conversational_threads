@@ -1030,7 +1030,7 @@ describe('PCM capture and continuous archive', () => {
   it('closes a refused PCM tap before starting the existing archive and uploads no WAV', async () => {
     const f = pcmSession({ connectFails: true });
     await f.session.start(); await f.session.stop();
-    expect(f.starts).toEqual([[]]);
+    expect(f.starts).toEqual([[1000]]);
     expect(f.uploads().map(body => body.get('file').name)).toEqual(['slice-1.webm']);
     expect(f.closed).toHaveBeenCalledOnce();
   });
