@@ -212,7 +212,7 @@ export class M5TailnetLiveSession {
     const stored = new Map(segments.map(item => [item.number, item]));
     for (const { number, offsetMs, recordedMs } of pending) {
       const part = stored.get(number);
-      if (part) this.untranscribed.add({ number, blob: part.blob, mimeType: part.mimeType, offsetMs, recordedMs });
+      if (part) this.untranscribed.add({ number, blob: part.blob, mimeType: part.mimeType, offsetMs, recordedMs, fromSaved: true });
     }
   }
 
@@ -598,7 +598,7 @@ export class M5TailnetLiveSession {
       });
     } else {
       // Re-transcribing a stored continuous-archive segment replaces any partial live PCM words from that same span.
-      if (Number.isFinite(slice.recordedMs) && slice.recordedMs > 0) {
+      if (slice.fromSaved && Number.isFinite(slice.recordedMs) && slice.recordedMs > 0) {
         const endMs = slice.offsetMs + slice.recordedMs;
         this.legacyTokens = this.legacyTokens.filter(token => !(token.startMs >= slice.offsetMs && token.startMs < endMs));
       }
