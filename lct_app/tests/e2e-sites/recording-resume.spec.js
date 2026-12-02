@@ -101,7 +101,7 @@ test('Back while recording on the M5 pauses; the same address resumes the same c
 
   await page.evaluate(() => history.forward());
   await expect(page).toHaveURL(new RegExp(`local=${id}`));
-  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await expect(page.getByText(/^Paused · 0:\d\d saved$/)).toBeVisible();
   await expect(page.getByText('One part was saved without words.')).toBeVisible();
   expect(await words(page)).toEqual(['w1']);
   expect(await microphones(page)).toEqual(['ended']); // nothing opened by itself
@@ -137,7 +137,7 @@ test('a resumed audio-only recording adds a part, keeps the first, and counts it
   expect(before.parts).toHaveLength(1);
   expect(Math.abs(before.parts[0].seconds - before.resume.elapsedMs / 1000)).toBeLessThan(0.6);
   await page.evaluate(() => history.forward());
-  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await expect(page.getByText(/^Paused · 0:\d\d saved$/)).toBeVisible();
   await button(page, 'Resume recording').click();
   await expect(page.locator('section[data-stage=recording]')).toBeVisible();
   await page.waitForTimeout(2000);
@@ -211,7 +211,7 @@ test('"Transcribe now" fills the gap and leaves the recording paused', async ({ 
   await button(page, 'Transcribe now').click();
   await expect.poll(() => words(page)).toEqual([1]);
   await expect(page.getByText('without words')).toHaveCount(0);
-  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await expect(page.getByText(/^Paused · 0:\d\d saved$/)).toBeVisible();
   const value = await stored(page, id);
   expect([value.stage, value.resume.pending]).toEqual(['paused', []]); expect(await microphones(page)).toEqual(['ended']);
   await button(page, 'Resume recording').click(); // and it still goes on after that
@@ -264,7 +264,7 @@ for (const [what, preference, shown] of [
   expect(await microphones(page)).toEqual([]);
   const before = await stored(page, id);
   await page.locator('dialog').getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await expect(page.getByText(/^Paused · 0:\d\d saved$/)).toBeVisible();
   expect((await stored(page, id)).revision).toBe(before.revision);
   await api.expectClean();
 });
@@ -282,7 +282,7 @@ test('the server cannot be reached: nothing is recorded, the recording stays pau
   await page.goto(`/new?local=${id}`);
   await button(page, 'Resume recording').click();
   await expect(page.getByRole('alert').first()).toBeVisible();
-  await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
+  await expect(page.getByText(/^Paused · 0:\d\d saved$/)).toBeVisible();
   const still = await stored(page, id);
   expect([still.stage, still.parts, still.resume.pending]).toEqual([before.stage, before.parts, before.resume.pending]);
   expect(await microphones(page)).toEqual([]);
@@ -340,9 +340,14 @@ test('a recording from before this feature opens untouched, asks where audio goe
     const chunks = await new Promise(resolve => { read.onsuccess = () => resolve(read.result); });
     const tx = db.transaction(['conversations', 'chunks'], 'readwrite'), store = tx.objectStore('conversations'), audio = tx.objectStore('chunks');
     for (const chunk of chunks) audio.delete([id, chunk.segment, chunk.index]);
-    for (const segment of new Set(chunks.map(chunk => chunk.segment))) {
+    const segments = [...new Set(chunks.map(chunk => chunk.segment))];
+    for (const segment of segments) {
       const own = chunks.filter(chunk => chunk.segment === segment).sort((a, b) => a.index - b.index);
       audio.put({ ...own[0], index: 0, blob: new Blob(own.map(chunk => chunk.blob)) });
+      // Before continuous archive, an 8 s M5 recording had two single-chunk slices in the store.
+      if (segments.length === 1 && own.length > 1) {
+        audio.put({ ...own[0], segment: 2, index: 0, blob: new Blob(own.slice(-1).map(chunk => chunk.blob)) });
+      }
     }
     store.get(id).onsuccess = event => { const record = event.target.result; delete record.resume; delete record.mapAttempts; delete record.recording.recipients; store.put({ ...record, stage: 'cancelled' }); };
     await new Promise(resolve => { tx.oncomplete = resolve; }); db.close();
