@@ -11,7 +11,8 @@ it("keeps legacy metrics outside the viewer and quiet defaults inside",()=>{
   expect(renderToStaticMarkup(<CardDisplayProvider><ReadOptions/></CardDisplayProvider>)).toContain('words&quot;:false');
 });
 
-it("shows aligned, vertically readable card detail toggles",()=>{
+// How it is drawn (alignment, arrow) needs a browser: tests/e2e-sites/viewer-menu-rows.spec.js.
+it("offers five full-height card detail toggles under one disclosure",()=>{
   const container=document.createElement("div");
   document.body.appendChild(container);
   const root=createRoot(container);

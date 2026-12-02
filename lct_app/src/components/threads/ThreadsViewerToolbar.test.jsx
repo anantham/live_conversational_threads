@@ -94,6 +94,17 @@ describe("ThreadsViewerToolbar", () => {
     expect(handlers.onDownloadTranscript).toHaveBeenCalledOnce();
   });
 
+  it("shows no heading above the menu's actions and still closes from its own button", () => {
+    renderToolbar();
+    const menu = container.querySelector('summary[aria-label="More options"]').closest("details");
+    act(() => { menu.open = true; });
+    expect(menu.textContent).not.toContain("More tools");
+    // Find has a Close button of its own, earlier in the page.
+    const close = [...menu.querySelectorAll("button")].find((button) => button.textContent === "Close");
+    act(() => close.click());
+    expect(menu.open).toBe(false);
+  });
+
   it("uses Find to select a specific branch", () => {
     const handlers = renderToolbar();
     const find = [...container.querySelectorAll("summary")].find((item) => item.textContent === "Find");
