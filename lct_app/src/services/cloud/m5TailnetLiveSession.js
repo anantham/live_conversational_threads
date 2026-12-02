@@ -334,7 +334,7 @@ export class M5TailnetLiveSession {
     // Set by Stop and Pause only; a slice the timer cut is full length. Up to the stop request: the stop event
     // can come much later, and no sound is recorded meanwhile.
     let recordedMs;
-    const offsetMs = this.elapsedOffsetMs, startedAt = Date.now();
+    const offsetMs = this.elapsedOffsetMs, startedAt = Date.now(), windowsBefore = this.pcmWindows.size;
     this.sliceStart = { number, offsetMs, startedAt };
     this.slicePending = new Promise(resolve => { finish = resolve; });
     const pcmTap = this.openPcmTap(offsetMs);
@@ -368,7 +368,15 @@ export class M5TailnetLiveSession {
         const slice = { number, blob, mimeType: mimeType(), offsetMs, recordedMs };
         // Before anyone is told: what is stored with this part must say that it has no words yet.
         const wanted = !pcmTap && !this.controller.signal.aborted;
-        if (wanted) this.untranscribed.add(slice);
+        const leftWithUntranscribedPcm = Boolean(pcmTap && this.left && !this.controller.signal.aborted && (
+          this.pcmWindows.size === windowsBefore || [...this.untranscribed].some(item => item.pcm && item.offsetMs >= offsetMs)
+        ));
+        if (wanted || leftWithUntranscribedPcm) {
+          if (leftWithUntranscribedPcm) {
+            for (const item of [...this.untranscribed]) if (item.pcm && item.offsetMs >= offsetMs) this.untranscribed.delete(item);
+          }
+          this.untranscribed.add(slice);
+        }
         this.segments.push({ number, blob, mimeType: slice.mimeType, complete: true, offsetMs });
         this.emitAudio(false);
         if (wanted) this.queueSlice(slice);
@@ -589,6 +597,11 @@ export class M5TailnetLiveSession {
         startMs: slice.offsetMs, cutoffMs: slice.cutoffMs, tokens: shifted,
       });
     } else {
+      // Re-transcribing a stored continuous-archive segment replaces any partial live PCM words from that same span.
+      if (Number.isFinite(slice.recordedMs) && slice.recordedMs > 0) {
+        const endMs = slice.offsetMs + slice.recordedMs;
+        this.legacyTokens = this.legacyTokens.filter(token => !(token.startMs >= slice.offsetMs && token.startMs < endMs));
+      }
       this.legacyTokens.push(...shifted);
     }
     this.emitTranscript();

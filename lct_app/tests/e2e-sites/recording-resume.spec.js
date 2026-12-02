@@ -18,11 +18,13 @@ async function site(page, server = { up: true, uploads: [] }) {
     if (request.method() === 'GET' && pathname === '/health') return server.up === false ? route.abort('namenotresolved') : route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ status: 'healthy', engine: 'stand-in' }) });
     if (request.method() !== 'POST') return route.fallback();
     const body = request.postDataBuffer().toString('latin1');
-    const number = Number(/filename="slice-(\d+)\./.exec(body)[1]);
+    const match = /filename="(slice|window)-(\d+)\./.exec(body);
+    const kind = match[1], number = Number(match[2]);
     if (server.hang) return undefined; // answered by nobody
-    if (server.refuse?.(number, body)) return route.fulfill({ status: 400, headers: cors, contentType: 'application/json', body: JSON.stringify({ error: 'Audio must be at least 300ms long' }) });
-    server.uploads.push(number);
-    return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 2, text: `Words of slice ${number}.`, speaker: '1' }], _session_tracked: true, _session_tracking_epoch: 'epoch-1' }) });
+    if (server.refuse?.(number, body, kind)) return route.fulfill({ status: 400, headers: cors, contentType: 'application/json', body: JSON.stringify({ error: 'Audio must be at least 300ms long' }) });
+    server.uploads.push(kind === 'window' ? `w${number}` : number);
+    const text = kind === 'window' ? `Words of window ${number}.` : `Words of slice ${number}.`;
+    return route.fulfill({ headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ start: 0, end: 2, text, speaker: '1' }], _session_tracked: true, _session_tracking_epoch: 'epoch-1' }) });
   });
   await page.addInitScript(() => {
     window.__tracks = [];
@@ -54,7 +56,7 @@ async function start(page, { audioOnly = false } = {}) {
   return new URL(page.url()).searchParams.get('local');
 }
 const microphones = page => page.evaluate(() => window.__tracks.map(track => track.readyState));
-const words = page => page.getByRole('region', { name: 'Transcript history' }).innerText().then(text => [...text.matchAll(/Words of slice (\d+)\./g)].map(match => Number(match[1])));
+const words = page => page.getByRole('region', { name: 'Transcript history' }).innerText().then(text => [...text.matchAll(/Words of (slice|window) (\d+)\./g)].map(match => (match[1] === 'window' ? `w${match[2]}` : Number(match[2]))));
 /** What the browser's store holds, read beside the page: the record, and each part's chunk indexes and bytes. */
 const stored = (page, id) => page.evaluate(async id => {
   const db = await new Promise((resolve, reject) => { const r = indexedDB.open('lct_recorded_conversations', 2); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
@@ -85,23 +87,23 @@ test('Back while recording on the M5 pauses; the same address resumes the same c
   const server = { uploads: [] }, api = await site(page, server), asked = [];
   page.on('dialog', dialog => { asked.push(dialog.message()); return dialog.accept(); });
   const id = await start(page);
-  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1]);
-  await page.waitForTimeout(2500); // in the middle of slice 2
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual(['w1']);
+  await page.waitForTimeout(2500); // tail after the first PCM window, still inside continuous part 1
   await back(page);
   expect(asked).toHaveLength(1); expect(asked[0]).toContain('It pauses');
   await expect.poll(() => microphones(page)).toEqual(['ended']);
   await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
   const before = await stored(page, id);
-  expect(before.parts.map(p => p.number)).toEqual([1, 2]);
-  expect(before.resume).toMatchObject({ provider: 'm5_tailnet', segment: 2, pending: [{ number: 2 }] });
-  expect(before.parts[1].seconds).toBeGreaterThan(2); // the middle of the slice was handed over, not dropped
+  expect(before.parts.map(p => p.number)).toEqual([1]);
+  expect(before.resume).toMatchObject({ provider: 'm5_tailnet', segment: 1, pending: [{ number: 1 }] });
+  expect(before.parts[0].seconds).toBeGreaterThan(7); // the continuous archive including the tail was handed over, not dropped
   expect(Math.abs(before.parts.reduce((sum, p) => sum + p.seconds, 0) - before.resume.elapsedMs / 1000)).toBeLessThan(0.5);
 
   await page.evaluate(() => history.forward());
   await expect(page).toHaveURL(new RegExp(`local=${id}`));
   await expect(page.getByText(/^Paused · 0:0\d saved$/)).toBeVisible();
   await expect(page.getByText('One part was saved without words.')).toBeVisible();
-  expect(await words(page)).toEqual([1]);
+  expect(await words(page)).toEqual(['w1']);
   expect(await microphones(page)).toEqual(['ended']); // nothing opened by itself
   await page.waitForTimeout(800);
   expect((await stored(page, id)).revision).toBe(before.revision); // opening wrote nothing
@@ -110,16 +112,15 @@ test('Back while recording on the M5 pauses; the same address resumes the same c
   await expect(page.locator('section[data-stage=recording]')).toBeVisible();
   await expect(page.locator('dialog')).toHaveCount(0); // the same destination: not asked again
   expect(await microphones(page)).toEqual(['ended', 'live']);
-  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1, 2]); // the part without words came first
-  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1, 2, 3]);
-  await page.waitForTimeout(1500); // a recorder stopped at once holds no sound, and then there is no fourth part
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1]); // part 1 re-transcribed cleanly, replacing the partial window
+  await page.waitForTimeout(1500); // a recorder stopped at once holds no sound, and then there is no second part
   await button(page, 'Stop recording').click();
   await expect(button(page, 'Start session')).toBeVisible({ timeout: 25_000 });
   await expect.poll(async () => (await stored(page, id)).stage).toBe('stopped');
   const after = await stored(page, id);
-  expect(after.parts.map(p => p.number)).toEqual([1, 2, 3, 4]);
+  expect(after.parts.map(p => p.number)).toEqual([1, 2]);
   for (const part of before.parts) expect(after.parts.find(p => p.number === part.number).digest).toBe(part.digest); // nothing was written over
-  expect(server.uploads).toEqual([1, 2, 3, 4]); expect(await words(page)).toEqual([1, 2, 3, 4]);
+  expect(server.uploads).toEqual(['w1', 1, 'w1']); expect(await words(page)).toEqual([1, 'w1']);
   expect(after.parts.every(p => p.seconds > 0)).toBe(true);
   expect(await page.evaluate(() => history.length)).toBeGreaterThan(1);
   await api.expectClean();
@@ -183,7 +184,7 @@ for (const how of ['reload', 'crash']) test(`a ${how} in the middle of a slice k
   await expect.poll(async () => (await stored(next, id)).stage, { timeout: 25_000 }).toBe('stopped');
   const after = await stored(next, id);
   expect(after.parts.map(p => p.number)).toEqual([1, 2]); expect(after.parts[0].digest).toBe(before.parts[0].digest);
-  expect(server.uploads).toEqual([1, 2]); expect(await words(next)).toEqual([1, 2]);
+  expect(server.uploads).toEqual([1, 'w1']); expect(await words(next)).toEqual([1, 'w1']);
 });
 
 test('Finish transcribes what has no words, without opening the microphone', async ({ page }) => {
@@ -328,7 +329,7 @@ test('a recording from before this feature opens untouched, asks where audio goe
   test.setTimeout(60_000);
   const server = { uploads: [] }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
   const id = await start(page);
-  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual([1]);
+  await expect.poll(() => words(page), { timeout: 20_000 }).toEqual(['w1']);
   await page.waitForTimeout(1500);
   await back(page); await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
   // Made into what the published Site stores today when it is left: no report, cancelled, no destination kept.
@@ -362,7 +363,7 @@ test('a recording from before this feature opens untouched, asks where audio goe
   const after = await stored(page, id), next = Math.max(...before.parts.map(p => p.number)) + 1;
   expect(after.parts.map(p => p.number)).toEqual([...before.parts.map(p => p.number), next]);
   for (const part of before.parts) expect(after.parts.find(p => p.number === part.number).digest).toBe(part.digest);
-  expect(await words(page)).toEqual([1, next]);
+  expect(await words(page)).toEqual(['w1', 'w1']);
   await api.expectClean();
 });
 
@@ -420,7 +421,7 @@ test('leaving and coming back three times in one recording keeps every part once
   await button(page, 'Stop recording').click();
   await expect.poll(async () => (await stored(page, id)).stage, { timeout: 25_000 }).toBe('stopped');
   const done = await stored(page, id);
-  expect(done.parts.map(p => p.number)).toEqual([1, 2, 3, 4]); expect(server.uploads).toEqual([1, 2, 3, 4]); expect(await words(page)).toEqual([1, 2, 3, 4]);
+  expect(done.parts.map(p => p.number)).toEqual([1, 2, 3, 4]); expect(server.uploads).toEqual([1, 2, 3, 'w1']); expect(await words(page)).toEqual([1, 2, 3, 'w1']);
   expect(done.parts.every(p => p.indexes.every((index, i) => index === i))).toBe(true);
   // The saved time is the audio's own length, not the time away.
   expect(Math.abs(done.parts.reduce((sum, p) => sum + p.seconds, 0) - done.resume.elapsedMs / 1000)).toBeLessThan(1);
@@ -429,13 +430,18 @@ test('leaving and coming back three times in one recording keeps every part once
 
 test('leaving just after a cut: the sliver the server refuses keeps its audio and is no part without words', async ({ page }) => {
   test.setTimeout(60_000);
-  const server = { uploads: [], refuse: number => number === 2 }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
-  // Left from inside the page, 150 ms after the recorder of the second slice started.
+  const server = { uploads: [], refuse: (number, _body, kind) => kind === 'slice' && number === 2 }, api = await site(page, server); page.on('dialog', dialog => dialog.accept());
+  // Left from inside the page, 150 ms after the recorder of the second part started on Resume.
   await page.addInitScript(() => {
     const begin = MediaRecorder.prototype.start; let started = 0;
     MediaRecorder.prototype.start = function (...args) { started += 1; if (started === 2) setTimeout(() => history.back(), 150); return begin.apply(this, args); };
   });
   const id = await start(page);
+  await page.waitForTimeout(1500);
+  await back(page);
+  await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
+  await page.evaluate(() => history.forward());
+  await button(page, 'Resume recording').click();
   await expect(page).toHaveURL(url => url.pathname === '/', { timeout: 20_000 });
   await expect.poll(async () => (await stored(page, id)).stage).toBe('paused');
   const left = await stored(page, id);
