@@ -295,6 +295,15 @@ groups:
         annotations:
           summary: "The Asus is about to run out of memory (commit over 98%).{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}"
           description: "Allocations are failing or about to. Expect apps to crash and the machine to freeze: on 2026-11-07 it froze for 3 minutes at 96.8%. Close something large now. AsusMemoryCommitHigh fires alongside it once this lasts 10 minutes."
+      - alert: AsusCommitHeadroomLow
+        expr: indras_sys_commit_available_bytes < 8000000000
+        for: 15m
+        labels:
+          severity: critical
+          domain: machine
+        annotations:
+          summary: "The Asus has under 8 GB of memory commit left, less than one routine model load or service start.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}"
+          description: "Headroom, not a percentage: can the next routine allocation (an LM Studio model load or a service start, roughly 8 GB) still succeed? Backtest 2026-11-21 to 12-05: never under 8 GB until 2026-12-03 17:54, then continuously until a leaked 25.8 GB Windows Terminal window was killed on 2026-12-05 17:44, by which time the web server answered in about 22 s. The commit-percentage rules stayed warnings (digest only) that whole time. A leaked terminal window caused the same pressure on 2026-11-21. The current headroom is indras_sys_commit_available_bytes."
       - alert: AsusDiskLow
         expr: indras_sys_disk_free_bytes < 10737418240
         for: 10m
@@ -319,7 +328,7 @@ groups:
           severity: warning
           domain: machine
         annotations:
-          summary: "The Asus hit over 93% of its memory commit limit {{ $value }} times in the last hour.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}{{ with query \"indras_sys_agent_processes > 0\" }} Running:{{ range . }} {{ .Value }} {{ .Labels.kind }};{{ end }}{{ end }}"
+          summary: "The Asus hit over 93% of its memory commit limit {{ $value }} times in the last hour.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}{{ with query \"sort_desc(indras_sys_agent_processes > 0)\" }} Running:{{ range . }} {{ .Value }} {{ .Labels.kind }};{{ end }}{{ end }}"
           description: "Short memory-exhaustion spikes, which AsusMemoryCommitHigh (over 95% for 10 minutes) cannot see. On 2026-11-21, the day voice notes were given up on a locked database and the web server kept freezing, the half-hourly commit peak was 93-96% in 14 of 39 half-hours while the median stayed at 81-85% and free RAM dipped to 0.1-0.6 GB; after a 14 GB terminal window was closed the peak fell to 65%. The processes named are the biggest NOW, which may not be what spiked: logs/reach.jsonl keeps the per-sample process list (the processes field) for the minute it happened. Whether these spikes caused that day's failures is likely but not proven."
       - alert: AsusMemoryStarved
         expr: indras_sys_ram_available_bytes < 1073741824 and on() indras_sys_paging_pages_per_second{direction="in"} > 2000
@@ -328,7 +337,7 @@ groups:
           severity: warning
           domain: machine
         annotations:
-          summary: "Under 1 GB of RAM is free and the Asus is reading {{ with query \"indras_sys_paging_pages_per_second{direction='in'}\" }}{{ range . }}{{ .Value | printf \"%.0f\" }}{{ end }}{{ end }} pages a second from disk.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}{{ with query \"indras_sys_agent_processes > 0\" }} Running:{{ range . }} {{ .Value }} {{ .Labels.kind }};{{ end }}{{ end }}"
+          summary: "Under 1 GB of RAM is free and the Asus is reading {{ with query \"indras_sys_paging_pages_per_second{direction='in'}\" }}{{ range . }}{{ .Value | printf \"%.0f\" }}{{ end }}{{ end }} pages a second from disk.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}{{ with query \"sort_desc(indras_sys_agent_processes > 0)\" }} Running:{{ range . }} {{ .Value }} {{ .Labels.kind }};{{ end }}{{ end }}"
           description: "The hard-fault rate alone is NOT a sign of trouble here: a healthy day reads 5,000-6,000 pages a second because Beeper and Python read their database files through mapped memory (measured 2026-11-21 with 7 GB free). Only together with exhausted RAM does it mean programs are waiting on memory being read back from disk. This rule has never been seen to fire: it is a warning until indras_sys_paging_pages_per_second has a week of history to set it from."
       - alert: AsusAgentLoadHigh
         expr: sum(indras_sys_agent_commit_bytes) / on() indras_sys_commit_limit_bytes > 0.15
@@ -337,7 +346,7 @@ groups:
           severity: warning
           domain: machine
         annotations:
-          summary: "Agents and test runs hold {{ $value | humanizePercentage }} of the memory this machine can commit.{{ with query \"indras_sys_agent_processes > 0\" }} Running:{{ range . }} {{ .Value }} {{ .Labels.kind }};{{ end }}{{ end }}"
+          summary: "Agents and test runs hold {{ $value | humanizePercentage }} of the memory this machine can commit.{{ with query \"sort_desc(indras_sys_agent_processes > 0)\" }} Running:{{ range . }} {{ .Value }} {{ .Labels.kind }};{{ end }}{{ end }}"
           description: "Counts claude, codex, pytest and vitest processes (indras_sys_agent_processes) and the memory they hold (indras_sys_agent_commit_bytes). Production shares this machine with them, and waves of agents and test runs coincided with its memory spikes on 2026-11-20/21. Python processes that an agent started for anything other than pytest are not counted, so the true share is higher."
       - alert: AsusMachineMetricsMissing
         expr: (absent(indras_sys_commit_used_ratio) or on() absent(indras_sys_disk_free_bytes{drive="C:"}) or on() absent(indras_sys_paging_pages_per_second) or on() absent(indras_sys_agent_processes)) and on() up{job="indras-reach"} == 1
