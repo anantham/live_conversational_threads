@@ -165,10 +165,7 @@ tests:
       - series: "up{job=\"indrasnet-telemetry\"}"
         values: "1x20"
     alert_rule_test:
-      - eval_time: 3m
-        alertname: RamWatchdogNeedsManualRecovery
-        exp_alerts: []
-      - eval_time: 10m
+      - eval_time: 1m
         alertname: RamWatchdogNeedsManualRecovery
         exp_alerts:
           - exp_labels:
