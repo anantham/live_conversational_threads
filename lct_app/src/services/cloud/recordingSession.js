@@ -1,16 +1,17 @@
 import { SonioxStream } from './sonioxStream.js';
 import { requestTranscriptionSession } from './sonioxSessionClient.js';
 import { recordRecordingTiming } from './recordingTiming.js';
+import { maxRecordingAudioBytes } from './recordingLimits.js';
 
-const MAX_AUDIO_BYTES = 2097152;
 const MIC_WAIT_MS = 15000;
 const SESSION_WAIT_MS = 10000;
 const RECORDER_STOP_MS = 3000;
 // How long audio must have arrived before its rate says when the size limit will be reached.
 const RATE_KNOWN_MS = 5000;
+const sizeLimitMessage = (bytes) => `Recording stopped at its size limit of ${Math.round(bytes / 1048576)} MiB. Nothing after that was recorded.`;
 const STOPPED_AT = {
-  time: 'Recording stopped at its time limit. Nothing after that was recorded.',
-  size: 'Recording stopped at its size limit of 2 MiB. Nothing after that was recorded.',
+  time: () => 'Recording stopped at its time limit. Nothing after that was recorded.',
+  size: (bytes) => sizeLimitMessage(bytes),
 };
 const TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
 // Like the timer that ends the recording, this does not count the time a computer sleeps.
@@ -70,7 +71,7 @@ export class RecordingSession {
   remainingMs() {
     if (this.state !== 'recording') return this.leftMs ?? null;
     const recorded = monotonic() - this.recordingFrom;
-    const bySize = this.bytes && recorded >= RATE_KNOWN_MS ? (MAX_AUDIO_BYTES - this.bytes) * recorded / this.bytes : Infinity;
+    const bySize = this.bytes && recorded >= RATE_KNOWN_MS ? (this.maxAudioBytes - this.bytes) * recorded / this.bytes : Infinity;
     return Math.max(0, Math.round(Math.min(this.lengthMs - recorded, bySize)));
   }
 
@@ -95,6 +96,7 @@ export class RecordingSession {
     this.abort = new AbortController();
     this.chunks = [];
     this.bytes = 0;
+    this.maxAudioBytes = maxRecordingAudioBytes(maxSessionSeconds);
     this.audioEmitted = false;
     this.incomplete = false;
     this.providerFailed = false;
@@ -124,12 +126,13 @@ export class RecordingSession {
           SESSION_WAIT_MS, this.abort.signal, 'authorization', () => this.abort.abort(),
         );
         if (this.generation !== generation || this.abort.signal.aborted) throw error('was canceled.');
+        const maxAllowedCap = Math.min(3600, Math.max(900, maxSessionSeconds));
         if (!response || typeof response !== 'object' || Array.isArray(response)
           || typeof response.api_key !== 'string' || !response.api_key || response.api_key.length > 4096
           || typeof response.expires_at !== 'string' || response.expires_at.length > 64
           || typeof response.session_id !== 'string' || !response.session_id || response.session_id.length > 256
           || !Number.isInteger(response.max_session_seconds)
-          || response.max_session_seconds < 15 || response.max_session_seconds > 900) {
+          || response.max_session_seconds < 15 || response.max_session_seconds > maxAllowedCap) {
           throw error('authorization returned an invalid session.');
         }
         providerCap = response.max_session_seconds;
@@ -191,7 +194,7 @@ export class RecordingSession {
 
   acceptChunk(blob) {
     if (!['recording', 'finalizing'].includes(this.state) || !blob || !Number.isFinite(blob.size) || blob.size <= 0) return;
-    if (this.bytes + blob.size > MAX_AUDIO_BYTES) {
+    if (this.bytes + blob.size > this.maxAudioBytes) {
       this.incomplete = true;
       this.stopAt('size');
       return;
@@ -280,7 +283,7 @@ export class RecordingSession {
       if (this.generation !== generation) return;
       this.emitAudio(!this.incomplete);
       if (this.generation === generation && this.state !== 'cancelled') this.stage(this.providerFailed ? 'error' : 'stopped',
-        this.limit ? `${STOPPED_AT[this.limit]}${this.providerFailed ? ' Live transcription ended before its last words; local audio is available.' : ''}`
+        this.limit ? `${STOPPED_AT[this.limit](this.maxAudioBytes)}${this.providerFailed ? ' Live transcription ended before its last words; local audio is available.' : ''}`
           : this.providerFailed ? `${this.micEnded ? 'The microphone stopped, so the recording ended there. ' : ''}Live transcription ended; local audio is available.` : this.micEnded ? 'The microphone stopped, so the recording ended there. What was recorded until then is kept.' : this.incomplete ? 'Recording stopped; partial audio is available.' : 'Recording complete.',
         this.limit ? { limit: this.limit } : undefined);
     })();

@@ -523,7 +523,10 @@ export default function SitesNewConversation() {
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
     const startCloud = cloud => {
       const key = runtime?.keys.soniox;
-      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : AUDIO_ONLY_SECONDS,
+      const limitSeconds = key
+        ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds)
+        : capabilities?.transcription?.max_session_seconds;
+      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? limitSeconds : AUDIO_ONLY_SECONDS,
         ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
     };
     const next = makeSession(useM5Live ? 'm5' : 'cloud', { ...plan, voiceRecordingId }, from);
@@ -545,7 +548,10 @@ export default function SitesNewConversation() {
       // providers in order, so carry on with Soniox when it is set up (the consent dialog named it).
       if (useM5Live && failure?.canTryNext && sonioxFallback && sonioxLive) {
         const waiting = from?.pending.length || 0;
-        setError(''); setNotice(`${failure.message} Using Soniox instead. It stops by itself after ${durationText(capabilities.transcription.max_session_seconds)} at most.${waiting ? ` ${waiting === 1 ? 'One earlier part has' : `${waiting} earlier parts have`} no words yet. Pause and reload this page to transcribe ${waiting === 1 ? 'it' : 'them'} when the M5 answers again.` : ''}`);
+        const fallbackLimit = runtime?.keys.soniox
+          ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds)
+          : capabilities?.transcription?.max_session_seconds;
+        setError(''); setNotice(`${failure.message} Using Soniox instead. It stops by itself after ${durationText(fallbackLimit)} at most.${waiting ? ` ${waiting === 1 ? 'One earlier part has' : `${waiting} earlier parts have`} no words yet. Pause and reload this page to transcribe ${waiting === 1 ? 'it' : 'them'} when the M5 answers again.` : ''}`);
         // Nothing from the M5 attempt may describe the Soniox session.
         setVoiceHealth(null); setVoiceMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
         const cloud = makeSession('cloud', plan, from);
@@ -942,6 +948,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog confirmLabel={{ resume: 'Resume recording', fill: 'Transcribe', finish: 'Transcribe and finish' }[pendingRecording.action] || ''} retention={pendingRecording.action ? recording?.retention : archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} agreed={pendingRecording.agreed} mapRecipients={pendingRecording.mapQuestion?.names} maxSeconds={capabilities?.transcription?.max_session_seconds} onCancel={() => { const { action } = pendingRecording; setPendingRecording(null); if (action === 'finish' && withoutWords(savedPause.pending.length)) void take(() => finishSaved(null)); }} onConfirm={maps => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); if (plan.mapQuestion) rememberMapConsent(plan.mapQuestion.words, maps); void carryOut(plan); }} />}
+    {pendingRecording && <RecordingConsentDialog confirmLabel={{ resume: 'Resume recording', fill: 'Transcribe', finish: 'Transcribe and finish' }[pendingRecording.action] || ''} retention={pendingRecording.action ? recording?.retention : archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} agreed={pendingRecording.agreed} mapRecipients={pendingRecording.mapQuestion?.names} maxSeconds={runtime?.keys.soniox ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds) : capabilities?.transcription?.max_session_seconds} onCancel={() => { const { action } = pendingRecording; setPendingRecording(null); if (action === 'finish' && withoutWords(savedPause.pending.length)) void take(() => finishSaved(null)); }} onConfirm={maps => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); if (plan.mapQuestion) rememberMapConsent(plan.mapQuestion.words, maps); void carryOut(plan); }} />}
   </main>;
 }

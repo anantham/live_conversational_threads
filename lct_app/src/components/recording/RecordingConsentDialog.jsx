@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { OWN_KEY_MAPS } from '../../services/cloud/mapConsent.js';
-import { AUDIO_ONLY_SECONDS, durationText } from '../../services/cloud/recordingLimits.js';
+import { AUDIO_ONLY_SECONDS, durationText, maxRecordingAudioBytes } from '../../services/cloud/recordingLimits.js';
 
 const button = 'inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -23,7 +23,7 @@ function destination({ transcribe, viaM5, sonioxFallback, m5Server }) {
 function limit({ transcribe, viaM5, sonioxFallback, maxSeconds }) {
   if (!transcribe) return `The recording stops by itself after at most ${durationText(AUDIO_ONLY_SECONDS)} or 2 MiB of audio.`;
   if (!maxSeconds) return '';
-  if (!viaM5) return `The recording stops by itself after at most ${durationText(maxSeconds)}, pauses not counted, or 2 MiB of audio.`;
+  if (!viaM5) return `The recording stops by itself after at most ${durationText(maxSeconds)}, pauses not counted, or ${Math.round(maxRecordingAudioBytes(maxSeconds) / 1048576)} MiB of audio.`;
   return sonioxFallback ? `With Soniox the recording stops by itself after at most ${durationText(maxSeconds)}.` : '';
 }
 
@@ -76,7 +76,7 @@ export default function RecordingConsentDialog({ transcribe, retention = 'epheme
           <p>{retention === 'local' ? 'Your audio, transcript and maps save automatically in this browser. Saving here uploads nothing; a cloud save or sharing is a separate choice, and so is sending words to make maps.' : 'Ephemeral: your recording stays in this tab until you download it or choose a private save.'}</p>
           {viaM5 && <p>Audio is sent in 6-second parts.{sonioxFallback ? ' If Soniox takes over when you start, its own duration limit applies.' : ''}</p>}
           {transcribe && !viaM5 && <p>The Soniox connection stops within {maxSeconds} seconds, including finalization. Pause closes it. Resume starts a new connection within the same conversation duration limit; shared session limits also apply.</p>}
-          <p>{viaM5 ? '' : transcribe ? 'Local audio is limited to 2 MiB. ' : 'Local recording stops within 5 minutes or 2 MiB. '}{retention === 'local' ? 'Keep this tab open while recording.' : 'Keep this tab open until you download or save your audio.'}</p>
+          <p>{viaM5 ? '' : transcribe ? `Local audio is limited to ${Math.round(maxRecordingAudioBytes(maxSeconds) / 1048576)} MiB. ` : 'Local recording stops within 5 minutes or 2 MiB. '}{retention === 'local' ? 'Keep this tab open while recording.' : 'Keep this tab open until you download or save your audio.'}</p>
         </div>
       </details>
       <a href="/privacy" target="_blank" rel="noreferrer" className="mt-1 inline-flex min-h-8 items-center text-xs underline underline-offset-4">Privacy and data use</a>
