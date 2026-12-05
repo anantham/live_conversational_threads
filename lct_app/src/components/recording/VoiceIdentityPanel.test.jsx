@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import PropTypes from 'prop-types';
 import { afterEach, expect, it, vi } from 'vitest';
 import VoiceIdentityPanel from './VoiceIdentityPanel.jsx';
 import { readQualifiedVoiceSamples } from '../../services/cloud/voiceIdentity.js';
@@ -97,6 +98,7 @@ it('does not show old or late voice samples when another recording reuses a spea
     collect = voice.collect;
     return <output>{Object.keys(voice.samples).join(',')}</output>;
   }
+  Probe.propTypes = { id: PropTypes.string.isRequired };
   await mount(<Probe id="previous-recording" />);
   await act(async () => collect('previous-recording', [{ ...sample, speaker: '1' }]));
   expect(host.textContent).toBe('1');
