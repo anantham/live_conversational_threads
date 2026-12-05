@@ -119,3 +119,163 @@ tests:
             exp_annotations:
               summary: "Voice notes are waiting while the M5 runs CI jobs (M5 load 11.4)"
               description: "The M5 does voice-to-text and also hosts both CI runners. On 2026-11-21 it turned a 10-minute note into text in 14 minutes, about 1x realtime instead of the usual 28x or more, and nothing recorded why. This says when the two coincide: 2 note(s) waiting, with indras_m5_ci_jobs_running and indras_m5_load1 as the evidence."
+
+  # AsusCommitHeadroomLow: critical once headroom stays under 8 GB for 15 minutes; silent with room to spare.
+  - interval: 1m
+    input_series:
+      - series: "indras_sys_commit_available_bytes"
+        values: "2400000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"WindowsTerminal.exe\"}"
+        values: "27000000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"Beeper.exe\"}"
+        values: "4500000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"python.exe\"}"
+        values: "3100000000x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AsusCommitHeadroomLow
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AsusCommitHeadroomLow
+        exp_alerts:
+          - exp_labels:
+              domain: "machine"
+              severity: "critical"
+            exp_annotations:
+              summary: "The Asus has under 8 GB of memory commit left, less than one routine model load or service start. Biggest: WindowsTerminal.exe 25.15GiB; Beeper.exe 4.191GiB; python.exe 2.887GiB;"
+              description: "Headroom, not a percentage: can the next routine allocation (an LM Studio model load or a service start, roughly 8 GB) still succeed? Backtest 2026-11-21 to 12-05: never under 8 GB until 2026-12-03 17:54, then continuously until a leaked 25.8 GB Windows Terminal window was killed on 2026-12-05 17:44, by which time the web server answered in about 22 s. The commit-percentage rules stayed warnings (digest only) that whole time. A leaked terminal window caused the same pressure on 2026-11-21. The current headroom is indras_sys_commit_available_bytes."
+  - interval: 1m
+    input_series:
+      - series: "indras_sys_commit_available_bytes"
+        values: "21000000000x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: AsusCommitHeadroomLow
+        exp_alerts: []
+
+  # RAM watchdog outcomes (the watchdog writes them; alert_notifier delivers them).
+  - interval: 1m
+    input_series:
+      - series: "indras_ram_watchdog_outcome{outcome=\"needs_manual_recovery\"}"
+        values: "1x20"
+      - series: "indras_ram_watchdog_outcome{outcome=\"unloaded_keep_warm\"}"
+        values: "0x20"
+      - series: "indras_ram_watchdog_last_run_timestamp_seconds"
+        values: "0x20"
+      - series: "up{job=\"indrasnet-telemetry\"}"
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RamWatchdogNeedsManualRecovery
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RamWatchdogNeedsManualRecovery
+        exp_alerts:
+          - exp_labels:
+              outcome: "needs_manual_recovery"
+              domain: "machine"
+              severity: "critical"
+            exp_annotations:
+              summary: "The RAM watchdog needs a human: it could not relieve memory pressure safely (GPU lock or lease trouble, a failed unload, or pressure that remained after unloading)."
+              description: "The watchdog unloads idle LM Studio models under memory pressure and stops when it is unsafe to continue. The reason is in logs/ram_watchdog.status.json (detail) and logs/ram_watchdog.log. A GPU lease it could not release blocks other GPU work until it is cleared. Since 2026-12-05 the watchdog sends nothing itself; this rule is how its findings reach you."
+      - eval_time: 10m
+        alertname: RamWatchdogUnloadedKeepWarm
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: "indras_ram_watchdog_outcome{outcome=\"unloaded_keep_warm\"}"
+        values: "1x5"
+      - series: "indras_ram_watchdog_unloaded_keep_warm"
+        values: "2x5"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RamWatchdogUnloadedKeepWarm
+        exp_alerts:
+          - exp_labels:
+              outcome: "unloaded_keep_warm"
+              domain: "machine"
+              severity: "warning"
+            exp_annotations:
+              summary: "The RAM watchdog unloaded 2 keep-warm model(s) to relieve memory pressure; their next use will be a cold load."
+              description: "Informational. Keep-warm models are only unloaded when nothing else can be. Which ones: logs/ram_watchdog.status.json (unloaded_keep_warm)."
+  - interval: 1m
+    input_series:
+      - series: "up{job=\"indrasnet-telemetry\"}"
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RamWatchdogStale
+        exp_alerts:
+          - exp_labels:
+              domain: "machine"
+              severity: "warning"
+            exp_annotations:
+              summary: "The RAM watchdog has not reported for over 30 minutes."
+              description: "The 'IndrasNet RAM watchdog' scheduled task normally runs every 5 minutes with --apply and writes logs/ram_watchdog.status.json. Without it, idle models are not unloaded under memory pressure. Check the task's last result and logs/ram_watchdog.log."
+  # Stale with a present-but-old timestamp carrying production scrape labels (time() is a scalar,
+  # so no label matching is involved), plus LM Studio unavailable and unrelieved pressure.
+  - interval: 1m
+    input_series:
+      - series: "indras_ram_watchdog_last_run_timestamp_seconds{job=\"indrasnet-telemetry\",instance=\"127.0.0.1:9109\"}"
+        values: "0x60"
+      - series: "up{job=\"indrasnet-telemetry\",instance=\"127.0.0.1:9109\"}"
+        values: "1x60"
+      - series: "indras_ram_watchdog_outcome{job=\"indrasnet-telemetry\",instance=\"127.0.0.1:9109\",outcome=\"lmstudio_unavailable\"}"
+        values: "1x60"
+      - series: "indras_ram_watchdog_outcome{job=\"indrasnet-telemetry\",instance=\"127.0.0.1:9109\",outcome=\"no_candidates\"}"
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RamWatchdogStale
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: RamWatchdogStale
+        exp_alerts:
+          - exp_labels:
+              domain: "machine"
+              severity: "warning"
+              job: "indrasnet-telemetry"
+              instance: "127.0.0.1:9109"
+            exp_annotations:
+              summary: "The RAM watchdog has not reported for over 30 minutes."
+              description: "The 'IndrasNet RAM watchdog' scheduled task normally runs every 5 minutes with --apply and writes logs/ram_watchdog.status.json. Without it, idle models are not unloaded under memory pressure. Check the task's last result and logs/ram_watchdog.log."
+      - eval_time: 15m
+        alertname: RamWatchdogLMStudioUnavailable
+        exp_alerts:
+          - exp_labels:
+              domain: "machine"
+              severity: "warning"
+              job: "indrasnet-telemetry"
+              instance: "127.0.0.1:9109"
+              outcome: "lmstudio_unavailable"
+            exp_annotations:
+              summary: "Memory pressure is high and the RAM watchdog cannot read LM Studio's model list, so it cannot unload anything."
+              description: "lms ps failed or timed out while RAM or commit was over the watchdog's threshold. No model was unloaded. Check that LM Studio is running and responsive. Detail: logs/ram_watchdog.status.json."
+      - eval_time: 30m
+        alertname: RamWatchdogPressureUnrelieved
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: "indras_ram_watchdog_outcome{outcome=\"no_candidates\"}"
+        values: "1x30"
+      - series: "indras_sys_process_commit_bytes{name=\"WindowsTerminal.exe\"}"
+        values: "27000000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"Beeper.exe\"}"
+        values: "4500000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"python.exe\"}"
+        values: "3100000000x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RamWatchdogPressureUnrelieved
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: RamWatchdogPressureUnrelieved
+        exp_alerts:
+          - exp_labels:
+              domain: "machine"
+              severity: "warning"
+              outcome: "no_candidates"
+            exp_annotations:
+              summary: "Memory pressure has stayed high for 15 minutes and the RAM watchdog has nothing it can safely unload. Biggest: WindowsTerminal.exe 25.15GiB; Beeper.exe 4.191GiB; python.exe 2.887GiB;"
+              description: "RAM or commit is over the watchdog's threshold and no LM Studio model is exact-idle (or none is loaded), so something else is holding the memory. The biggest consumers are in logs/ram_watchdog.status.json (top_consumers). If commit headroom also falls under 8 GB, AsusCommitHeadroomLow pages."
+
