@@ -59,7 +59,7 @@ async function mint(request, env, policy, diagnostic, key, isPersonal = false) {
     SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM lct_soniox_sessions) < ?
       AND NOT EXISTS (SELECT 1 FROM lct_soniox_sessions WHERE created_at > ?)
       AND (SELECT COUNT(*) FROM lct_soniox_sessions WHERE lease_until IS NULL OR lease_until > ?) ${env.LCT_REPLAY_TEST_RECORDING_ID ? "+ (SELECT COUNT(*) FROM lct_audio_replay_attempts WHERE kind = 'stt' AND (state IN ('reserved','dispatching','uncertain') OR lease_until > strftime('%s','now') * 1000))" : ''} < ?
-    RETURNING id`).bind(id, now, policy.maxSessionSeconds, policy.maxSessions, now - policy.mintIntervalMs, now, policy.maxConcurrent).first();
+    RETURNING id`).bind(id, now, Math.min(policy.maxSessionSeconds, 900), policy.maxSessions, now - policy.mintIntervalMs, now, policy.maxConcurrent).first();
   } catch (error) {
     if (!isPersonal) await releaseSharedBudget(env, { id });
     throw error;
@@ -145,7 +145,7 @@ export async function handleSoniox(request, env) {
       const { open: budgetOk, budget, message: budgetMessage } = await sharedBudgetStatus(env, estimateSttReserveUsd(managed.maxSessionSeconds));
       return sonioxJSON(200, {
         enabled: managed.enabled && budgetOk, audience: managed.audience, max_session_seconds: managed.maxSessionSeconds,
-        ...(personalEnabled ? { personal_enabled: true } : {}),
+        ...(personalEnabled ? { personal_enabled: true, personal_max_session_seconds: managed.personalMaxSessionSeconds } : {}),
         ...(budget ? { budget } : {}),
         message: !managed.enabled
           ? 'Live transcription is waiting for confirmed spending limits and provider setup.'
@@ -159,7 +159,7 @@ export async function handleSoniox(request, env) {
     if (personalKey !== null && (!personalEnabled || !validPersonalKey(personalKey))) {
       throw new SonioxError(503, 'transcription_inactive', 'A personal Soniox key cannot be used with the current settings.');
     }
-    const policy = personalKey ? { ...managed, enabled: true } : managed;
+    const policy = personalKey ? { ...managed, enabled: true, maxSessionSeconds: managed.personalMaxSessionSeconds } : managed;
     return await mint(request, env, policy, diagnostic, personalKey || env.SONIOX_API_KEY?.trim(), Boolean(personalKey));
   } catch (error) {
     if (error instanceof SonioxError) return sonioxJSON(error.status, { error: error.message, code: error.code });

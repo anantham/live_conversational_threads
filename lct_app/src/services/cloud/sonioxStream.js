@@ -37,6 +37,8 @@ export class SonioxStream {
     this.finalTokens = [];
     this.partialTokens = [];
     this.transcriptBytes = 0;
+    this.maxTokens = MAX_TOKENS;
+    this.maxTranscriptBytes = MAX_TRANSCRIPT_BYTES;
   }
 
   async connect({ apiKey, expiresAt, maxSessionSeconds, signal, audioFormat = 'auto', sampleRate, numChannels } = {}) {
@@ -57,6 +59,9 @@ export class SonioxStream {
     this.finalTokens = [];
     this.partialTokens = [];
     this.transcriptBytes = 0;
+    const scale = maxSessionSeconds > 300 ? Math.ceil(maxSessionSeconds / 300) : 1;
+    this.maxTokens = MAX_TOKENS * scale;
+    this.maxTranscriptBytes = MAX_TRANSCRIPT_BYTES * scale;
     this.state = 'connecting';
     let socket;
     try { socket = new this.WebSocketClass(URL, ['soniox-api-key', apiKey]); }
@@ -154,7 +159,7 @@ export class SonioxStream {
         (token.is_final ? finals : partials).push(normalized);
       }
       const bytes = this.transcriptBytes + finals.reduce((sum, token) => sum + token.text.length * 4, 0);
-      if (this.finalTokens.length + finals.length + partials.length > MAX_TOKENS || bytes + partials.reduce((sum, token) => sum + token.text.length * 4, 0) > MAX_TRANSCRIPT_BYTES) {
+      if (this.finalTokens.length + finals.length + partials.length > this.maxTokens || bytes + partials.reduce((sum, token) => sum + token.text.length * 4, 0) > this.maxTranscriptBytes) {
         throw fail('transcript size limit reached.');
       }
       this.finalTokens.push(...finals);
