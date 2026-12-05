@@ -31,6 +31,7 @@ with optional speaker diarization (pyannote segmentation + WeSpeaker).
   | `diarize` | `true` adds speakers. |
   | `session_id` | With `diarize=true`: keep speaker numbers across the uploads of one recording (1–128 bytes; the app sends a random UUID per recording). |
   | `include_embeddings` | With `diarize=true`: return one voice vector per speaker. Ignored without `diarize=true`. |
+  | `include_voice_samples` | With `diarize=true`: ask for qualified, upload-local solo speech samples for human-confirmed voice identity. |
 
   Other fields (`response_format`, `language`, `word_timestamps`, `model`, …)
   are accepted and ignored. An `Authorization` header is accepted and ignored.
@@ -67,6 +68,15 @@ with optional speaker diarization (pyannote segmentation + WeSpeaker).
     of this upload. The window is chosen by FluidAudio's `qualityScore`, which
     favours short fragments, so it is a pick, not a quality ranking.
     `model_id` is this server's own label; it does not name a model version.
+  - `speaker_voice_samples` is null unless explicitly requested and a speaker
+    qualifies. It has a `model_id` of `wespeaker-256` and a `speakers` object
+    keyed by the upload’s diarization labels. Each value has a normalized
+    `embedding`, `solo_seconds`, and `cohesion`. This path extracts at least
+    two separate 2.5-second windows of detected solo speech and requires a
+    minimum pairwise cosine similarity of 0.70. Qualification uses only speech
+    in one upload. A live recording with short turns may produce no eligible
+    sample. LCT keeps candidates in page memory and contacts Indra’s Net only
+    after a user requests a match or confirms enrollment.
 
   Refusals are JSON `{"error": "..."}` with these statuses:
 

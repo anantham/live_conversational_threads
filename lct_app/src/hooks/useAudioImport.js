@@ -16,6 +16,8 @@ import { readCachedAudioTranscript, readLocalConversation } from '../services/cl
 import { useConversationArchive } from './useConversationArchive.js';
 import { useCloudTask } from './useCloudTask.js';
 import { useTailnetDefault } from './useTailnetDefault.js';
+import { useVoiceIdentity } from './useVoiceIdentity.js';
+import { renameArtifactSpeaker } from '../services/youtubeMedia.js';
 
 // Seconds of audio a transcript covers, from its last token; null when unknown.
 function transcriptAudioSeconds(transcript) {
@@ -35,6 +37,9 @@ export function useAudioImport() {
   const [file, setFile] = useState(null), [consentSelection, setConsentSelection] = useState(null), [backend, setBackend] = useState('openrouter');
   const [recording, setRecording] = useState(null), [audio, setAudio] = useState(null), [transcript, setTranscript] = useState(empty);
   const [map, setMap] = useState(null), [activity, setActivity] = useState(null), [error, setError] = useState('');
+  const [speakerNames, setSpeakerNames] = useState({}), namesRef = useRef({});
+  const voiceIdentity = useVoiceIdentity(recording?.id);
+  const { reset: resetVoiceIdentity } = voiceIdentity;
   // Says which provider failed and which one received the audio instead, and stays up after the run.
   const [fallbackNotice, setFallbackNotice] = useState('');
   const [nextSpeech, setNextSpeech] = useState(null);
@@ -77,7 +82,10 @@ export function useAudioImport() {
       if (!value) throw new Error('This import is not saved in this browser.');
       // A notice about an earlier run does not describe a reopened conversation.
       setFallbackNotice('');
+      resetVoiceIdentity();
       setRecording(value.recording); setAudio(value.audio); setTranscript(value.transcript); setMap(value.map);
+      namesRef.current = value.speakerNames || {};
+      setSpeakerNames(namesRef.current);
       if (value.mapUnreadable) {
         const temporary = { ...value.recording, retention: 'ephemeral' };
         setRecording(temporary); archive.begin(temporary, 'ephemeral');
@@ -88,20 +96,33 @@ export function useAudioImport() {
         message: value.stage === 'stopped' ? 'Opened from this device.' : 'Previous import interrupted. Your saved audio and confirmed words are available.' });
     }).catch(error => { if (!cancelled && alive.current) setError(error.message); });
     return () => { cancelled = true; };
-  }, [localId, recording, archive.restored]);
+  }, [localId, recording, archive.restored, resetVoiceIdentity]);
   useEffect(() => {
     if (!busy) return;
     const started = Date.now(); setElapsed(0);
     const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(timer);
   }, [busy]);
-  const mapReady = useCallback(bundle => { setMap(bundle); archive.update({ map: bundle }); }, [archive.update]);
+  const mapReady = useCallback(bundle => {
+    const named = bundle && Object.entries(namesRef.current).reduce(
+      (next, [speaker, name]) => renameArtifactSpeaker(next, speaker, name), bundle,
+    );
+    setMap(named); archive.update({ map: named });
+  }, [archive.update]);
+  function renameSpeaker(speaker, name) {
+    namesRef.current = { ...namesRef.current, [speaker]: name };
+    setSpeakerNames(namesRef.current); archive.update({ speakerNames: namesRef.current });
+    if (map) mapReady(map);
+  }
   async function start() {
     if (running.current || !file || !consent || busy || loading || !fileCheck?.ready || !speechProviders.length) return;
     running.current = true;
     const id = globalThis.crypto?.randomUUID?.();
     if (!id) { running.current = false; setError('This browser cannot create a conversation identifier. No file was sent.'); return; }
     const generation = ++epoch.current;
+    const includeVoiceSamples = voiceIdentity.enabled && speechProviders.includes('m5_tailnet');
+    resetVoiceIdentity();
+    namesRef.current = {}; setSpeakerNames({});
     mapStop.current?.abort(); mapStop.current = new AbortController();
     setMapStopSignal(mapStop.current.signal); liveMapClaimed.current = false;
     const next = { id, startedAt: Date.now(), transcribe: true, retention: archive.preference,
@@ -129,7 +150,7 @@ export function useAudioImport() {
       const allowLocalCache = next.retention === 'local' && isAudioCacheAvailable();
       const cacheStart = Date.now();
       const audioSha = allowLocalCache ? await hashAudioFile(file) : null;
-      if (audioSha && !bypassCache) {
+      if (audioSha && !bypassCache && !includeVoiceSamples) {
         // A transcript Soniox made earlier is reused: that sends nothing anywhere.
         for (const provider of [...speechProviders, 'soniox']) {
           const cached = await readCachedAudioTranscript(audioCacheKey({ sha256: audioSha, provider, diarize: true }));
@@ -163,6 +184,7 @@ export function useAudioImport() {
               url: runtime?.preferences?.m5TailnetUrl || DEFAULT_M5_TAILNET_URL,
               token: key || edgeConfig.token,
               diarize: true,
+              onVoiceSamples: includeVoiceSamples ? values => { if (valid()) voiceIdentity.collect(id, values); } : undefined,
               readSeconds: async () => fileCheck.seconds,
             })
           : provider === 'openai'
@@ -254,7 +276,7 @@ export function useAudioImport() {
       }
     } finally { running.current = false; }
   }
-  function cancel() { current.current?.cancel(); mapStop.current?.abort(); task.cancel(); }
+  function cancel() { current.current?.cancel(); mapStop.current?.abort(); task.cancel(); resetVoiceIdentity(); }
   function skip() { current.current?.skip?.(); }
   const wait = busy && Number.isFinite(activity?.deadlineAt) ? {
     secondsLeft: Math.max(0, Math.ceil((activity.deadlineAt - Date.now()) / 1000)),
@@ -275,6 +297,7 @@ export function useAudioImport() {
     );
   }, []);
   return { archive, file, setFile: chooseFile, fileCheck, refusedNote, consent, setConsent, bypassCache, setBypassCache, backend, setBackend, recording, audio, transcript, map, fallbackNotice,
+    voiceIdentity, speakerNames, renameSpeaker,
     mapReady, claimLiveMap, mapStopSignal, activity, busy, loading, elapsed, wait, skip,
     credentialError: runtime?.credentialError || '', error, speechProviders, mapRoutes, start, cancel };
 }

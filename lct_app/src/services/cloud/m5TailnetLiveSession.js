@@ -41,6 +41,7 @@ import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from 
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 import { PCM_HOP_MS, PCM_WINDOW_MS, PcmWindowBuffer, reconcileWindowPassages } from './pcmWindowBuffer.js';
+import { readQualifiedVoiceSamples } from './voiceIdentity.js';
 
 const MAX_PENDING_PCM_WINDOWS = 8;
 const ARCHIVE_CHUNK_MS = 1000;
@@ -133,6 +134,7 @@ export class M5TailnetLiveSession {
     onMetrics,
     onFailure,
     onMicStream,
+    onVoiceSamples,
     resumeFrom = null,
   } = {}) {
     // An empty address means the default; anything else is kept as given so the health check can refuse it.
@@ -141,7 +143,7 @@ export class M5TailnetLiveSession {
     this.diarize = diarize;
     this.sliceMs = sliceMs;
     this.sliceTimeoutMs = sliceTimeoutMs;
-    Object.assign(this, { onStage, onAudio, onAudioChunk, onTranscript, onMetrics, onFailure, onMicStream });
+    Object.assign(this, { onStage, onAudio, onAudioChunk, onTranscript, onMetrics, onFailure, onMicStream, onVoiceSamples });
 
     this.controller = new AbortController();
     this.openUploads();
@@ -520,6 +522,7 @@ export class M5TailnetLiveSession {
       if (this.diarize) {
         form.append('diarize', 'true');
         if (this.sessionId) form.append('session_id', this.sessionId);
+        if (this.onVoiceSamples && this.sessionId) form.append('include_voice_samples', 'true');
       }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });
@@ -546,6 +549,7 @@ export class M5TailnetLiveSession {
       this.addPassages(passages, slice, {
         sessionTracked: payload?._session_tracked === true,
         trackingEpoch: payload?._session_tracking_epoch,
+        voiceSamples: this.onVoiceSamples ? readQualifiedVoiceSamples(payload) : [],
       });
       this.onMetrics?.({
         provider: 'm5_tailnet',
@@ -572,7 +576,7 @@ export class M5TailnetLiveSession {
     }
   }
 
-  addPassages(parsed, slice, { sessionTracked = false, trackingEpoch } = {}) {
+  addPassages(parsed, slice, { sessionTracked = false, trackingEpoch, voiceSamples = [] } = {}) {
     if (!parsed.length && !slice.pcm) return;
     if (parsed.length && this.ttftMs == null) this.ttftMs = Math.max(0, Date.now() - this.recordingStartedAt);
     let speakerPrefix = `${slice.pcm ? 'window' : 'segment'}-${slice.number}:`;
@@ -583,6 +587,11 @@ export class M5TailnetLiveSession {
       }
       const epochIndex = this.trackingEpochs.get(trackingEpoch);
       speakerPrefix = epochIndex === 0 ? '' : `tracker-${epochIndex}:`;
+      if (voiceSamples.length) {
+        const visibleSpeakers = new Set(parsed.map(token => token.speaker));
+        this.onVoiceSamples?.(voiceSamples.filter(sample => visibleSpeakers.has(sample.speaker))
+          .map(sample => ({ ...sample, speaker: `${speakerPrefix}${sample.speaker}` })));
+      }
     }
     const shifted = parsed.map(token => ({
       ...token,
