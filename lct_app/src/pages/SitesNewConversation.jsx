@@ -27,6 +27,8 @@ import { readSitesCostEntries, summarizeSitesCosts } from '../services/cloud/sit
 import RecordingTranscriptFiles from '../components/recording/RecordingTranscriptFiles.jsx';
 import RecordingAudioFiles from '../components/recording/RecordingAudioFiles.jsx';
 import ConversationTranscriptPanel from '../components/recording/ConversationTranscriptPanel.jsx';
+import VoiceIdentityPanel, { VoiceSampleConsent } from '../components/recording/VoiceIdentityPanel.jsx';
+import { useVoiceIdentity } from '../hooks/useVoiceIdentity.js';
 import LiveConversationGraph from '../components/recording/LiveConversationGraph.jsx';
 import RecordingConversationMap from '../components/recording/RecordingConversationMap.jsx';
 import { createRecordingTranscript } from '../services/cloud/recordingTranscript.js';
@@ -121,6 +123,8 @@ export default function SitesNewConversation() {
   const [map, setMap] = useState(null), [panel, setPanel] = useState(null), [mapError, setMapError] = useState('');
   const [transcriptMinimized, setTranscriptMinimized] = useState(false), [transcriptFullscreen, setTranscriptFullscreen] = useState(false);
   const [speakerNames, setSpeakerNames] = useState({}), speakerNamesNow = useRef(speakerNames), mapNow = useRef(map);
+  const voiceIdentity = useVoiceIdentity(recording?.id);
+  const { reset: resetVoiceIdentity } = voiceIdentity;
   mapNow.current = map;
   const [mapSchedule, setMapSchedule] = useState(null), [mapNowRequest, setMapNowRequest] = useState(0);
   const [micStream, setMicStream] = useState(null), [micSilent, setMicSilent] = useState(false);
@@ -173,6 +177,7 @@ export default function SitesNewConversation() {
   const visit = useRef(0);
   const { restored: openArchive, readOnly: openReadOnly } = archive;
   const present = useCallback((value, owner) => {
+    resetVoiceIdentity();
     setRecording(value.recording); setTranscript(value.transcript); setMap(value.map);
     const gaps = value.stage === 'stopped' ? partsWithoutWords(value) : 0;
     setAudio(value.audio && gaps ? { ...value.audio, transcriptGaps: gaps } : value.audio);
@@ -187,7 +192,7 @@ export default function SitesNewConversation() {
     keeps.current = owner;
     if (owner) openArchive(value, { addOnly: !value.recording.source }); else openReadOnly('Open in another tab · not changed here');
     if (value.mapUnreadable) setNotice('Your audio and transcript are available. This saved map could not be read; its stored copy has not been changed. You can generate another map.');
-  }, [openArchive, openReadOnly]);
+  }, [openArchive, openReadOnly, resetVoiceIdentity]);
   useEffect(() => {
     // Route updates during Start must not reload the prior saved recording over a new session.
     if (!localId || recording) { setRestoring(false); return; }
@@ -313,7 +318,8 @@ export default function SitesNewConversation() {
     const viaM5 = voiceProvider === 'm5_tailnet';
     const m5Url = viaM5 ? runtime?.preferences.m5TailnetUrl || '' : '';
     // The server's token travels with its address, so a token saved for another server cannot be sent here.
-    const plan = { transcribe, voiceProvider, sonioxFallback, m5Url, m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '' };
+    const plan = { transcribe, voiceProvider, sonioxFallback, m5Url,
+      m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '', includeVoiceSamples: viaM5 && voiceIdentity.enabled };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
     const agreed = hasRecordingConsent(recipients);
@@ -440,7 +446,7 @@ export default function SitesNewConversation() {
 
   // `from`: the saved recording this session goes on from. Until it records, nothing about it is stored, so a resume
   // that fails leaves the recording as it was.
-  function makeSession(kind, { transcribe, m5Url = '', m5Token = '' }, from = null) {
+  function makeSession(kind, { transcribe, m5Url = '', m5Token = '', includeVoiceSamples = false, voiceRecordingId }, from = null) {
     let made, recorded = !from;
     const mine = () => session.current === made, shown = () => alive.current && mine();
     // The archive outlives this page: a page that was left still stores what the recorder hands over last.
@@ -462,6 +468,8 @@ export default function SitesNewConversation() {
         ...(from ? { resumeFrom: from } : {}),
         onStage: value => { onStage(value); if (shown() && value.stage === 'stopped') clearRecoverable(); },
         onAudio, onAudioChunk, onMicStream,
+        onVoiceSamples: includeVoiceSamples && voiceRecordingId
+          ? values => { if (shown()) voiceIdentity.collect(voiceRecordingId, values); } : undefined,
         onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (value.finalTokens.length || value.partialTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } },
         onMetrics: metrics => { if (shown()) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
         onFailure: failure => { if (shown()) { recoverableError.current = failure.recoverable ? failure.message : ''; setError(failure.message); setVoiceHealth({ service: 'm5_tailnet', ok: false, at: Date.now(), detail: failure.message }); } },
@@ -482,6 +490,7 @@ export default function SitesNewConversation() {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     setPendingRecording(null);
     let from = null;
+    let voiceRecordingId = recording?.id;
     if (resuming) {
       from = await readSaved();
       // Never two sessions: whatever was started meanwhile has the recording, and a second microphone would belong to nobody.
@@ -494,8 +503,10 @@ export default function SitesNewConversation() {
     } else {
       const id = globalThis.crypto?.randomUUID?.();
       if (!id) { setError('This browser could not create a recording identifier. Retry in a supported browser.'); return; }
+      voiceRecordingId = id;
       session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
       speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
+      resetVoiceIdentity();
       liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); verifiedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
       setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
       setThoughtPins([]); setLocate(null); setSavedPause(null); setElsewhere(false); mapAttempts.current = 0;
@@ -515,7 +526,7 @@ export default function SitesNewConversation() {
       return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : AUDIO_ONLY_SECONDS,
         ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
     };
-    const next = makeSession(useM5Live ? 'm5' : 'cloud', plan, from);
+    const next = makeSession(useM5Live ? 'm5' : 'cloud', { ...plan, voiceRecordingId }, from);
     setActiveVoiceProvider(transcribe ? (useM5Live ? 'm5_tailnet' : 'soniox') : null);
     session.current = next;
     // From here the session has it: Stop works, and a microphone prompt left open does not hold anything else up.
@@ -867,6 +878,8 @@ export default function SitesNewConversation() {
           below={transcriptFullscreen}
         />}
         onMinimize={() => { setTranscriptMinimized(v => !v); setTranscriptFullscreen(false); }} fullscreen={transcriptFullscreen} onFullscreen={() => setTranscriptFullscreen(v => !v)} />}
+      {activity?.stage === 'stopped' && <VoiceIdentityPanel key={recording?.id} recordingId={recording?.id}
+        samples={voiceIdentity.samples} transcript={transcript} speakerNames={speakerNames} onRename={renameSpeaker} />}
       <aside hidden={!panel} aria-label="Conversation tools" className="absolute right-3 top-3 z-40 max-h-[calc(100%-1.5rem)] w-[28rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-lg">
         <CloseConversationTools onClose={() => setPanel(null)} />
         <div hidden={panel !== 'settings'}>
@@ -874,6 +887,10 @@ export default function SitesNewConversation() {
           <ConversationTranscriptionSetting supported={supported} live={Boolean(live)}
             busy={restoring || saving || generating || filling || active || activity?.stage === 'paused' || askingStart || Boolean(pendingRecording)}
             transcribe={transcribe} onChange={setTranscriptionChoice} />
+          {transcribe && liveVoiceProvider === 'm5_tailnet' && <div className="mt-3">
+            <VoiceSampleConsent checked={voiceIdentity.enabled} onChange={voiceIdentity.setEnabled}
+              disabled={restoring || filling || active || Boolean(pendingRecording) || askingStart || activity?.stage === 'paused'} />
+          </div>}
           {runtime ? <Link to="/settings/runtime" className="mt-4 inline-flex min-h-11 items-center text-sm underline underline-offset-4">Manage transcription and intelligence providers</Link> : <>
             <label htmlFor="conversation-provider" className="mt-4 block text-sm">AI provider</label>
             <select id="conversation-provider" value={backend} disabled={generating} onChange={event => setBackend(event.target.value)}
