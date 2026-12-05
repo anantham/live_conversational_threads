@@ -306,7 +306,9 @@ groups:
           description: "Headroom, not a percentage: can the next routine allocation (an LM Studio model load or a service start, roughly 8 GB) still succeed? Backtest 2026-11-21 to 12-05: never under 8 GB until 2026-12-03 17:54, then continuously until a leaked 25.8 GB Windows Terminal window was killed on 2026-12-05 17:44, by which time the web server answered in about 22 s. The commit-percentage rules stayed warnings (digest only) that whole time. A leaked terminal window caused the same pressure on 2026-11-21. The current headroom is indras_sys_commit_available_bytes."
       - alert: RamWatchdogNeedsManualRecovery
         expr: indras_ram_watchdog_outcome{outcome="needs_manual_recovery"} == 1
-        for: 5m
+        # No "for": the watchdog runs every 5 minutes and one run's outcome is replaced by the
+        # next, so a 5-minute hold could miss a single bad run. alert_notifier's resolve hold
+        # and flap limit absorb repeats.
         labels:
           severity: critical
           domain: machine
