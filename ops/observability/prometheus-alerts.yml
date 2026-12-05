@@ -330,6 +330,15 @@ groups:
         annotations:
           summary: "The RAM watchdog unloaded {{ with query \"indras_ram_watchdog_unloaded_keep_warm\" }}{{ . | first | value }}{{ end }} keep-warm model(s) to relieve memory pressure; their next use will be a cold load."
           description: "Informational. Keep-warm models are only unloaded when nothing else can be. Which ones: logs/ram_watchdog.status.json (unloaded_keep_warm)."
+      - alert: RamWatchdogPressureUnrelieved
+        expr: indras_ram_watchdog_outcome{outcome="no_candidates"} == 1
+        for: 15m
+        labels:
+          severity: warning
+          domain: machine
+        annotations:
+          summary: "Memory pressure has stayed high for 15 minutes and the RAM watchdog has nothing it can safely unload."
+          description: "RAM or commit is over the watchdog's threshold and no LM Studio model is exact-idle (or none is loaded), so something else is holding the memory. The biggest consumers are in logs/ram_watchdog.status.json (top_consumers). If commit headroom also falls under 8 GB, AsusCommitHeadroomLow pages."
       - alert: RamWatchdogStale
         expr: (time() - indras_ram_watchdog_last_run_timestamp_seconds > 1800) or on () (absent(indras_ram_watchdog_last_run_timestamp_seconds) and on () up{job="indrasnet-telemetry"} == 1)
         for: 10m
