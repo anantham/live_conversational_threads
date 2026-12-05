@@ -152,3 +152,63 @@ tests:
       - eval_time: 25m
         alertname: AsusCommitHeadroomLow
         exp_alerts: []
+
+  # RAM watchdog outcomes (the watchdog writes them; alert_notifier delivers them).
+  - interval: 1m
+    input_series:
+      - series: "indras_ram_watchdog_outcome{outcome=\"needs_manual_recovery\"}"
+        values: "1x20"
+      - series: "indras_ram_watchdog_outcome{outcome=\"unloaded_keep_warm\"}"
+        values: "0x20"
+      - series: "indras_ram_watchdog_last_run_timestamp_seconds"
+        values: "0x20"
+      - series: "up{job=\"indrasnet-telemetry\"}"
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RamWatchdogNeedsManualRecovery
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RamWatchdogNeedsManualRecovery
+        exp_alerts:
+          - exp_labels:
+              outcome: "needs_manual_recovery"
+              domain: "machine"
+              severity: "critical"
+            exp_annotations:
+              summary: "The RAM watchdog needs a human: it could not relieve memory pressure safely (GPU lock or lease trouble, a failed unload, or pressure that remained after unloading)."
+              description: "The watchdog unloads idle LM Studio models under memory pressure and stops when it is unsafe to continue. The reason is in logs/ram_watchdog.status.json (detail) and logs/ram_watchdog.log. A GPU lease it could not release blocks other GPU work until it is cleared. Since 2026-12-05 the watchdog sends nothing itself; this rule is how its findings reach you."
+      - eval_time: 10m
+        alertname: RamWatchdogUnloadedKeepWarm
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: "indras_ram_watchdog_outcome{outcome=\"unloaded_keep_warm\"}"
+        values: "1x5"
+      - series: "indras_ram_watchdog_unloaded_keep_warm"
+        values: "2x5"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RamWatchdogUnloadedKeepWarm
+        exp_alerts:
+          - exp_labels:
+              outcome: "unloaded_keep_warm"
+              domain: "machine"
+              severity: "warning"
+            exp_annotations:
+              summary: "The RAM watchdog unloaded 2 keep-warm model(s) to relieve memory pressure; their next use will be a cold load."
+              description: "Informational. Keep-warm models are only unloaded when nothing else can be. Which ones: logs/ram_watchdog.status.json (unloaded_keep_warm)."
+  - interval: 1m
+    input_series:
+      - series: "up{job=\"indrasnet-telemetry\"}"
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RamWatchdogStale
+        exp_alerts:
+          - exp_labels:
+              domain: "machine"
+              severity: "warning"
+            exp_annotations:
+              summary: "The RAM watchdog has not reported for over 30 minutes."
+              description: "The 'IndrasNet RAM watchdog' scheduled task normally runs every 5 minutes with --apply and writes logs/ram_watchdog.status.json. Without it, idle models are not unloaded under memory pressure. Check the task's last result and logs/ram_watchdog.log."

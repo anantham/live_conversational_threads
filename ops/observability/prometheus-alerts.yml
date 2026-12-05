@@ -304,6 +304,41 @@ groups:
         annotations:
           summary: "The Asus has under 8 GB of memory commit left, less than one routine model load or service start.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}"
           description: "Headroom, not a percentage: can the next routine allocation (an LM Studio model load or a service start, roughly 8 GB) still succeed? Backtest 2026-11-21 to 12-05: never under 8 GB until 2026-12-03 17:54, then continuously until a leaked 25.8 GB Windows Terminal window was killed on 2026-12-05 17:44, by which time the web server answered in about 22 s. The commit-percentage rules stayed warnings (digest only) that whole time. A leaked terminal window caused the same pressure on 2026-11-21. The current headroom is indras_sys_commit_available_bytes."
+      - alert: RamWatchdogNeedsManualRecovery
+        expr: indras_ram_watchdog_outcome{outcome="needs_manual_recovery"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          domain: machine
+        annotations:
+          summary: "The RAM watchdog needs a human: it could not relieve memory pressure safely (GPU lock or lease trouble, a failed unload, or pressure that remained after unloading)."
+          description: "The watchdog unloads idle LM Studio models under memory pressure and stops when it is unsafe to continue. The reason is in logs/ram_watchdog.status.json (detail) and logs/ram_watchdog.log. A GPU lease it could not release blocks other GPU work until it is cleared. Since 2026-12-05 the watchdog sends nothing itself; this rule is how its findings reach you."
+      - alert: RamWatchdogLMStudioUnavailable
+        expr: indras_ram_watchdog_outcome{outcome="lmstudio_unavailable"} == 1
+        for: 10m
+        labels:
+          severity: warning
+          domain: machine
+        annotations:
+          summary: "Memory pressure is high and the RAM watchdog cannot read LM Studio's model list, so it cannot unload anything."
+          description: "lms ps failed or timed out while RAM or commit was over the watchdog's threshold. No model was unloaded. Check that LM Studio is running and responsive. Detail: logs/ram_watchdog.status.json."
+      - alert: RamWatchdogUnloadedKeepWarm
+        expr: indras_ram_watchdog_outcome{outcome="unloaded_keep_warm"} == 1
+        labels:
+          severity: warning
+          domain: machine
+        annotations:
+          summary: "The RAM watchdog unloaded {{ with query \"indras_ram_watchdog_unloaded_keep_warm\" }}{{ . | first | value }}{{ end }} keep-warm model(s) to relieve memory pressure; their next use will be a cold load."
+          description: "Informational. Keep-warm models are only unloaded when nothing else can be. Which ones: logs/ram_watchdog.status.json (unloaded_keep_warm)."
+      - alert: RamWatchdogStale
+        expr: (time() - indras_ram_watchdog_last_run_timestamp_seconds > 1800) or on () (absent(indras_ram_watchdog_last_run_timestamp_seconds) and on () up{job="indrasnet-telemetry"} == 1)
+        for: 10m
+        labels:
+          severity: warning
+          domain: machine
+        annotations:
+          summary: "The RAM watchdog has not reported for over 30 minutes."
+          description: "The 'IndrasNet RAM watchdog' scheduled task normally runs every 5 minutes with --apply and writes logs/ram_watchdog.status.json. Without it, idle models are not unloaded under memory pressure. Check the task's last result and logs/ram_watchdog.log."
       - alert: AsusDiskLow
         expr: indras_sys_disk_free_bytes < 10737418240
         for: 10m
