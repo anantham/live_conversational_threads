@@ -419,6 +419,21 @@ describe('a refused transcription session on the live page', () => {
       expect(session.remainingMs()).toBeLessThan(10000);
       await session.stop(); expect(session.remainingMs()).toBe(175000);
     });
+    it('supports a simulated 3,600-second personal-key session with scaled audio size limit', async () => {
+      vi.useFakeTimers();
+      const requestSession = vi.fn(async () => ({
+        api_key: 'snx_temp_personal', expires_at: new Date(Date.now() + 60000).toISOString(),
+        session_id: 'personal-hour-session', max_session_seconds: 3600,
+      }));
+      const { session, onStage } = setup({ requestSession });
+      await session.start({ transcribe: true, maxSessionSeconds: 3600 });
+      // Exceeding the 2 MiB shared cap does not prematurely stop a 1-hour personal session (24 MiB cap).
+      recorders[0].emit(new Blob([new Uint8Array(3 * 1024 * 1024)]));
+      expect(session.state).toBe('recording');
+      expect(session.remainingMs()).toBeGreaterThan(3500_000);
+      await vi.advanceTimersByTimeAsync(3595_000);
+      expect(last(onStage)).toMatchObject({ stage: 'stopped', limit: 'time' });
+    });
     it('a second recording starts without the limit of the first', async () => {
       vi.useFakeTimers();
       const { session, onStage } = setup();

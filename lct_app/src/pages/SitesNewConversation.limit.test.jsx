@@ -38,9 +38,9 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); delete HTMLDialogElement.prototype.showModal; delete HTMLDialogElement.prototype.close; });
-async function mount(speech) {
+async function mount(speech, keys = {}) {
   const page = <MemoryRouter initialEntries={['/new']}><SitesNewConversation /></MemoryRouter>;
-  const runtime = { preferences: { speech, map: ['openrouter'], mapChain: [], guidance: '' }, keys: {}, credentialsReady: true };
+  const runtime = { preferences: { speech, map: ['openrouter'], mapChain: [], guidance: '' }, keys, credentialsReady: true };
   await act(async () => root.render(speech ? <SitesRuntimeContext.Provider value={runtime}>{page}</SitesRuntimeContext.Provider> : page));
   await act(async () => { await new Promise(resolve => setTimeout(resolve)); });
 }
@@ -105,4 +105,10 @@ it('a stop that Soniox\'s trouble ended says the limit in the footer too', async
   soniox = { ...soniox, enabled: true }; await mount(['soniox']); await record();
   await stage({ stage: 'error', limit: 'time', message: 'Recording stopped at its time limit. And more.' });
   expect(host.querySelector('footer').textContent).toContain('Recording stopped at its time limit. And more.');
+});
+it('Soniox with a personal key advertises the personal 60-minute limit and 24 MiB bound', async () => {
+  soniox = { ...soniox, enabled: false, personal_enabled: true, max_session_seconds: 300, personal_max_session_seconds: 3600 };
+  await mount(['soniox'], { soniox: 'snx_personal_valid_key_1234567890' });
+  expect(await record()).toBe('The recording stops by itself after at most 60 minutes, pauses not counted, or 24 MiB of audio.');
+  expect(fixture.options).toMatchObject({ transcribe: true, maxSessionSeconds: 3600 });
 });
