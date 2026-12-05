@@ -311,7 +311,7 @@ groups:
           severity: critical
           domain: machine
         annotations:
-          summary: "The RAM watchdog needs a human: it could not relieve memory pressure safely (GPU lock or lease trouble, a failed unload, or pressure that remained after unloading)."
+          summary: "The RAM watchdog needs a human: it could not relieve memory pressure safely (GPU lock or lease trouble, a failed unload, or pressure that remained after unloading).{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}"
           description: "The watchdog unloads idle LM Studio models under memory pressure and stops when it is unsafe to continue. The reason is in logs/ram_watchdog.status.json (detail) and logs/ram_watchdog.log. A GPU lease it could not release blocks other GPU work until it is cleared. Since 2026-12-05 the watchdog sends nothing itself; this rule is how its findings reach you."
       - alert: RamWatchdogLMStudioUnavailable
         expr: indras_ram_watchdog_outcome{outcome="lmstudio_unavailable"} == 1
@@ -337,7 +337,7 @@ groups:
           severity: warning
           domain: machine
         annotations:
-          summary: "Memory pressure has stayed high for 15 minutes and the RAM watchdog has nothing it can safely unload."
+          summary: "Memory pressure has stayed high for 15 minutes and the RAM watchdog has nothing it can safely unload.{{ with query \"topk(3, indras_sys_process_commit_bytes)\" }} Biggest:{{ range . }} {{ .Labels.name }} {{ .Value | humanize1024 }}B;{{ end }}{{ end }}"
           description: "RAM or commit is over the watchdog's threshold and no LM Studio model is exact-idle (or none is loaded), so something else is holding the memory. The biggest consumers are in logs/ram_watchdog.status.json (top_consumers). If commit headroom also falls under 8 GB, AsusCommitHeadroomLow pages."
       - alert: RamWatchdogStale
         expr: (time() - indras_ram_watchdog_last_run_timestamp_seconds > 1800) or on () (absent(indras_ram_watchdog_last_run_timestamp_seconds) and on () up{job="indrasnet-telemetry"} == 1)

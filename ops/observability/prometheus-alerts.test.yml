@@ -258,6 +258,12 @@ tests:
     input_series:
       - series: "indras_ram_watchdog_outcome{outcome=\"no_candidates\"}"
         values: "1x30"
+      - series: "indras_sys_process_commit_bytes{name=\"WindowsTerminal.exe\"}"
+        values: "27000000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"Beeper.exe\"}"
+        values: "4500000000x30"
+      - series: "indras_sys_process_commit_bytes{name=\"python.exe\"}"
+        values: "3100000000x30"
     alert_rule_test:
       - eval_time: 10m
         alertname: RamWatchdogPressureUnrelieved
@@ -270,6 +276,6 @@ tests:
               severity: "warning"
               outcome: "no_candidates"
             exp_annotations:
-              summary: "Memory pressure has stayed high for 15 minutes and the RAM watchdog has nothing it can safely unload."
+              summary: "Memory pressure has stayed high for 15 minutes and the RAM watchdog has nothing it can safely unload. Biggest: WindowsTerminal.exe 25.15GiB; Beeper.exe 4.191GiB; python.exe 2.887GiB;"
               description: "RAM or commit is over the watchdog's threshold and no LM Studio model is exact-idle (or none is loaded), so something else is holding the memory. The biggest consumers are in logs/ram_watchdog.status.json (top_consumers). If commit headroom also falls under 8 GB, AsusCommitHeadroomLow pages."
 
