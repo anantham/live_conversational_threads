@@ -13,6 +13,7 @@ import { ConversationStorageSettings, ConversationStorageStatus } from '../compo
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CloudConversationSession } from '../services/cloud/cloudConversationSession.js';
 import { M5TailnetLiveSession } from '../services/cloud/m5TailnetLiveSession.js';
+import { probeTalkMapBridge, TalkMapLocalLiveSession } from '../services/cloud/talkMapLocalLiveSession.js';
 import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
@@ -148,6 +149,7 @@ export default function SitesNewConversation() {
   // The person's own choice of mode, and the mode Start found. They are kept apart: a mode nobody chose must not
   // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
   const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
+  const [talkMapBridge, setTalkMapBridge] = useState(null), [useTalkMapMac, setUseTalkMapMac] = useState(false), [talkMapMode, setTalkMapMode] = useState('meeting');
   const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
 
   useEffect(() => {
@@ -201,13 +203,19 @@ export default function SitesNewConversation() {
     }
   }, []);
 
+  const checkTalkMap = useCallback(async () => {
+    const status = await probeTalkMapBridge();
+    if (!alive.current) return;
+    setTalkMapBridge(status.ok ? status : null);
+    if (!status.ok) setUseTalkMapMac(false);
+  }, []);
   const checkSpeechDefault = speechDefault?.check;
-  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); }, [checkCapabilities, checkSpeechDefault]);
+  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); void checkTalkMap(); }, [checkCapabilities, checkSpeechDefault, checkTalkMap]);
 
   useEffect(() => {
-    alive.current = true; void checkCapabilities();
+    alive.current = true; void checkCapabilities(); void checkTalkMap();
     return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); liveChecksController.current?.abort(); session.current?.cancel(); };
-  }, [checkCapabilities]);
+  }, [checkCapabilities, checkTalkMap]);
   useEffect(() => {
     const started = saveStartedAt || (ACTIVE.has(activity?.stage) ? activity.startedAt : setup?.startedAt || activity?.startedAt);
     const offset = activity?.stage === 'recording' ? activity.elapsedOffsetMs || 0 : 0;
@@ -285,7 +293,16 @@ export default function SitesNewConversation() {
     navigate(archive.preference === 'local' ? `/new?local=${id}` : '/new', { replace: true });
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
     // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
-    const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
+    const useTalkMapLive = Boolean(transcribe && useTalkMapMac && talkMapBridge?.ok);
+    const useM5Live = !useTalkMapLive && transcribe && consentedProvider === 'm5_tailnet';
+    const createTalkMap = () => { const tm = new TalkMapLocalLiveSession({
+      url: talkMapBridge.url,
+      mode: talkMapMode,
+      onStage: value => { if (alive.current && session.current === tm) { setActivity(value); archive.update({ stage: value.stage }); } },
+      onTranscript: value => { if (alive.current && session.current === tm) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'talkmap_mac', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via TalkMap Mac helper.` : 'Receiving on-device Mic + System Audio transcript from TalkMap.' }); } } },
+      onMetrics: metrics => { if (alive.current && session.current === tm) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: metrics.lastWordAt ?? prev?.lastWordAt ?? null })); },
+      onFailure: failure => { if (alive.current && session.current === tm) { setError(failure.message); setVoiceHealth({ service: 'talkmap_mac', ok: false, at: Date.now(), detail: failure.message }); } },
+    }); return tm; };
     const createM5 = () => { const m5 = new M5TailnetLiveSession({
       url: m5Url,
       token: m5Token,
@@ -310,11 +327,11 @@ export default function SitesNewConversation() {
       return cloud.start({ transcribe, maxSessionSeconds: transcribe ? capabilities.transcription.max_session_seconds : 300,
         ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
     };
-    const next = useM5Live ? createM5() : createCloud();
-    setActiveVoiceProvider(transcribe ? (useM5Live ? 'm5_tailnet' : 'soniox') : null);
+    const next = useTalkMapLive ? createTalkMap() : (useM5Live ? createM5() : createCloud());
+    setActiveVoiceProvider(transcribe ? (useTalkMapLive ? 'talkmap_mac' : (useM5Live ? 'm5_tailnet' : 'soniox')) : null);
     session.current = next;
     try {
-      if (useM5Live) await next.start(); else await startCloud(next);
+      if (useTalkMapLive || useM5Live) await next.start(); else await startCloud(next);
     } catch (failure) {
       if (!alive.current || session.current !== next) return;
       // The M5 server could not be reached before anything was recorded. Settings lists the speech
@@ -369,7 +386,7 @@ export default function SitesNewConversation() {
   // The same rule Settings describes: the first enabled provider that can transcribe live.
   const livePlan = liveSpeechPlan(speechOrder, { sonioxAvailable });
   const liveVoiceProvider = livePlan.provider || 'soniox';
-  const live = runtime?.credentialsReady !== false && (sonioxLive || m5Live);
+  const live = (useTalkMapMac && Boolean(talkMapBridge?.ok)) || (runtime?.credentialsReady !== false && (sonioxLive || m5Live));
   // A fast check stays silent; only one that runs past two seconds says so.
   const slowSetup = Boolean(setup && elapsed >= 2);
   // At the shared limit the page records audio only; the visitor's own choice returns when it lifts.
@@ -639,6 +656,31 @@ export default function SitesNewConversation() {
           <ConversationTranscriptionSetting supported={supported} live={Boolean(live)}
             busy={restoring || saving || generating || active || activity?.stage === 'paused' || askingStart || Boolean(pendingRecording)}
             transcribe={transcribe} onChange={setTranscriptionChoice} />
+          {talkMapBridge?.ok && (
+            <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-slate-800">
+              <label className="flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={useTalkMapMac}
+                  disabled={active || activity?.stage === 'paused'}
+                  onChange={event => setUseTalkMapMac(event.target.checked)}
+                />
+                <span>Use TalkMap Mac helper (Mic + System Audio)</span>
+              </label>
+              {useTalkMapMac && (
+                <select
+                  aria-label="TalkMap capture mode"
+                  value={talkMapMode}
+                  disabled={active || activity?.stage === 'paused'}
+                  onChange={event => setTalkMapMode(event.target.value)}
+                  className="mt-2 min-h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs"
+                >
+                  <option value="meeting">Meeting (Mic + System Audio for Zoom / Meet)</option>
+                  <option value="in_person">In-Person (Mic Only)</option>
+                </select>
+              )}
+            </div>
+          )}
           {runtime ? <Link to="/settings/runtime" className="mt-4 inline-flex min-h-11 items-center text-sm underline underline-offset-4">Manage transcription and intelligence providers</Link> : <>
             <label htmlFor="conversation-provider" className="mt-4 block text-sm">AI provider</label>
             <select id="conversation-provider" value={backend} disabled={generating} onChange={event => setBackend(event.target.value)}
