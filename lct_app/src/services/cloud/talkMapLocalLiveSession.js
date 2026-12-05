@@ -2,15 +2,21 @@
 // - Probes the local TalkMap macOS menu-bar audio helper (127.0.0.1:8789/health) with a short bounded
 //   timeout so mobile/non-Mac browsers fail fast and silently without blocking startup.
 // - Implements the exact live session contract consumed by SitesNewConversation.jsx
-//   (start, pause, resume, stop, cancel, onStage, onTranscript, onMetrics, onFailure).
+//   (start, pause, resume, stop, cancel, onStage, onTranscript, onAudio, onAudioChunk, onMetrics, onFailure).
 // - Streams dual-channel Me (mic) + Remote (CoreAudio Process Tap) tokens from TalkMap into LCT's
 //   existing live graph, speaker renaming, live checks, and archive with zero duplicated UI.
-// - Preserves prior finalized tokens across pause/resume segments and never leaves a poll timer running
-//   after stop, cancel, or error.
+// - When an M5 FluidAudio diarization endpoint (m5Url) is configured, uploads TalkMap's 6-second
+//   Remote WAV slices for multi-speaker diarization and merges diarized remote speakers chronologically
+//   with hardware-separated Me tokens.
+// - Fetches TalkMap's mixed WAV recording on pause/stop and emits it via onAudio/onAudioChunk so LCT's
+//   archive, playback, and private file saving work identically to browser recordings.
+
+import { parseM5Segments } from './m5TailnetFileSession.js';
 
 export const DEFAULT_TALKMAP_BRIDGE_URL = 'http://127.0.0.1:8789';
 const PROBE_TIMEOUT_MS = 1200;
 const DEFAULT_POLL_MS = 750;
+const SLICE_DURATION_MS = 6000;
 
 function trimSlash(url) {
   return String(url || DEFAULT_TALKMAP_BRIDGE_URL).trim().replace(/\/+$/, '');
@@ -59,18 +65,24 @@ export class TalkMapLocalLiveSession {
   constructor({
     url = DEFAULT_TALKMAP_BRIDGE_URL,
     mode = 'meeting',
+    m5Url = '',
+    m5Token = '',
     pollMs = DEFAULT_POLL_MS,
     fetchImpl = globalThis.fetch,
     onStage,
     onTranscript,
+    onAudio,
+    onAudioChunk,
     onMetrics,
     onFailure,
   } = {}) {
     this.url = trimSlash(url);
     this.mode = mode === 'in_person' ? 'in_person' : 'meeting';
+    this.m5Url = typeof m5Url === 'string' ? m5Url.trim() : '';
+    this.m5Token = typeof m5Token === 'string' ? m5Token.trim() : '';
     this.pollMs = pollMs;
     this.fetchImpl = fetchImpl;
-    Object.assign(this, { onStage, onTranscript, onMetrics, onFailure });
+    Object.assign(this, { onStage, onTranscript, onAudio, onAudioChunk, onMetrics, onFailure });
 
     this.state = 'idle';
     this.pollTimer = null;
@@ -78,9 +90,17 @@ export class TalkMapLocalLiveSession {
     this.elapsedOffsetMs = 0;
     this.baseFinalTokens = [];
     this.lastFinalTokens = [];
+    this.lastBridgeSnapshot = null;
     this.lastSignature = '';
     this.ttftMs = null;
     this.segmentNumber = 0;
+    this.audioSegments = [];
+
+    // Phase 3: M5 FluidAudio remote diarization state
+    this.diarizeSessionId = globalThis.crypto?.randomUUID?.() ?? `tm-${Date.now()}`;
+    this.diarizedSliceIndices = new Set();
+    this.diarizedRemoteTokens = [];
+    this.diarizeQueue = Promise.resolve();
   }
 
   _emitStage(stage, message) {
@@ -100,18 +120,36 @@ export class TalkMapLocalLiveSession {
     }
   }
 
-  _applySnapshot(snapshot) {
-    if (!snapshot || typeof snapshot !== 'object') return;
+  _buildMergedTokens(snapshot) {
     const offset = this.elapsedOffsetMs;
-    const rawFinal = Array.isArray(snapshot.finalTokens) ? snapshot.finalTokens : [];
-    const rawPartial = Array.isArray(snapshot.partialTokens) ? snapshot.partialTokens : [];
+    const rawFinal = Array.isArray(snapshot?.finalTokens) ? snapshot.finalTokens : [];
+    const rawPartial = Array.isArray(snapshot?.partialTokens) ? snapshot.partialTokens : [];
 
-    const shiftedFinal = rawFinal.map(t => ({
-      text: String(t.text ?? ''),
-      speaker: t.speaker ?? null,
-      startMs: t.startMs == null ? null : Number(t.startMs) + offset,
-      endMs: t.endMs == null ? null : Number(t.endMs) + offset,
-    }));
+    const hasDiarizedRemote = this.diarizedRemoteTokens.length > 0;
+    const bridgeFinal = rawFinal
+      .filter(t => !(hasDiarizedRemote && t.speaker === 'Remote'))
+      .map(t => ({
+        text: String(t.text ?? ''),
+        speaker: t.speaker ?? null,
+        startMs: t.startMs == null ? null : Number(t.startMs) + offset,
+        endMs: t.endMs == null ? null : Number(t.endMs) + offset,
+      }));
+
+    let currentSegmentFinal;
+    if (hasDiarizedRemote) {
+      const spokenOnly = [
+        ...bridgeFinal.filter(t => t.text !== '\n' && t.text.trim().length > 0),
+        ...this.diarizedRemoteTokens,
+      ].sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
+      currentSegmentFinal = [];
+      for (let i = 0; i < spokenOnly.length; i += 1) {
+        if (i > 0) currentSegmentFinal.push({ text: '\n', speaker: null, startMs: null, endMs: null });
+        currentSegmentFinal.push(spokenOnly[i]);
+      }
+    } else {
+      currentSegmentFinal = bridgeFinal;
+    }
+
     const shiftedPartial = rawPartial.map(t => ({
       text: String(t.text ?? ''),
       speaker: t.speaker ?? null,
@@ -119,35 +157,124 @@ export class TalkMapLocalLiveSession {
       endMs: t.endMs == null ? null : Number(t.endMs) + offset,
     }));
 
-    const sep = this.baseFinalTokens.length && shiftedFinal.length
+    const sep = this.baseFinalTokens.length && currentSegmentFinal.length
       ? [{ text: '\n', speaker: null, startMs: null, endMs: null }]
       : [];
-    const finalTokens = [...this.baseFinalTokens, ...sep, ...shiftedFinal];
-    const finalText = finalTokens.map(t => t.text).join('');
-    const partialText = shiftedPartial.map(t => t.text).join('');
+    const finalTokens = [...this.baseFinalTokens, ...sep, ...currentSegmentFinal];
+    return {
+      finalTokens,
+      partialTokens: shiftedPartial,
+      finalText: finalTokens.map(t => t.text).join(''),
+      partialText: shiftedPartial.map(t => t.text).join(''),
+    };
+  }
 
-    this.lastFinalTokens = finalTokens;
+  _applySnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    this.lastBridgeSnapshot = snapshot;
 
-    const sig = `${finalTokens.length}:${finalText.length}:${partialText}`;
+    // Queue any newly completed remote WAV slices for M5 FluidAudio speaker diarization.
+    const remoteSliceCount = Number(snapshot.remoteSliceCount) || 0;
+    if (this.m5Url && this.mode === 'meeting' && remoteSliceCount > 0) {
+      for (let idx = 0; idx < remoteSliceCount; idx += 1) {
+        if (!this.diarizedSliceIndices.has(idx)) {
+          this.diarizedSliceIndices.add(idx);
+          const sliceOffsetMs = this.elapsedOffsetMs + idx * SLICE_DURATION_MS;
+          this.diarizeQueue = this.diarizeQueue.then(() => this._diarizeRemoteSlice(idx, sliceOffsetMs));
+        }
+      }
+    }
+
+    this._emitTranscriptIfChanged(snapshot);
+  }
+
+  _emitTranscriptIfChanged(snapshot) {
+    const merged = this._buildMergedTokens(snapshot);
+    this.lastFinalTokens = merged.finalTokens;
+
+    const sig = `${merged.finalTokens.length}:${merged.finalText}:${merged.partialText}`;
     if (sig !== this.lastSignature) {
       this.lastSignature = sig;
-      if (this.ttftMs == null && (finalTokens.length || shiftedPartial.length)) {
+      if (this.ttftMs == null && (merged.finalTokens.length || merged.partialTokens.length)) {
         this.ttftMs = Math.max(0, Date.now() - this.startedAt);
       }
-      this.onTranscript?.({
-        finalText,
-        partialText,
-        finalTokens,
-        partialTokens: shiftedPartial,
-      });
+      this.onTranscript?.(merged);
       this.onMetrics?.({
         provider: 'talkmap_mac',
         ttftMs: this.ttftMs,
         lastLatencyMs: null,
-        lastWordAt: finalTokens.length || shiftedPartial.length ? Date.now() : null,
-        audioSeconds: snapshot.elapsedMs ? Math.round((snapshot.elapsedMs + offset) / 1000) : null,
+        lastWordAt: merged.finalTokens.length || merged.partialTokens.length ? Date.now() : null,
+        audioSeconds: snapshot?.elapsedMs ? Math.round((snapshot.elapsedMs + this.elapsedOffsetMs) / 1000) : null,
         costUsd: 0,
       });
+    }
+  }
+
+  async _diarizeRemoteSlice(index, sliceOffsetMs) {
+    try {
+      const sliceRes = await this.fetchImpl(`${this.url}/api/v1/session/remote-slices/${index}`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!sliceRes.ok) return;
+      const wavBlob = await sliceRes.blob();
+      if (!wavBlob?.size) return;
+
+      const form = new FormData();
+      form.append('file', wavBlob, `remote-slice-${index}.wav`);
+      form.append('response_format', 'verbose_json');
+      form.append('live_slice', 'true');
+      form.append('diarize', 'true');
+      form.append('session_id', this.diarizeSessionId);
+
+      const headers = this.m5Token ? { Authorization: `Bearer ${this.m5Token}` } : {};
+      const m5Res = await this.fetchImpl(this.m5Url, {
+        method: 'POST',
+        body: form,
+        headers,
+      });
+      if (!m5Res.ok) return;
+      const payload = await m5Res.json().catch(() => null);
+      if (!payload) return;
+
+      const segments = parseM5Segments(payload);
+      if (!segments.length) return;
+      for (const seg of segments) {
+        const text = String(seg.text || '').trim();
+        if (!text) continue;
+        const speakerLabel = seg.speaker ? `Remote: ${seg.speaker}` : 'Remote';
+        const startMs = seg.startMs != null ? sliceOffsetMs + seg.startMs : sliceOffsetMs;
+        const endMs = seg.endMs != null ? sliceOffsetMs + seg.endMs : startMs;
+        this.diarizedRemoteTokens.push({ text, speaker: speakerLabel, startMs, endMs });
+      }
+      if (this.lastBridgeSnapshot) {
+        this._emitTranscriptIfChanged(this.lastBridgeSnapshot);
+      }
+    } catch {
+      // Non-fatal: fall back gracefully to TalkMap's on-device Remote tokens.
+    }
+  }
+
+  async _fetchAndEmitSessionAudio(complete) {
+    try {
+      const res = await this.fetchImpl(`${this.url}/api/v1/session/audio`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (!blob?.size) return;
+      const mimeType = 'audio/wav';
+      const seg = { number: this.segmentNumber, blob, mimeType, complete: true };
+      this.audioSegments.push(seg);
+      this.onAudioChunk?.({ segment: this.segmentNumber, index: 0, mimeType, blob });
+      this.onAudio?.({
+        ...seg,
+        complete: Boolean(complete),
+        segments: [...this.audioSegments],
+      });
+    } catch {
+      // Best-effort audio archive export
     }
   }
 
@@ -174,6 +301,8 @@ export class TalkMapLocalLiveSession {
     if (!['idle', 'paused', 'stopped', 'cancelled', 'error'].includes(this.state)) return;
     this.segmentNumber += 1;
     this.startedAt = Date.now();
+    this.diarizedSliceIndices.clear();
+    this.diarizedRemoteTokens = [];
     this._emitStage('connecting', 'Connecting to TalkMap Mac audio capture…');
 
     try {
@@ -219,11 +348,13 @@ export class TalkMapLocalLiveSession {
     } catch {
       // Best-effort stop on bridge
     }
+    await this.diarizeQueue;
   }
 
   async pause() {
     if (this.state !== 'recording') return;
     await this._stopBridge();
+    await this._fetchAndEmitSessionAudio(false);
     const lastEnd = this.lastFinalTokens.reduce((max, t) => Math.max(max, t.endMs || t.startMs || 0), 0);
     this.elapsedOffsetMs = Math.max(this.elapsedOffsetMs + Math.max(0, Date.now() - this.startedAt), lastEnd);
     this.baseFinalTokens = [...this.lastFinalTokens];
@@ -238,8 +369,9 @@ export class TalkMapLocalLiveSession {
   async stop() {
     if (this.state === 'stopped' || this.state === 'cancelled') return;
     if (this.state === 'recording') {
-      this._emitStage('finalizing', 'Finalizing TalkMap transcript…');
+      this._emitStage('finalizing', 'Finalizing TalkMap transcript & audio…');
       await this._stopBridge();
+      await this._fetchAndEmitSessionAudio(true);
     } else {
       this._clearPoll();
     }

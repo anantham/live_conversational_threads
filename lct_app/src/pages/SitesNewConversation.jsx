@@ -298,7 +298,11 @@ export default function SitesNewConversation() {
     const createTalkMap = () => { const tm = new TalkMapLocalLiveSession({
       url: talkMapBridge.url,
       mode: talkMapMode,
+      m5Url: runtime?.preferences?.m5TailnetUrl || '',
+      m5Token: runtime?.keys?.m5_tailnet || '',
       onStage: value => { if (alive.current && session.current === tm) { setActivity(value); archive.update({ stage: value.stage }); } },
+      onAudio: value => { if (alive.current && session.current === tm) { setAudio(value); archive.update({ segments: value.segments.map(({ number, mimeType, complete, blob }) => ({ number, mimeType, complete, bytes: blob.size })) }); } },
+      onAudioChunk: chunk => { if (alive.current && session.current === tm) archive.append(chunk); },
       onTranscript: value => { if (alive.current && session.current === tm) { setTranscript(value); archive.update({ transcript: value }); if (value.finalTokens.length || value.partialTokens.length) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'talkmap_mac', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via TalkMap Mac helper.` : 'Receiving on-device Mic + System Audio transcript from TalkMap.' }); } } },
       onMetrics: metrics => { if (alive.current && session.current === tm) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: metrics.lastWordAt ?? prev?.lastWordAt ?? null })); },
       onFailure: failure => { if (alive.current && session.current === tm) { setError(failure.message); setVoiceHealth({ service: 'talkmap_mac', ok: false, at: Date.now(), detail: failure.message }); } },
