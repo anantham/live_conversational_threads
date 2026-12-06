@@ -416,12 +416,12 @@ try {
         throw "REFUSED: $RulesRelative in $RulesRoot has local modifications ($($dirty -join '; ')). Change rules through a TemporalCoordination pull request."
     }
     $onDisk = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "HEAD:$RulesRelative")
-    $onMain = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "$Remote/main:$RulesRelative")
+    $onMain = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "origin/main:$RulesRelative")
     if ($onDisk.ExitCode -ne 0) {
         throw "REFUSED: $RulesRelative is not committed in $RulesRoot (pull TemporalCoordination first)."
     }
     if ($onMain.ExitCode -ne 0 -or $onDisk.Output[0].Trim() -ne $onMain.Output[0].Trim()) {
-        throw "REFUSED: the rules in $RulesRoot differ from TemporalCoordination $Remote/main as last fetched. Deploy TemporalCoordination (git pull --ff-only origin main there) and rerun."
+        throw "REFUSED: the rules in $RulesRoot differ from TemporalCoordination origin/main as last fetched. Deploy TemporalCoordination (git pull --ff-only origin main there) and rerun."
     }
     $configDirty = @((Invoke-Git -Arguments @("--no-optional-locks", "status", "--porcelain", "--", $ConfigRelative)).Output | Where-Object { $_ })
     if ($configDirty.Count -gt 0) {
