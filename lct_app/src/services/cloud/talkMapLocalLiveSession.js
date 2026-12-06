@@ -61,6 +61,51 @@ export async function probeTalkMapBridge({
   }
 }
 
+/**
+ * Lists saved TalkMap Mac sessions from the local helper (127.0.0.1:8789/api/v1/sessions).
+ * Resolves to [] silently on mobile/non-Mac browsers when TalkMap isn't running.
+ */
+export async function listTalkMapSessions({
+  url = DEFAULT_TALKMAP_BRIDGE_URL,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = PROBE_TIMEOUT_MS,
+} = {}) {
+  if (typeof fetchImpl !== 'function') return [];
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${trimSlash(url)}/api/v1/sessions`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    return Array.isArray(data?.sessions) ? data.sessions : [];
+  } catch {
+    return [];
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetches a saved TalkMap session as a canonical `.threads` v2 artifact JSON object.
+ */
+export async function fetchTalkMapThreadsArtifact(
+  sessionId,
+  { url = DEFAULT_TALKMAP_BRIDGE_URL, fetchImpl = globalThis.fetch } = {},
+) {
+  const res = await fetchImpl(
+    `${trimSlash(url)}/api/v1/sessions/${encodeURIComponent(sessionId)}.threads`,
+    { method: 'GET', cache: 'no-store' },
+  );
+  if (!res.ok) {
+    throw new Error(`Could not load TalkMap session ${sessionId} (HTTP ${res.status}).`);
+  }
+  return res.json();
+}
+
 export class TalkMapLocalLiveSession {
   constructor({
     url = DEFAULT_TALKMAP_BRIDGE_URL,

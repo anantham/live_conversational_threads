@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { probeTalkMapBridge, TalkMapLocalLiveSession } from './talkMapLocalLiveSession.js';
+import {
+  fetchTalkMapThreadsArtifact,
+  listTalkMapSessions,
+  probeTalkMapBridge,
+  TalkMapLocalLiveSession,
+} from './talkMapLocalLiveSession.js';
+import { validateThreadsArtifact } from '../threadsArtifact.js';
 
 function jsonResponse(body, status = 200) {
   return {
@@ -223,5 +229,42 @@ describe('TalkMapLocalLiveSession', () => {
     expect(audioUpdates).toHaveLength(1);
     expect(audioUpdates[0].complete).toBe(true);
     expect(audioUpdates[0].segments[0].blob.size).toBe(8);
+  });
+
+  it('lists TalkMap Mac sessions and fetches valid .threads v2 artifacts with provenance metadata', async () => {
+    const sampleArtifact = {
+      format: 'lct.threads',
+      format_version: 2,
+      edge_schema: { version: 1, directed: true, endpoint_space: 'graph_data.id' },
+      edges: [],
+      utterances: [{ id: 'u-1', speaker: 'Me', text: 'Hello world', start_ms: 0, end_ms: 1000 }],
+      graph_data: [{ id: 't-1', node_name: 'Greeting', summary: 'Quick hello.' }],
+      conversation_threads: [{ id: 't-1', title: 'Greeting', steps: [{ moment_id: 't-1', evidence_utterance_ids: ['u-1'] }], returns: [] }],
+      metadata: {
+        source: 'talkmap_mac',
+        stt_model: 'Apple SpeechAnalyzer (on-device, en_US)',
+        llm_model: 'gemma4:latest',
+        prompt: 'You are the TalkMap (LCT) intelligence engine.',
+      },
+    };
+    const fetchImpl = vi.fn(async url => {
+      if (url.endsWith('/api/v1/sessions')) {
+        return jsonResponse({ sessions: [{ id: 'sess-1', title: 'Greeting', utteranceCount: 1, threadCount: 1, llmModel: 'gemma4:latest' }] });
+      }
+      if (url.endsWith('/api/v1/sessions/sess-1.threads')) {
+        return jsonResponse(sampleArtifact);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const sessions = await listTalkMapSessions({ fetchImpl });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].llmModel).toBe('gemma4:latest');
+
+    const artifact = await fetchTalkMapThreadsArtifact('sess-1', { fetchImpl });
+    const validated = validateThreadsArtifact(artifact);
+    expect(validated.metadata.stt_model).toContain('SpeechAnalyzer');
+    expect(validated.metadata.llm_model).toBe('gemma4:latest');
+    expect(validated.metadata.prompt).toContain('TalkMap');
   });
 });
