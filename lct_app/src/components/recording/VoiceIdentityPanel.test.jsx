@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import PropTypes from 'prop-types';
+import { afterEach, expect, it, vi } from 'vitest';
+import VoiceIdentityPanel from './VoiceIdentityPanel.jsx';
+import { readQualifiedVoiceSamples } from '../../services/cloud/voiceIdentity.js';
+import { TAILNET_POLICY } from '../../services/tailnetEndpoint.js';
+import { useVoiceIdentity } from '../../hooks/useVoiceIdentity.js';
+
+const token = 'synthetic-test-credential';
+const origin = `https://test-machine.${TAILNET_POLICY.tailnet}`;
+const sample = { model_id: 'wespeaker-256', embedding: [1, ...Array(255).fill(0)], solo_seconds: 5, cohesion: 0.8 };
+const transcript = { finalTokens: [{ speaker: 'tracker-1:2', text: 'A sample turn' }] };
+
+function Harness() {
+  const [speakerNames, setNames] = useState({});
+  return <VoiceIdentityPanel recordingId="test-conversation" speakerNames={speakerNames}
+    transcript={transcript} samples={{ 'tracker-1:2': sample }}
+    onRename={(speaker, name) => setNames({ [speaker]: name })} />;
+}
+
+let host, root;
+async function mount(component = <Harness />) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root.render(component));
+  if (host.querySelector('details')) host.querySelector('details').open = true;
+}
+const button = pattern => [...host.querySelectorAll('button')].find(node => pattern.test(node.textContent));
+const click = async node => {
+  expect(node).toBeTruthy();
+  await act(async () => node.click());
+};
+async function input(type, value) {
+  const element = host.querySelector(`input[type="${type}"]`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+afterEach(async () => { if (root) await act(async () => root.unmount()); host?.remove(); vi.unstubAllGlobals(); });
+
+it('only matches on request, locally accepts a suggestion, and separately saves or revokes', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ matches: [{ contact_id: 'test-contact', display_name: 'Example Speaker', similarity: 0.88 }] }))
+    .mockResolvedValueOnce(Response.json({ detail: 'voice_differs' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ sample_id: 'test-sample', display_name: 'Example Speaker' }))
+    .mockResolvedValueOnce(Response.json({ revoked: true }));
+  vi.stubGlobal('fetch', fetchMock);
+  await mount();
+  await input('url', origin);
+  await input('password', token);
+  expect(fetchMock).not.toHaveBeenCalled();
+  await click(button(/Check voice matches/));
+  await click(button(/Use Example Speaker/));
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][0]).toBe(`${origin}/api/voice/match`);
+  expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'error', credentials: 'omit', cache: 'no-store' });
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ model_id: sample.model_id, embedding: sample.embedding });
+  await click(button(/Save voice for Example Speaker/));
+  await click(button(/Save anyway/));
+  expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({
+    source_ref: 'test-conversation:tracker-1:2', contact_id: 'test-contact', allow_mismatch: true, confirmed: true,
+  });
+  await click(button(/Revoke saved voice sample/));
+  expect(host.textContent).toContain('Voice sample revoked.');
+  expect(fetchMock.mock.calls[3][0]).toBe(`${origin}/api/voice/revoke`);
+});
+
+it('never sends a token or sample to a different tailnet', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  await mount();
+  await input('url', 'https://unrelated.different.ts.net');
+  await input('password', token);
+  expect(button(/Check voice matches/).disabled).toBe(true);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('accepts only qualified server samples and ignores Phase 1 raw vectors', () => {
+  expect(readQualifiedVoiceSamples({
+    speaker_embeddings: { model_id: sample.model_id, speakers: { 1: sample.embedding } },
+    speaker_voice_samples: {
+      model_id: sample.model_id, speakers: {
+        1: sample, 2: { ...sample, solo_seconds: 4.99 }, 3: { ...sample, cohesion: 0.69 },
+      },
+    },
+  })).toEqual([{ ...sample, speaker: '1' }]);
+});
+
+it('does not show old or late voice samples when another recording reuses a speaker ID', async () => {
+  let collect;
+  function Probe({ id }) {
+    const voice = useVoiceIdentity(id);
+    collect = voice.collect;
+    return <output>{Object.keys(voice.samples).join(',')}</output>;
+  }
+  Probe.propTypes = { id: PropTypes.string.isRequired };
+  await mount(<Probe id="previous-recording" />);
+  await act(async () => collect('previous-recording', [{ ...sample, speaker: '1' }]));
+  expect(host.textContent).toBe('1');
+  await act(async () => root.render(<Probe id="opened-recording" />));
+  expect(host.textContent).toBe('');
+  await act(async () => collect('previous-recording', [{ ...sample, speaker: '1' }]));
+  expect(host.textContent).toBe('');
+  await act(async () => collect('opened-recording', [{ ...sample, speaker: '1' }]));
+  expect(host.textContent).toBe('1');
+});

@@ -21,6 +21,7 @@ import { importAudioSeconds, importFileType } from './audioImportFile.js';
 import { lengthText, MAX_IMPORT_SECONDS } from './importEngines.js';
 import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
+import { readQualifiedVoiceSamples } from './voiceIdentity.js';
 
 export { isAllowedTailnetUrl };
 export const DEFAULT_M5_TAILNET_URL = DEFAULT_TAILNET_STT_URL;
@@ -235,7 +236,7 @@ export function parseM5Segments(payload, { diarizationRequested = false } = {}) 
 
 export class M5TailnetFileSession {
   constructor({ url = DEFAULT_M5_TAILNET_URL, token = '', diarize = true, onStage, onAudio, onTranscript,
-    readSeconds = importAudioSeconds } = {}) {
+    onVoiceSamples, readSeconds = importAudioSeconds } = {}) {
     Object.assign(this, {
       url: typeof url === 'string' && url.trim() ? (normalizeTailnetUrl(url) || url.trim()) : DEFAULT_M5_TAILNET_URL,
       token: typeof token === 'string' ? token.trim() : '',
@@ -243,6 +244,7 @@ export class M5TailnetFileSession {
       onStage,
       onAudio,
       onTranscript,
+      onVoiceSamples,
       readSeconds,
     });
     this.controller = new AbortController();
@@ -279,7 +281,10 @@ export class M5TailnetFileSession {
       const form = new FormData();
       form.append('file', upload, upload.name || 'audio.wav');
       form.append('response_format', 'verbose_json');
-      if (this.diarize) form.append('diarize', 'true');
+      if (this.diarize) {
+        form.append('diarize', 'true');
+        if (this.onVoiceSamples) form.append('include_voice_samples', 'true');
+      }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       // One request controller, so the deadline covers the reply body as well as the upload.
       const request = new AbortController();
@@ -333,6 +338,10 @@ export class M5TailnetFileSession {
         ...(diarization.length ? { diarization } : {}),
       };
       this.onTranscript?.(transcript);
+      if (this.onVoiceSamples && !signal.aborted) {
+        const visibleSpeakers = new Set(finalTokens.map(token => token.speaker));
+        this.onVoiceSamples(readQualifiedVoiceSamples(payload).filter(sample => visibleSpeakers.has(sample.speaker)));
+      }
       this.onStage?.({ stage: 'stopped', message: 'Transcript ready (M5 Tailnet).', startedAt: Date.now() });
       return transcript;
     } catch (error) {

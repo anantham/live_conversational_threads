@@ -10,10 +10,10 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fixture = vi.hoisted(() => ({ sessions: [], restored: null, epistemic: [], verify: [] }));
+const fixture = vi.hoisted(() => ({ sessions: [], restored: null, epistemic: [], verify: [], saved: [] }));
 // The same peripheral stand-ins as SitesNewConversation.test.jsx.
 vi.mock('../components/recording/ConversationServiceStatus.jsx', () => ({ default: () => <div aria-label="Service status" /> }));
-vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async () => {} }));
+vi.mock('../services/cloud/localConversationStore.js', () => ({ readLocalConversation: async () => fixture.restored, saveLocalConversation: async record => { fixture.saved.push(record); } }));
 vi.mock('../components/MinimalGraph.jsx', () => ({ default: ({ graphData }) => <div aria-label="Rendered graph">{graphData.map(n => <span key={n.id}>{n.node_name}</span>)}</div> }));
 vi.mock('../services/cloud/recordingSession.js', () => ({ RecordingSession: class {
   constructor(callbacks) { this.callbacks = callbacks; fixture.sessions.push(this); }
@@ -51,7 +51,7 @@ const dialogMethods = Object.fromEntries(['showModal', 'close'].map(name => [nam
 let root, container;
 
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.epistemic = []; fixture.verify = [];
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true; fixture.sessions = []; fixture.epistemic = []; fixture.verify = []; fixture.saved = [];
   localStorage.clear();
   // A conversation saved on this device: its transcript is no longer growing, and its map has 2 unverified claims.
   const bundle = createRecordingThreads({ recordingId: restoredId, startedAt: 1, finalTokens: transcript.finalTokens, complete: true, graph: { metadata: { conversation_title: 'Synthetic' }, nodes: [
@@ -177,6 +177,53 @@ describe.each([['act', true], ['no-act', false]])('Sites live checks on a saved 
     await press('Collapse transcript');
     expect(pill('Hide checks and pins')).toBeDefined();
     expect(box()).toMatch(/bottom-full/);
+  });
+
+  // The map of a recording in progress is marked complete once the recording is: what Stop does.
+  it('keeps the findings on the page and on the device when the map is completed', async () => {
+    const view = page(useAct);
+    fixture.restored.audio = { complete: true, segments: [] };
+    fixture.restored.map = { ...fixture.restored.map, transcription_complete: false, epistemic: { ...fixture.restored.map.epistemic, factual_claims: [{ ...claims(1)[0], external_verification: { status: 'supported' } }] }, audit_signals: [{ id: 'synthetic-signal' }] };
+    await view.mount();
+    await view.settle(300);
+    const { map } = fixture.saved.at(-1);
+    expect(map.transcription_complete).toBe(true);
+    expect(map.epistemic.factual_claims[0].external_verification.status).toBe('supported');
+    expect(map.audit_signals).toEqual([{ id: 'synthetic-signal' }]);
+    expect(pill('Fact-check').textContent).toBe('Fact-check· 1');
+    // The download is made from the same map.
+    expect(JSON.parse(container.querySelector('#recording-map-json').value).epistemic).toEqual(map.epistemic);
+    expect(fixture.epistemic).toHaveLength(0); // and nothing was paid for again
+  });
+
+  it('analyses a regenerated map again, and gives its claims the checks already paid for', async () => {
+    const regenerated = createRecordingThreads({ recordingId: restoredId, startedAt: 1, finalTokens: transcript.finalTokens, complete: false, graph: { metadata: { conversation_title: 'Synthetic' }, nodes: [
+      { id: 'synthetic-moment', semantic_level: 1, semantic_type: 'chunk', node_name: 'Another moment', source_ref: { utterance_ids: ['utterance-0001'] }, source_excerpt: 'Hello there.' }], edges: [] } }).bundle;
+    const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+    vi.stubGlobal('fetch', vi.fn(async path => (path === '/api/cloud/map/status' ? json({ available: true, personal: true, audience: 'public', providers: {} })
+      : path === '/api/cloud/map/generate' ? json({ request_id: '00000000-0000-4000-8000-000000000001', backend: 'openrouter', model: 'fixture/model', artifact: regenerated })
+        : json({ enabled: false, configured: false }))));
+    const view = page(useAct), analysis = { cruxes: [], normative_assumptions: [], analyzed_at: '2026-01-02T00:00:00.000Z' };
+    await view.mount();
+    await view.click('Contradictions');
+    await view.click('Fact-check');
+    const answer = n => view.settleAfter(() => fixture.epistemic[n].resolve({ bundle: { ...fixture.epistemic[n].args.bundle, epistemic: { ...analysis, factual_claims: claims(2) } } }));
+    await answer(0);
+    await view.settle(200);
+    expect(fixture.verify).toHaveLength(2);
+    // A finished recording asks for each map (tests/intent/map-words-permission.md): without the tick nothing is sent.
+    const generate = [...container.querySelectorAll('button')].find(b => b.textContent === 'Generate another map');
+    expect(generate.disabled).toBe(true);
+    await view.settleAfter(() => [...container.querySelectorAll('label')].find(l => l.textContent.includes('I have permission')).querySelector('input').click());
+    await view.settleAfter(() => generate.click());
+    await view.settle(200);
+    expect(fixture.epistemic).toHaveLength(2);
+    expect(fixture.epistemic[1].args.bundle.graph_data[0].node_name).toBe('Another moment');
+    await answer(1);
+    await view.settle(200);
+    expect(fixture.verify).toHaveLength(2); // not paid for twice
+    expect(pill('Fact-check').textContent).toBe('Fact-check· 2');
+    expect(fixture.epistemic).toHaveLength(2); // and it settles
   });
 
   it('does not retry or fact-check after a failing fallacy-only analysis while only fallacy checks are on', async () => {

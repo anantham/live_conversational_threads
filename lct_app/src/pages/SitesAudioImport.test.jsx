@@ -751,6 +751,34 @@ describe('imports without Soniox, up to 4 hours', () => {
     expect(container.textContent).not.toContain('Re-transcribe');
   });
 
+  it('prepares a voice sample only after opt-in and keeps it out of the archive', async () => {
+    const oldFetch = fetch;
+    const upload = vi.fn();
+    const health = new URL('/health', DEFAULT_M5_TAILNET_URL).href;
+    vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+      if (url === health) return response({ status: 'healthy', engine: 'fluidaudio-parakeet' });
+      if (url !== DEFAULT_M5_TAILNET_URL) return oldFetch(url, options);
+      upload(options.body);
+      return response({
+        segments: [{ start: 0, end: 6, speaker: '1', text: 'Gardens need water.' }],
+        speaker_voice_samples: { model_id: 'wespeaker-256', speakers: {
+          1: { embedding: [1, ...Array(255).fill(0)], solo_seconds: 5, cohesion: 0.8 },
+        } },
+      });
+    }));
+    await mount('/import-audio', speechRuntime(['m5_tailnet']));
+    await choose(); await permit();
+    const consent = [...container.querySelectorAll('label')].find(label => label.textContent.includes('permission to prepare voice samples'));
+    await act(async () => consent.querySelector('input').click());
+    await act(async () => submit().click());
+    await flushArchive();
+    expect(upload.mock.calls[0][0].get('include_voice_samples')).toBe('true');
+    expect(container.textContent).toContain('Voice profiles');
+    expect(fixture.writes.some(({ snapshot }) => snapshot.transcript?.finalTokens?.length)).toBe(true);
+    expect(JSON.stringify(fixture.writes)).not.toContain('wespeaker-256');
+    expect(fetch.mock.calls.some(([url]) => String(url).includes('/api/voice/'))).toBe(false);
+  });
+
   it('reads only what it needs before Start, and waits for it', async () => {
     let answer;
     vi.stubGlobal('Audio', class { addEventListener(type, listener) { if (type === 'loadedmetadata') answer = listener; } removeEventListener() {} removeAttribute() {} load() {} get duration() { return 60; } });

@@ -267,4 +267,65 @@ describe('TalkMapLocalLiveSession', () => {
     expect(validated.metadata.llm_model).toBe('gemma4:latest');
     expect(validated.metadata.prompt).toContain('TalkMap');
   });
+
+  it('requests include_voice_samples on M5 FluidAudio and forwards qualified WeSpeaker embeddings with Remote: speaker labels', async () => {
+    const fakeWav = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0])], { type: 'audio/wav' });
+    const embedding = Array.from({ length: 256 }, (_, idx) => (idx % 5) * 0.1);
+    const collectedSamples = [];
+    let sentIncludeVoiceSamples = null;
+
+    const fetchImpl = vi.fn(async (url, opts) => {
+      if (url.endsWith('/api/v1/session/start')) {
+        return jsonResponse({ isRecording: true, elapsedMs: 0, finalTokens: [], partialTokens: [], remoteSliceCount: 0, hasAudio: false });
+      }
+      if (url.endsWith('/api/v1/session/stop')) {
+        return jsonResponse({
+          isRecording: false,
+          elapsedMs: 6500,
+          finalTokens: [{ text: 'Fallback', speaker: 'Remote', startMs: 1000, endMs: 5000 }],
+          partialTokens: [],
+          remoteSliceCount: 1,
+          hasAudio: false,
+        });
+      }
+      if (url.endsWith('/api/v1/session/remote-slices/0')) {
+        return { ok: true, status: 200, blob: async () => fakeWav };
+      }
+      if (url === 'https://m5.tailnet.ts.net/v1/audio/transcriptions') {
+        sentIncludeVoiceSamples = opts.body.get('include_voice_samples');
+        return jsonResponse({
+          segments: [{ start: 1.0, end: 5.5, text: 'Hi from Priya', speaker: 'SPEAKER_00' }],
+          speaker_voice_samples: {
+            model_id: 'wespeaker-256',
+            speakers: {
+              SPEAKER_00: { embedding, solo_seconds: 6.2, cohesion: 0.91 },
+              SPEAKER_99: { embedding, solo_seconds: 6.0, cohesion: 0.88 },
+            },
+          },
+        });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    const session = new TalkMapLocalLiveSession({
+      m5Url: 'https://m5.tailnet.ts.net/v1/audio/transcriptions',
+      m5Token: 'secret-m5',
+      pollMs: 60_000,
+      fetchImpl,
+      onVoiceSamples: samples => collectedSamples.push(...samples),
+    });
+
+    await session.start();
+    await session.stop();
+
+    expect(sentIncludeVoiceSamples).toBe('true');
+    expect(collectedSamples).toHaveLength(1);
+    expect(collectedSamples[0]).toEqual({
+      speaker: 'Remote: SPEAKER_00',
+      model_id: 'wespeaker-256',
+      embedding,
+      solo_seconds: 6.2,
+      cohesion: 0.91,
+    });
+  });
 });

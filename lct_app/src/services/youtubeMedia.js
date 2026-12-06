@@ -1,3 +1,5 @@
+import { normalizeSpeakerId } from "./speakerDisplay";
+
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
 export function youtubeVideoId(raw) {
@@ -60,8 +62,9 @@ export function nodeVideoPassages(node, nodes = [], utterances = []) {
 
 export function renameArtifactSpeaker(bundle, speakerId, name) {
   const label = String(name || "").trim().slice(0, 80);
-  if (!speakerId || !label) return bundle;
-  const renamed = (value) => value?.speaker_id === speakerId
+  const id = normalizeSpeakerId(speakerId);
+  if (!id || !label) return bundle;
+  const renamed = (value) => value && normalizeSpeakerId(value.speaker_id) === id
     ? { ...value, speaker_name: label, speaker_display: label, speaker_source: "human_review" } : value;
   const utterances = (bundle.utterances || []).map(renamed);
   return {

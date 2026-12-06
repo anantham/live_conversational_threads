@@ -12,14 +12,17 @@ function integer(value, minimum, maximum) {
   return typeof value === 'string' && /^\d{1,4}$/.test(value) && Number(value) >= minimum && Number(value) <= maximum ? Number(value) : null;
 }
 
+const DEFAULT_PERSONAL_MAX_SESSION_SECONDS = 3600;
+
 export function sonioxPolicy(env) {
   const maxSessions = integer(env.LCT_SONIOX_MAX_SESSIONS, 1, 200);
   const maxSessionSeconds = integer(env.LCT_SONIOX_MAX_SESSION_SECONDS, 15, 900);
+  const personalMaxSessionSeconds = integer(env.LCT_SONIOX_PERSONAL_MAX_SESSION_SECONDS, 15, 3600) ?? DEFAULT_PERSONAL_MAX_SESSION_SECONDS;
   const audience = ['public', 'authenticated'].includes(env.LCT_SONIOX_AUDIENCE) ? env.LCT_SONIOX_AUDIENCE : null;
   const key = typeof env.SONIOX_API_KEY === 'string' ? env.SONIOX_API_KEY.trim() : '';
   const configured = Boolean(maxSessions && maxSessionSeconds && audience && key && key.length <= 4096 && env.DB?.prepare);
   return { enabled: env.LCT_SONIOX_ENABLED === 'true' && env.LCT_SONIOX_PROJECT_BUDGET_CONFIRMED === 'true' && configured,
-    configured, audience, maxSessions, maxSessionSeconds, startExpirySeconds: 60, maxConcurrent: 2, mintIntervalMs: 10_000 };
+    configured, audience, maxSessions, maxSessionSeconds, personalMaxSessionSeconds, startExpirySeconds: 60, maxConcurrent: 2, mintIntervalMs: 10_000 };
 }
 
 export async function readSonioxJSON(response, signal) {

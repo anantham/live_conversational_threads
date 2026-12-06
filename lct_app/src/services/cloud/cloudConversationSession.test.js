@@ -67,6 +67,10 @@ describe('cloud conversation continuity', () => {
       expect(f.onTranscript.mock.lastCall[0].finalText).toBe('Keep the first segment.\nContinue here.');
       await f.session.stop();
       expect(f.onAudio.mock.lastCall[0].segments).toHaveLength(2);
+      // Each stretch carries the offset its words got: here the last word of the first stretch ended at 500 ms.
+      const { segments } = f.onAudio.mock.lastCall[0], words = f.onTranscript.mock.lastCall[0].finalTokens;
+      expect(segments.map(segment => segment.offsetMs)).toEqual([0, words.at(-1).startMs - 100]);
+      expect(segments[1].offsetMs).toBeGreaterThanOrEqual(500);
     } finally {
       f.session.cancel();
     }
@@ -184,5 +188,36 @@ describe('open microphone for the level display', () => {
     expect(onMicStream.mock.calls.at(-1)[0]).toBeTruthy();
     f.session.cancel();
     expect(onMicStream).toHaveBeenLastCalledWith(null);
+  });
+
+  // tests/intent/recording-says-its-limit.md
+  it('what is left stands still while paused, goes on after Resume, and the limit is said at the end', async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    expect(f.session.remainingMs()).toBeNull();
+    await f.session.start({ transcribe: false, maxSessionSeconds: 60 });
+    await vi.advanceTimersByTimeAsync(20000); await f.session.pause();
+    await vi.advanceTimersByTimeAsync(500000);
+    expect(f.session.remainingMs()).toBe(40000);
+    await f.session.resume();
+    expect(f.session.remainingMs()).toBe(40000);
+    await vi.advanceTimersByTimeAsync(40000);
+    expect(f.onStage.mock.lastCall[0]).toMatchObject({ stage: 'stopped', limit: 'time' });
+  });
+  it('a sleep does not use up the time: what is shown can be resumed', async () => {
+    const f = setup();
+    await f.session.start({ transcribe: false, maxSessionSeconds: 60 });
+    const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 600000);
+    await f.session.pause(); expect(f.session.remainingMs()).toBeGreaterThan(50000);
+    await f.session.resume(); vi.restoreAllMocks();
+    expect(f.session.state).toBe('recording'); f.session.cancel();
+  });
+  it('Resume with nothing left ends it and says that nothing was added', async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    await f.session.start({ transcribe: false, maxSessionSeconds: 60 });
+    await vi.advanceTimersByTimeAsync(59500); await f.session.pause(); await f.session.resume();
+    expect(f.recorders).toHaveLength(1);
+    expect(f.onStage.mock.lastCall[0]).toMatchObject({ stage: 'stopped', limit: 'time', message: 'Too little of the time limit was left, so this recording was not resumed. Nothing more was recorded.' });
   });
 });

@@ -9,6 +9,7 @@ import { useImportPrivateFiles } from '../hooks/useImportPrivateFiles.js';
 import { createRecordingTranscript } from '../services/cloud/recordingTranscript.js';
 import ConversationNavigation, { CloseConversationTools } from '../components/recording/ConversationNavigation.jsx';
 import ConversationTranscriptPanel from '../components/recording/ConversationTranscriptPanel.jsx';
+import VoiceIdentityPanel, { VoiceSampleConsent } from '../components/recording/VoiceIdentityPanel.jsx';
 import LiveConversationGraph from '../components/recording/LiveConversationGraph.jsx';
 import RecordingAudioFiles from '../components/recording/RecordingAudioFiles.jsx';
 import RecordingTranscriptFiles from '../components/recording/RecordingTranscriptFiles.jsx';
@@ -20,8 +21,9 @@ const button = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-l
 
 export default function SitesAudioImport() {
   const flow = useAudioImport();
-  const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
-  const { archive, recording, audio, transcript, map, activity, busy } = flow;
+  const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [locate, setLocate] = useState(null), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
+  const { archive, recording, audio, transcript, map, activity, busy, voiceIdentity, speakerNames, renameSpeaker } = flow;
+  useEffect(() => setLocate(null), [recording?.id]); // a passage of one file is not a passage of the next
   const privateFiles = useImportPrivateFiles(busy || generating);
   // Every party that may receive the recording, in the order they are tried. A provider that passes the audio on
   // (OpenRouter Audio) names where it passes it.
@@ -64,7 +66,7 @@ export default function SitesAudioImport() {
           <h2 className="text-xl font-semibold">Import audio</h2>
           <p className="text-sm leading-6 text-slate-600">Turn an MP3, WAV or M4A file into a transcript and connected threads.</p>
           <label className="block text-sm font-medium" htmlFor="audio-import-file">Audio file</label>
-          <input id="audio-import-file" type="file" accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4" className="block w-full min-w-0 text-sm file:mr-3 file:min-h-11 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3" disabled={busy} onChange={event => { flow.setFile(event.target.files?.[0] || null); flow.setConsent(false); }} />
+          <input id="audio-import-file" type="file" accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4" className="block w-full min-w-0 text-sm file:mr-3 file:min-h-11 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3" disabled={busy} onChange={event => { flow.setFile(event.target.files?.[0] || null); flow.setConsent(false); voiceIdentity?.setEnabled(false); }} />
           <p className="text-sm text-slate-600">An MP3, WAV or M4A file of up to 4 hours and 512 MiB on the M5 speech server. OpenAI, Gemini and OpenRouter take smaller files; what they cannot take is said here before anything is sent. Keep this tab open while processing.</p>
           {flow.fileCheck?.error && <p role="alert" className="text-sm text-rose-800">{flow.fileCheck.error}</p>}
           {flow.file && flow.fileCheck && !flow.fileCheck.error && !flow.fileCheck.ready && <p role="status" className="text-sm">Reading the file’s length on this device…</p>}
@@ -84,6 +86,8 @@ export default function SitesAudioImport() {
               ? `I have permission to send this audio to ${speechRecipients} for transcription and its transcript to ${flow.mapRoutes.map(({ backend }) => MAP_PROVIDERS[backend].recipient).join(', ')} in the configured order as needed to create threads.`
               : `I have permission to send this audio to ${speechRecipients} for transcription and its transcript to ${MAP_PROVIDERS[flow.backend].recipient} to create threads.`}
           </label>
+          {voiceIdentity && flow.speechProviders.includes('m5_tailnet') && <VoiceSampleConsent
+            checked={voiceIdentity.enabled} onChange={voiceIdentity.setEnabled} disabled={!flow.file || busy} />}
           <p className="text-xs leading-5 text-slate-500">{archive.preference === 'local' ? 'Audio, transcript and threads save in this browser. Nothing is published automatically.' : 'Ephemeral mode: download your files before closing this tab.'}</p>
           {archive.preference === 'local' && flow.file && flow.file.size <= MAX_HASH_BYTES && (
             <label className="flex items-center gap-2 text-xs text-slate-600">
@@ -97,12 +101,16 @@ export default function SitesAudioImport() {
         </form>
       </div>}
       {recording && <>
-        {map ? <LiveConversationGraph bundle={map} transcriptVisible={!minimized} onConfigure={() => setPanel('map')} recording /> :
+        {map ? <LiveConversationGraph bundle={map} transcriptVisible={!minimized} onConfigure={() => setPanel('map')} recording audio={audio}
+          onShowInTranscript={passage => { setMinimized(false); setLocate({ ...passage, key: Date.now() }); }} /> :
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center" aria-label="Imported conversation graph">
             {busy && artifact?.source && <button className="mt-3 min-h-11 px-3 text-xs underline" onClick={() => setPanel('map')}>Set up live map</button>}
             {!busy && <p className="text-xs text-slate-500">No thread map is saved. {(audio || artifact) && 'Your available audio and transcript are in Files & export.'}</p>}
           </div>}
-        <ConversationTranscriptPanel transcript={transcript} status={busy ? 'Importing' : artifact?.source?.complete ? 'Finished' : 'Partial'} minimized={minimized} onMinimize={() => { setMinimized(value => !value); setFullscreen(false); }} fullscreen={fullscreen} onFullscreen={() => setFullscreen(value => !value)} />
+        <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker}
+          locate={locate} status={busy ? 'Importing' : artifact?.source?.complete ? 'Finished' : 'Partial'} minimized={minimized} onMinimize={() => { setMinimized(value => !value); setFullscreen(false); }} fullscreen={fullscreen} onFullscreen={() => setFullscreen(value => !value)} />
+        {voiceIdentity && !busy && <VoiceIdentityPanel key={recording.id} recordingId={recording.id}
+          samples={voiceIdentity.samples} transcript={transcript} speakerNames={speakerNames} onRename={renameSpeaker} />}
       </>}
       <aside hidden={!panel} aria-label="Import tools" className="absolute right-3 top-3 z-40 max-h-[calc(100%-1.5rem)] w-[28rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-lg">
         <CloseConversationTools onClose={() => setPanel(null)} />
@@ -110,7 +118,7 @@ export default function SitesAudioImport() {
         <div hidden={panel !== 'settings'}><h2 className="pt-12 text-lg font-medium">Settings</h2><fieldset disabled={busy || generating}><ConversationStorageSettings preference={archive.preference} onChange={archive.choose} error={archive.preferenceError} /></fieldset><ConversationStorageStatus status={archive.status} preference={recording?.retention || archive.preference} onRetry={archive.retry} /></div>
         <div hidden={panel !== 'map'}>
           {!artifact?.source && <p className="pt-12 text-sm text-slate-600">Threads appear after your transcript is ready.</p>}
-          {artifact?.source && <RecordingConversationMap localOnly={!privateFiles.ready} source={artifact.source} savedBundle={map} retention={recording.retention} backend={flow.backend} onBackendChange={flow.setBackend} privateEnabled={privateFiles.ready} saving={activity?.stage === 'mapping' || privateFiles.saving} recordingBusy={busy} liveActive={['transcribing', 'finalizing'].includes(activity?.stage)} onMapAttempt={flow.claimLiveMap} stopSignal={flow.mapStopSignal} onGeneratingChange={setGenerating} onMapStatusChange={setMapError} onMapChange={flow.mapReady} onPrivateSave={privateFiles.save} />}
+          {artifact?.source && <RecordingConversationMap hasAudio localOnly={!privateFiles.ready} source={artifact.source} savedBundle={map} retention={recording.retention} backend={flow.backend} onBackendChange={flow.setBackend} privateEnabled={privateFiles.ready} saving={activity?.stage === 'mapping' || privateFiles.saving} recordingBusy={busy} liveActive={['transcribing', 'finalizing'].includes(activity?.stage)} onMapAttempt={flow.claimLiveMap} stopSignal={flow.mapStopSignal} onGeneratingChange={setGenerating} onMapStatusChange={setMapError} onMapChange={flow.mapReady} onPrivateSave={privateFiles.save} />}
         </div>
         <div hidden={panel !== 'files'}>
           <RecordingAudioFiles localOnly={!privateFiles.ready} retention={recording?.retention} audio={audio} recordingId={recording?.id} privateEnabled={privateFiles.ready} busy={busy || generating || privateFiles.saving} onPrivateSave={privateFiles.save} />

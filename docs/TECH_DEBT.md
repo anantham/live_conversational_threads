@@ -602,3 +602,7 @@ thin executable for the HTTP wiring, with an XCTest target for the library.
 ### 2026-11-29 — Landscape canvas
 
 `lct_app/src/components/threads/SpatialLandscapeCanvas.jsx` is 929 lines: navigation and paging state, the header, the lens preview, the boundary menu and the card itself. The card is the natural split (a `LandscapeCard` component with its own hover, focus and key-line state); the lens preview and the boundary menu are already self-contained functions.
+
+### 2026-11-30 — Recording page
+
+`lct_app/src/pages/SitesNewConversation.jsx` is 885 lines (720 before pause and resume): setup checks, starting, resuming and finishing, live checks, pins, saving and the whole layout. The natural split is a `useRecordingController` hook for everything between a press and a session (`pressStart` to `begin`, `claim`, `taking`, `savedWork`), which is also where the hard rules are.

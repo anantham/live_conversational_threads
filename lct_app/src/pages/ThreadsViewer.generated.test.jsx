@@ -13,7 +13,7 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useParams: () =
   : { generatedMapId: context.generatedMapId, remember: false } }) }));
 vi.mock('../services/dataProvider', () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock('../hooks/useMediaQuery', () => ({ COMPACT_VIEWER_QUERY: 'fixture-compact', useMediaQuery: () => context.compact }));
-vi.mock('../services/threadsLibraryStore', () => ({ rememberThreadsArtifact: async bundle => { context.local = bundle; return { id: 'fixture-generated' }; },
+vi.mock('../services/threadsLibraryStore', () => ({ openThreadsArtifact: async bundle => { context.local = bundle; return { outcome: 'new', edited: false, record: { id: 'fixture-generated', bundle } }; }, rememberThreadsArtifact: async bundle => { context.local = bundle; return { id: 'fixture-generated' }; },
   getThreadsLibraryRecord: () => { throw new Error('No stored source should be read'); }, getThreadsLibraryRecordByDriveFileId: () => { throw new Error('No Drive source should be read'); } }));
 vi.mock('../components/MinimalGraph', () => ({ default: ({ graphData, diagnosticsEnabled }) => {
   const palette = buildSpeakerColorMapForNodes(graphData), ownership = buildSpeakerOwnershipMapForNodes(graphData);
@@ -49,7 +49,7 @@ it.each([false, true])('opens the actual generated source in Graph/Discussion wi
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   await act(async () => root.render(<StrictMode><ThreadsViewer /></StrictMode>));
   expect(host.textContent).toContain('Synthetic generated moment');
-  expect(host.textContent).toContain('Generated map · kept in this view · not saved');
+  expect(host.textContent).toContain('Map copy · kept in this view · not saved');
   await switchView('Graph');
   expect(host.querySelector('[data-testid="graph"]').dataset.diagnostics).toBe('false');
   const graphColor = host.querySelector('[data-node-id="fixture-moment"]').style.background;

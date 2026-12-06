@@ -3,6 +3,7 @@ import { selectYouTubeRef } from "./youtubeMedia";
 import { buildMediaSeekUrl, selectMediaRef } from "./mediaSeek";
 
 import {
+  artifactFingerprint,
   buildThreadsLibraryRecord,
   flattenThreadsGraph,
   validateThreadsArtifact,
@@ -60,6 +61,22 @@ describe("threads artifact contract", () => {
     expect(selectMediaRef(bundle.media_refs)).toBeNull();
     expect(buildMediaSeekUrl(ref, 10)).toBeNull();
   });
+  it.each([["sourceName"], ["driveFileId"]])("takes %s from this save, else from what is stored, else (nothing stored) from the fallback", (key) => {
+    const from = (given, existing, fallbackSource) =>
+      buildThreadsLibraryRecord(artifact(), { [key]: given, existing: existing === null ? null : { [key]: existing }, fallbackSource: fallbackSource && { [key]: fallbackSource } })[key];
+    expect(from("given", "stored", "opened")).toBe("given");
+    expect(from("", "stored", "opened")).toBe("stored");
+    expect(from("", null, "opened")).toBe("opened");
+    expect(from("", "", "opened") || "").toBe(""); // stored without one: the fallback belongs to the copy before it
+    expect(from("", null, undefined) || "").toBe("");
+  });
+
+  it("never mixes the fallback into a stored copy that came from elsewhere", () => {
+    const fallbackSource = { sourceName: "drive.threads", driveFileId: "drive-file" };
+    const record = buildThreadsLibraryRecord(artifact(), { existing: { sourceName: "local.threads" }, fallbackSource });
+    expect([record.sourceName, record.driveFileId]).toEqual(["local.threads", undefined]);
+  });
+
   it("flattens flat and chunked graph data without dropping nodes", () => {
     expect(flattenThreadsGraph(artifact().graph_data)).toHaveLength(2);
     expect(
@@ -162,5 +179,23 @@ describe("threads artifact contract", () => {
     expect(record.driveFileId).toBe("abc_DEF-1234");
     expect(record).not.toHaveProperty("accessToken");
     expect(record).not.toHaveProperty("refreshToken");
+  });
+
+  it("keeps what a copy stands for through an edit, and the place of a second copy", () => {
+    const first = buildThreadsLibraryRecord(artifact(), { recordId: "other~2", baseId: "other", copy: 2, versions: ["a"] });
+    expect(first).toMatchObject({ id: "other~2", baseId: "other", copy: 2, versions: ["a"] });
+    expect(first.title).toMatch(/ \(copy 2\)$/);
+    const edited = buildThreadsLibraryRecord(artifact(), { recordId: "other~2", existing: first, versions: ["a", "b"] });
+    expect(edited).toMatchObject({ id: "other~2", baseId: "other", copy: 2, versions: ["a", "b"], title: first.title });
+  });
+});
+
+describe("artifactFingerprint", () => {
+  it("does not depend on the order of keys, or on what JSON does not keep", () => {
+    expect(artifactFingerprint({ b: [{ d: 1, c: undefined }], a: 2 })).toBe(artifactFingerprint({ a: 2, b: [{ d: 1 }] }));
+  });
+  it("tells every kind of change apart, the order of a list included", () => {
+    const maps = [{ a: [1, 2] }, { a: [2, 1] }, { a: [1, 2], b: null }, { a: ["1", 2] }, { a: [1, 3] }, { a: { 0: 1, 1: 2 } }, { b: [1, 2] }, {}];
+    expect(new Set(maps.map(artifactFingerprint)).size).toBe(maps.length);
   });
 });

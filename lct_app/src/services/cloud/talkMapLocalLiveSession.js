@@ -12,6 +12,7 @@
 //   archive, playback, and private file saving work identically to browser recordings.
 
 import { parseM5Segments } from './m5TailnetFileSession.js';
+import { readQualifiedVoiceSamples } from './voiceIdentity.js';
 
 export const DEFAULT_TALKMAP_BRIDGE_URL = 'http://127.0.0.1:8789';
 const PROBE_TIMEOUT_MS = 1200;
@@ -118,6 +119,7 @@ export class TalkMapLocalLiveSession {
     onTranscript,
     onAudio,
     onAudioChunk,
+    onVoiceSamples,
     onMetrics,
     onFailure,
   } = {}) {
@@ -127,7 +129,7 @@ export class TalkMapLocalLiveSession {
     this.m5Token = typeof m5Token === 'string' ? m5Token.trim() : '';
     this.pollMs = pollMs;
     this.fetchImpl = fetchImpl;
-    Object.assign(this, { onStage, onTranscript, onAudio, onAudioChunk, onMetrics, onFailure });
+    Object.assign(this, { onStage, onTranscript, onAudio, onAudioChunk, onVoiceSamples, onMetrics, onFailure });
 
     this.state = 'idle';
     this.pollTimer = null;
@@ -271,6 +273,9 @@ export class TalkMapLocalLiveSession {
       form.append('live_slice', 'true');
       form.append('diarize', 'true');
       form.append('session_id', this.diarizeSessionId);
+      if (this.onVoiceSamples && this.diarizeSessionId) {
+        form.append('include_voice_samples', 'true');
+      }
 
       const headers = this.m5Token ? { Authorization: `Bearer ${this.m5Token}` } : {};
       const m5Res = await this.fetchImpl(this.m5Url, {
@@ -284,13 +289,23 @@ export class TalkMapLocalLiveSession {
 
       const segments = parseM5Segments(payload);
       if (!segments.length) return;
+      const visibleSpeakers = new Set();
       for (const seg of segments) {
         const text = String(seg.text || '').trim();
         if (!text) continue;
+        if (seg.speaker) visibleSpeakers.add(seg.speaker);
         const speakerLabel = seg.speaker ? `Remote: ${seg.speaker}` : 'Remote';
         const startMs = seg.startMs != null ? sliceOffsetMs + seg.startMs : sliceOffsetMs;
         const endMs = seg.endMs != null ? sliceOffsetMs + seg.endMs : startMs;
         this.diarizedRemoteTokens.push({ text, speaker: speakerLabel, startMs, endMs });
+      }
+      if (this.onVoiceSamples) {
+        const qualified = readQualifiedVoiceSamples(payload)
+          .filter(sample => visibleSpeakers.has(sample.speaker))
+          .map(sample => ({ ...sample, speaker: `Remote: ${sample.speaker}` }));
+        if (qualified.length) {
+          this.onVoiceSamples(qualified);
+        }
       }
       if (this.lastBridgeSnapshot) {
         this._emitTranscriptIfChanged(this.lastBridgeSnapshot);

@@ -190,7 +190,7 @@ export default function MinimalLegend({ speakerColorMap, speakerDisplayNames, co
                             {speakerDisplayNames ? speakerDisplayName(speakerDisplayNames, speakerId) : speaker.display_name || speakerId}
                           </div>
                           <div className="text-[10px] text-gray-500">
-                            {speakerId}
+                            {(!speakerDisplayNames || speaker.display_name !== speakerId) && speakerId}
                             {speaker.utterance_count > 0 ? ` • ${speaker.utterance_count} turns` : ""}
                             {confirmed ? " • confirmed" : ""}
                           </div>

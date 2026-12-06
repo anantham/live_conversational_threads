@@ -342,6 +342,13 @@ actor TranscriptionService {
 // MARK: - Diarizer service (warm, persistent)
 
 actor DiarizerService {
+    struct Output {
+        let result: DiarizationResult
+        let embeddings: [String: [Float]]
+        let voiceSamples: [String: SoloVoiceSample]
+        let epoch: String?
+    }
+
     private struct Session {
         let epoch: String
         let speakers: SpeakerManager
@@ -350,6 +357,7 @@ actor DiarizerService {
 
     private let manager: DiarizerManager
     private let emptySpeakers: SpeakerManager
+    private let emptyLiveSpeakers: SpeakerManager
     private let sessionLimit = 16
     private let idleLimit: Duration = .seconds(300)
     private var sessions: [String: Session] = [:]
@@ -357,6 +365,12 @@ actor DiarizerService {
     init(manager: DiarizerManager) {
         self.manager = manager
         self.emptySpeakers = manager.speakerManager
+        var liveSpeakers = manager.speakerManager
+        // The SDK defaults allow a cosine distance of 0.84. That joined dissimilar
+        // voices across live windows, where the same speaker rarely spans the whole upload.
+        liveSpeakers.speakerThreshold = 0.55
+        liveSpeakers.embeddingThreshold = 0.4
+        self.emptyLiveSpeakers = liveSpeakers
     }
 
     /// Forget trackers nobody has used for `idleLimit`. Runs before every lookup and once a minute (see
@@ -369,8 +383,8 @@ actor DiarizerService {
     }
 
     /// Reuse the loaded models while giving each recording its own speaker state.
-    func diarize(samples: [Float], sessionId: String?, includeEmbeddings: Bool) throws
-        -> (result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)
+    func diarize(samples: [Float], sessionId: String?, includeEmbeddings: Bool, includeVoiceSamples: Bool) throws
+        -> Output
     {
         forgetIdleSessions()
         // A new session id gets a tracker only while one is free; a tracker is given up when its recording
@@ -385,7 +399,7 @@ actor DiarizerService {
             sessionId = nil
         }
         let prior = sessionId.flatMap { sessions[$0] }
-        manager.speakerManager = prior?.speakers ?? emptySpeakers
+        manager.speakerManager = prior?.speakers ?? (sessionId == nil ? emptySpeakers : emptyLiveSpeakers)
         defer { manager.speakerManager = emptySpeakers }
 
         let result = try manager.performCompleteDiarization(samples, sampleRate: 16000)
@@ -406,7 +420,10 @@ actor DiarizerService {
         // active in the whole window, divided by the frames of this one segment. The shorter the segment, the
         // higher it comes out, so a fragment outscores long clean speech: it picks a vector, it does not
         // measure how good one is.
-        guard includeEmbeddings else { return (result, nil, epoch) }
+        let voiceSamples = includeVoiceSamples ? soloVoiceSamples(audio: samples, segments: result.segments) {
+            try manager.extractSpeakerEmbedding(from: $0)
+        } : [:]
+        guard includeEmbeddings else { return Output(result: result, embeddings: [:], voiceSamples: voiceSamples, epoch: epoch) }
         var candidates: [String: TimedSpeakerSegment] = [:]
         for segment in result.segments where
             segment.embedding.count == SpeakerManager.embeddingSize && segment.embedding.allSatisfy(\.isFinite)
@@ -414,7 +431,7 @@ actor DiarizerService {
             if let prior = candidates[segment.speakerId], prior.qualityScore >= segment.qualityScore { continue }
             candidates[segment.speakerId] = segment
         }
-        return (result, candidates.mapValues(\.embedding), epoch)
+        return Output(result: result, embeddings: candidates.mapValues(\.embedding), voiceSamples: voiceSamples, epoch: epoch)
     }
 }
 
@@ -578,6 +595,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let includeEmbeddings = parts.first(where: { $0.name == "include_embeddings" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.lowercased() == "true" } ?? false
+    let includeVoiceSamples = parts.first(where: { $0.name == "include_voice_samples" })
+        .flatMap { String(bytes: $0.body, encoding: .utf8) } == "true"
     // A live recording marks each ~6 s slice. Slices begin mid-sentence, which is
     // where Parakeet drops words, so their text comes from the live-text server
     // when one is configured.
@@ -672,7 +691,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     // request concurrently. Parakeet always runs: it costs ~0.15 s for a slice and
     // is the fallback when the live-text server is busy, down or returns nothing.
     let asrBox = ResultBox<ASRResult>()
-    let diarBox = ResultBox<(result: DiarizationResult, embeddings: [String: [Float]]?, epoch: String?)?>()
+    let diarBox = ResultBox<DiarizerService.Output?>()
     let sem = DispatchSemaphore(value: 0)
     let sem2 = DispatchSemaphore(value: 0)
 
@@ -690,7 +709,10 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         Task {
             if let samples = extractAudioSamples(from: tmpURL) {
                 do {
-                    let out = try await diarService.diarize(samples: samples, sessionId: sessionId, includeEmbeddings: includeEmbeddings)
+                    let out = try await diarService.diarize(
+                        samples: samples, sessionId: sessionId, includeEmbeddings: includeEmbeddings,
+                        includeVoiceSamples: includeVoiceSamples
+                    )
                     diarBox.set(.success(out))
                 } catch {
                     log("transcribe: diarization failed: \(error) — continuing without speakers")
@@ -772,10 +794,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 
         var diarResult: DiarizationResult? = nil
         var speakerEmbMap: [String: [Float]]? = nil
+        var enrollmentSamples: [String: SoloVoiceSample] = [:]
         var trackingEpoch: String? = nil
         if case .success(let d) = diarBox.get(), let pair = d {
             diarResult = pair.result
             speakerEmbMap = pair.embeddings
+            enrollmentSamples = pair.voiceSamples
             trackingEpoch = pair.epoch
         }
 
@@ -820,6 +844,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "language": NSNull(),
             "speakers": speakersValue,
             "speaker_embeddings": embeddingsValue,
+            "speaker_voice_samples": enrollmentSamples.isEmpty ? NSNull() : [
+                "model_id": "wespeaker-256", "speakers": enrollmentSamples.mapValues(\.response),
+            ] as [String: Any],
             "diarization": diarizationValue,
             "embeddings": NSNull(),
             "_engine": engineName,

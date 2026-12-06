@@ -394,3 +394,8 @@ export function moveMobileDeck(model, state, action) {
 export function mobileDeckLevelInfo(level) {
   return LEVELS[level] || null;
 }
+
+/** What a card and its dot call the speaker; "" when nobody is known. */
+export function utteranceSpeaker(utterance) {
+  return String(utterance?.speaker_name || utterance?.speaker_display || utterance?.speaker_id || "");
+}

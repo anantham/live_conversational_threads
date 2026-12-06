@@ -11,6 +11,8 @@ import TimelineRibbon from "../components/TimelineRibbon";
 import ThreadsFileButton from "../components/threads/ThreadsFileButton";
 import DriveThreadsGate from "../components/threads/DriveThreadsGate";
 import PublicDriveThreadsGate from "../components/threads/PublicDriveThreadsGate";
+import SavedCopyChoice from "../components/threads/SavedCopyChoice";
+import GeneratedMapNotice from "../components/threads/GeneratedMapNotice";
 import ThreadsViewerHeader from "../components/threads/ThreadsViewerHeader";
 import ThreadsViewerToolbar from "../components/threads/ThreadsViewerToolbar";
 import SpatialLandscapeCanvas from "../components/threads/SpatialLandscapeCanvas";
@@ -24,6 +26,7 @@ import MobileConversationDeck from "../components/threads/MobileConversationDeck
 import YouTubeSourcePanel from "../components/threads/YouTubeSourcePanel";
 import TextSourcePanel from "../components/threads/TextSourcePanel";
 import {CardDisplayProvider,CardDisplaySettings} from "../components/threads/CardDisplaySettings";
+import {viewerMenuRow} from "../components/threads/viewerMenuRow";
 import {withThreadLanes} from "../components/threads/threadPresentation";
 import {buildMobileConversationDeck,mobileDeckStateForNode} from "../components/threads/mobileConversationDeckModel";
 import { renameArtifactSpeaker, selectYouTubeRef, validMediaSeconds } from "../services/youtubeMedia";
@@ -31,18 +34,22 @@ import { buildSpeakerColorMapForNodes } from "../components/graph/colorModes";
 import { COMPACT_VIEWER_QUERY, useMediaQuery } from "../hooks/useMediaQuery";
 import { useViewerHistory } from "../hooks/useViewerHistory";
 import { buildSpeakerDisplayNames } from "../services/speakerDisplay";
-import { useLocalConversationAudio } from "../hooks/useLocalConversationAudio";
+import { useLocalConversationPlayback } from "../hooks/useLocalConversationAudio";
+import { useSavedAudioDownload } from "../hooks/useSavedAudioDownload";
 import {
+  artifactFingerprint,
   flattenThreadsGraph,
   readThreadsFile,
   validateThreadsArtifact,
 } from "../services/threadsArtifact";
+import { readingCopy } from "../services/mapSpeakers";
 import { indexExplicitEdges } from "../services/edgeContract";
-import { readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
+import { generatedMapHasAudio, readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
 import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoundaryCorrection } from "../services/cloud/boundaryLearningStore.js";
 import { recordUserFlag } from "../services/cloud/mapAudit.js";
 import { recordQualitySnapshot } from "../services/cloud/qualityLedgerStore.js";
 import { addReactionMarker } from "../components/threads/conversationTimelineModel";
+import { viewerLensRequest } from "../services/cloud/viewerLensRequest.js";
 import { runEpistemicAnalysis } from "../services/cloud/epistemicPipeline.js";
 import { findClaimIndex, withClaimEvidence, withEpistemic } from "../services/cloud/bundleFieldMerge.js";
 import { configuredMapRoutes, MAP_PROVIDERS, verifyFactualClaim } from "../services/cloud/openRouterClient.js";
@@ -51,8 +58,14 @@ import { enrichGraphNodesWithProvenance } from "../components/graphProvenance";
 import {
   getThreadsLibraryRecord,
   getThreadsLibraryRecordByDriveFileId,
+  keepSavedArtifact,
+  openThreadsArtifact,
   rememberThreadsArtifact,
+  replaceSavedArtifact,
+  saveArtifactBeside,
 } from "../services/threadsLibraryStore";
+
+const NO_ROWS = [];
 
 /**
  * Static, LCT-backend-free viewer for a `.threads` artifact (ADR-036).
@@ -71,6 +84,12 @@ import {
  * preference persistence, utterance loading). Audio is not part of the bundle.
  */
 
+// A copy that is not what it was opened with (or it is not known what that was) counts as changed.
+const changed = ({ bundle, opened }) => artifactFingerprint(bundle) !== opened;
+// Enough of a library record to save to it again.
+const withoutBundle = (record) => ({ ...record, bundle: undefined });
+// How long to wait for this browser's library before showing a map without it.
+const LIBRARY_ANSWER_MS = 8000;
 const SHARE_LINK_ERRORS = {
   missing: "This shared map could not be found. The link may have moved or expired; ask whoever sent it for a new one.",
   refused: "The site holding this shared map did not let it be opened. Ask whoever sent the link for a downloaded copy.",
@@ -185,8 +204,15 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const hasYouTubeSource = Boolean(bundle && selectYouTubeRef(bundle));
   // A public copy can carry the same conversation id as a recording on this device; its page must not
   // play the owner's private local audio under a "visible to everyone" banner.
-  const localAudioUrl = useLocalConversationAudio(conversationId, !hasYouTubeSource && !publicId);
+  const { url: localAudioUrl, toAudio, toTranscript } = useLocalConversationPlayback(conversationId, !hasYouTubeSource && !publicId);
+  // The player reports its own time; everything else here is in the transcript's.
+  const playedTo = useCallback(seconds => setPlayheadSeconds(seconds == null ? null : toTranscript(seconds)), [toTranscript]);
+  // Downloads of the same local audio: only in the view of a map just generated from audio, and only for that
+  // conversation. Never for a public or private-cloud copy, nor for a file opened afterwards in this page.
+  const [audioConversationId, setAudioConversationId] = useState(null);
+  const savedAudio = useSavedAudioDownload(conversationId, ephemeral && conversationId === audioConversationId);
   useEffect(() => { setPlayheadSeconds(null); setAudioSeekRequest(null); }, [conversationId]);
+  const playerSeekRequest = useMemo(() => (audioSeekRequest ? { ...audioSeekRequest, seconds: toAudio(audioSeekRequest.seconds) } : null), [audioSeekRequest, toAudio]);
   const audioSeekHandled = useCallback(() => setAudioSeekRequest(null), []);
   const [readingPath, setReadingPath] = useState({threadId: null, nodeIds: []});
   const sourceSeekHandled = useCallback(() => setSourceSeek(null), []);
@@ -241,30 +267,31 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // so a save that finishes after another map was opened (or none, or the viewer was left) leaves them
   // alone. A failure then is still said, separately: that map is no longer on screen to download. Each save
   // holds the whole map, so only a map's newest save speaks for it.
-  const saveMap = useCallback((map, { saved, failed }, options) => {
+  const saveMap = useCallback((map, { saved, failed }) => {
     const shown = shownMapRef.current;
     const save = (shown.saves += 1);
-    // Where the map came from, given when it is opened. An edit's save stands in for the opening one, so it
-    // carries this too.
-    if (options) shown.source = options;
-    void rememberThreadsArtifact(map, shown.source).then((record) => {
+    // To the copy that is shown, whatever else has the same conversation id. Decided when the write runs: an edit can be
+    // queued behind the opening, or behind a save that had to go to another copy. Where the map came from is only a
+    // fallback there, for a copy that was removed meanwhile: another tab may have stored a newer file name and Drive link.
+    shown.write = rememberThreadsArtifact(map, () => (shown.copy ? { of: shown.copy, fallbackSource: shown.source }
+      : { ...shown.source, unopened: shown.file })).then((record) => {
+      shown.copy = withoutBundle(record);
+      if (shown.saves === save) shown.unsaved = false;
       if (shownMapRef.current === shown && shown.saves === save) setLibraryStatus({ state: "saved", message: saved, recordId: record.id });
     }).catch((cause) => {
       console.error("[ThreadsViewer] Could not save the map:", cause);
       if (shown.saves !== save) return;
+      shown.unsaved = true;
       if (onScreenRef.current && shownMapRef.current === shown) setLibraryStatus({ state: "error", message: failed(cause) });
       else reportLostSave(map.conversation_title || map.conversation_name || "Untitled conversation");
     });
   }, []);
 
-  const ingest = useCallback((data, {
-    sourceName = "",
-    driveFileId: sourceDriveFileId = "",
-    remember = true,
-  } = {}) => {
+  const showMap = useCallback((data) => {
     try {
       const validated = validateThreadsArtifact(data);
       replaceMap(validated);
+      setAudioConversationId(null); // only the handoff below turns it on, for its own map
       setHistorySession((value) => value + 1);
       setGraphNavigation(null);
       setGraphRevision(0);
@@ -284,17 +311,97 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       setMediaNode(null);
       setMobileMapOpen(false);
       setMobileDeckState(null);
-      if (remember && !privateMode) {
-        setLibraryStatus({ state: "saving", message: "Saving on this device…" });
-        saveMap(validated, { saved: "Saved on this device",
-          failed: (cause) => `Open, but not saved: ${String(cause?.message || cause)}` },
-        { sourceName, driveFileId: sourceDriveFileId });
-      }
     } catch (e) {
       replaceMap(null);
       setError(privateMode ? "This private conversation map cannot be displayed. Return to your files and try another copy." : String(e?.message || e));
     }
-  }, [privateMode, replaceMap, saveMap]);
+  }, [privateMode, replaceMap]);
+
+  // Opening a map that is remembered here: the library decides first, because it may hold a changed copy of it
+  // (tests/intent/reopen-keeps-edited-copy.md). `opening` counts the opens, so a late answer shows nothing.
+  const openingRef = useRef(0), driveDelivered = useRef("");
+  const [opening, setOpening] = useState(false);
+  // A version of a saved map that waits for an answer, and the one whose changed copy is shown instead of it.
+  const [versionChoice, setVersionChoice] = useState(null), [keptInstead, setKeptInstead] = useState(null);
+  const [choiceBusy, setChoiceBusy] = useState(false), [choiceError, setChoiceError] = useState("");
+  const showRecord = useCallback((record, message, source) => {
+    showMap(record.bundle);
+    shownMapRef.current.copy = withoutBundle(record);
+    shownMapRef.current.source = source;
+    setLibraryStatus({ state: "saved", message, recordId: record.id });
+  }, [showMap]);
+  const openRemembered = useCallback((data, source) => {
+    const turn = (openingRef.current += 1);
+    driveDelivered.current = source.driveFileId || "";
+    const current = () => onScreenRef.current && openingRef.current === turn;
+    setVersionChoice(null); setKeptInstead(null); setChoiceError("");
+    let validated;
+    try { validated = validateThreadsArtifact(data); } catch { showMap(data); return; } // says why it cannot be read
+    replaceMap(null); setError(""); setOpening(true);
+    let timer;
+    const unanswered = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("This browser's library did not answer.")), LIBRARY_ANSWER_MS); });
+    const answer = openThreadsArtifact(validated, source);
+    void Promise.race([answer, unanswered]).then((result) => {
+      if (!current()) return;
+      if (result.outcome === "different") { setVersionChoice({ bundle: validated, source, record: result.record, edited: result.edited }); return; }
+      const kept = result.outcome === "kept";
+      showRecord(result.record, kept ? "Your saved copy" : "Saved on this device", source);
+      if (kept) setKeptInstead({ bundle: validated, source, record: result.record, edited: result.edited, known: true });
+    }).catch((cause) => {
+      console.error("[ThreadsViewer] Could not open the map in this browser's library:", cause);
+      if (!current()) return;
+      showMap(validated);
+      const shown = Object.assign(shownMapRef.current, { source, file: validated });
+      // An answer that comes after all: if what is stored is this very map, edits belong to it.
+      void answer.then(({ outcome, record }) => { if (outcome === "new" || outcome === "same") shown.copy ||= withoutBundle(record); }).catch(() => {});
+      setLibraryStatus({ state: "error", message: `Open, but not saved: ${String(cause?.message || cause)}` });
+    }).finally(() => { clearTimeout(timer); if (current()) setOpening(false); });
+  }, [replaceMap, showMap, showRecord]);
+  const answerChoice = useCallback((answer) => {
+    const choice = versionChoice, turn = openingRef.current;
+    if (!choice) return;
+    setChoiceError("");
+    // The copy is on the screen behind the question. It only goes on.
+    if (choice.known && answer === "keep") { setVersionChoice(null); return; }
+    setChoiceBusy(true);
+    const { bundle: file, source, record } = choice;
+    const carryOut = () => (answer === "keep" ? keepSavedArtifact(record.id, file)
+      : answer === "both" ? saveArtifactBeside(file, source) : replaceSavedArtifact(file, { ...source, asked: record }));
+    // When the copy is on the screen, a save of it that is still under way has to succeed first.
+    const { current: shown } = shownMapRef;
+    const work = Promise.resolve(shown.write).then(() => {
+      if (shown.unsaved) throw new Error("your last change is not saved on this device. Download the map first.");
+      return carryOut();
+    });
+    void work.then((stored) => {
+      if (!onScreenRef.current || openingRef.current !== turn) return;
+      setVersionChoice(null);
+      showRecord(stored, answer === "both" ? "Saved on this device as a second copy" : "Saved on this device", answer === "keep" ? undefined : source);
+      setKeptInstead(answer === "keep" ? { ...choice, record: stored, edited: changed(stored), known: true } : null);
+    }).catch((cause) => {
+      console.error("[ThreadsViewer] Could not carry out the choice:", cause);
+      if (!onScreenRef.current || openingRef.current !== turn) return;
+      if (cause?.record) setVersionChoice({ ...choice, record: cause.record, edited: changed(cause.record), known: false });
+      setChoiceError(`That did not work, and nothing was changed: ${String(cause?.message || cause)}`);
+    }).finally(() => { if (onScreenRef.current) setChoiceBusy(false); });
+  }, [versionChoice, showRecord]);
+
+  // The question is about the copy as it is on the screen now.
+  const askForFile = () => {
+    const { copy, unsaved } = shownMapRef.current;
+    if (unsaved) { setClaimNotice("Your last change is not saved on this device. Download the map first; then use the file."); return; }
+    setVersionChoice({ ...keptInstead, record: { ...copy, bundle }, edited: changed({ ...copy, bundle }) });
+  };
+  /** Whatever is being opened, or asked, is no longer wanted. */
+  const leaveOpening = useCallback(() => {
+    openingRef.current += 1; driveDelivered.current = "";
+    setOpening(false); setVersionChoice(null); setKeptInstead(null); setChoiceBusy(false); setChoiceError("");
+  }, []);
+  const ingest = useCallback((data, { sourceName = "", driveFileId: sourceDriveFileId = "", remember = true } = {}) => {
+    if (remember && !privateMode) { openRemembered(data, { sourceName, driveFileId: sourceDriveFileId }); return; }
+    leaveOpening();
+    showMap(data);
+  }, [privateMode, openRemembered, leaveOpening, showMap]);
 
   useEffect(() => {
     if (!privateMode) return;
@@ -308,13 +415,16 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setSrcLoading(false);
     setLibraryStatus({ state: "public", message: "Public copy · edits stay in this view" });
   }, [ingest]);
-  useEffect(() => { if (publicId && !privateMode) { replaceMap(null); setError(""); setLibraryStatus(null); } }, [publicId, privateMode, replaceMap]);
+  useEffect(() => { if (publicId && !privateMode) { leaveOpening(); replaceMap(null); setError(""); setLibraryStatus(null); } }, [publicId, privateMode, leaveOpening, replaceMap]);
 
   // A Drive link is stable, while its short-lived OAuth token is deliberately
   // not. Reopen the validated artifact already saved for this exact Drive file
   // before mounting Google authorization. Explicit Refresh remains the only
   // operation that contacts Drive again.
   useEffect(() => {
+    // What Drive just gave is being opened, or waits for an answer; the saved copy must not be shown over it.
+    if (driveDelivered.current && driveDelivered.current === driveFileId) return;
+    if (driveDelivered.current && driveFileId) leaveOpening(); // a question about another Drive file is not asked here
     if (privateMode || publicId || !driveFileId || artifactId || location.state?.threadsBundle || driveRefreshRequested) return;
     let cancelled = false;
     setSrcLoading(true);
@@ -326,6 +436,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           driveFileId,
           remember: false,
         });
+        shownMapRef.current.copy = withoutBundle(record);
         setLibraryStatus({ state: "saved", message: "Saved on this device", recordId: record.id });
       })
       .catch((storageError) => {
@@ -339,7 +450,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return () => {
       cancelled = true;
     };
-  }, [privateMode, artifactId, publicId, driveFileId, driveRefreshRequested, ingest, location.state]);
+  }, [privateMode, artifactId, publicId, driveFileId, driveRefreshRequested, ingest, leaveOpening, location.state]);
 
   const handleFile = useCallback(
     async (file) => {
@@ -368,8 +479,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       return;
     }
     ingest(routedBundle, { sourceName: location.state?.sourceName || "", remember: !ephemeral });
+    setAudioConversationId(generatedMapHasAudio(generatedMapId) ? routedBundle.conversation_id : null);
     releaseGeneratedMap(generatedMapId);
-    if (ephemeral) setLibraryStatus({ state: "memory", message: "Generated map · not saved" });
+    if (ephemeral) setLibraryStatus({ state: "memory", message: "Map copy · not saved" });
     setSrcLoading(false);
   }, [ingest, privateMode, publicId, ephemeral, generatedMapId, generatedBundle, location.state]);
 
@@ -377,6 +489,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   useEffect(() => {
     if (privateMode || ephemeral || !artifactId) return;
     let cancelled = false;
+    leaveOpening();
     setSrcLoading(true);
     void getThreadsLibraryRecord(artifactId)
       .then((record) => {
@@ -385,6 +498,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           throw new Error("This saved conversation is no longer on this device.");
         }
         ingest(record.bundle, { sourceName: record.sourceName, remember: false });
+        shownMapRef.current.copy = withoutBundle(record);
         setLibraryStatus({ state: "saved", message: "Saved on this device", recordId: record.id });
       })
       .catch((loadError) => {
@@ -399,7 +513,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return () => {
       cancelled = true;
     };
-  }, [privateMode, ephemeral, artifactId, ingest, replaceMap]);
+  }, [privateMode, ephemeral, artifactId, ingest, leaveOpening, replaceMap]);
 
   // Optional ?src=<url> — fetch a hosted .threads (NOT an /api/ call). Lets a
   // share be a plain link to a hosted file without any backend.
@@ -443,23 +557,26 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     [handleFile],
   );
 
+  // Screens draw from this copy, which names only speakers the app knows. Saving, renaming, downloading,
+  // publishing and requests keep using `bundle`, the map as it is stored.
+  const reading = useMemo(() => readingCopy(bundle), [bundle]);
   const baseNodes = useMemo(
-    () => (bundle
+    () => (reading
       ? withThreadLanes(enrichGraphNodesWithProvenance(indexExplicitEdges(
-        flattenThreadsGraph(bundle.graph_data),
-        bundle.edges,
+        flattenThreadsGraph(reading.graph_data),
+        reading.edges,
         true,
-      ), bundle.utterances || []), bundle.conversation_threads || [])
+      ), reading.utterances || []), reading.conversation_threads || [])
       : []),
-    [bundle],
+    [reading],
   );
   const flatNodes = useMemo(() => {
-    const contributions = buildSpeakerContributions(baseNodes, bundle?.utterances || []);
+    const contributions = buildSpeakerContributions(baseNodes, reading?.utterances || []);
     return baseNodes.map(node => ({ ...node, speaker_contributions: contributions.get(String(node.id)) }));
-  }, [baseNodes, bundle?.utterances]);
-  const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, bundle?.utterances || [], bundle?.full_transcript), [flatNodes, bundle]);
+  }, [baseNodes, reading?.utterances]);
+  const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, reading?.utterances || [], reading?.full_transcript), [flatNodes, reading]);
   const speakerColorMap = useMemo(() => buildSpeakerColorMapForNodes(flatNodes), [flatNodes]);
-  const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(bundle || {}), [bundle]);
+  const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(reading || {}), [reading]);
   const findGroups = useMemo(() => buildViewerFindGroups(flatNodes), [flatNodes]);
   const onFindNode = useCallback((id) => {
     setViewMode("discussion");
@@ -546,6 +663,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       return;
     }
     const nodes = flatNodes || [];
+    // A file keeps the speakers as they are stored.
+    const storedNodes = flattenThreadsGraph(bundle.graph_data);
+    const stored = new Map(nodes.map((node, index) => [node, storedNodes[index]]));
     const chunks = nodes.filter(
       (n) => n.semantic_type === "chunk" || Number(n.semantic_level) === 1 || Number(n.level) === 1,
     );
@@ -578,7 +698,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           .slice()
           .sort((a, b) => seqOf(a) - seqOf(b))
           .forEach((n) => {
-            const sp = n.speaker_display || n.speaker_id || "?";
+            const source = stored.get(n) || n;
+            const sp = source.speaker_display || source.speaker_id || "?";
             const ex = (n.source_excerpt || n.summary || "").trim();
             if (ex) lines.push(`[${sp}] ${ex}`);
           });
@@ -683,22 +804,11 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     setEpistemicRunning(true);
     setEpistemicError("");
     try {
-      const utterances = Array.isArray(current.utterances) ? current.utterances : [];
-      const source = {
-        recordingId: String(current.conversation_id || "viewer-map").slice(0, 80),
-        startedAt: Date.now(),
-        complete: true,
-        finalTokens: utterances.map((u, idx) => ({
-          text: (idx ? "\n" : "") + String(u.text || "").trim(),
-          speaker: String(u.speaker_display || u.speaker_name || u.speaker_id || "Speaker"),
-          startMs: Number.isFinite(u.timestamp_start) ? Math.round(u.timestamp_start * 1000) : null,
-          endMs: Number.isFinite(u.timestamp_end) ? Math.round(u.timestamp_end * 1000) : null,
-        })),
-      };
-      const enriched = await runEpistemicAnalysis({ source, bundle: current, routes: epistemicRoutes, signal: controller.signal });
+      const { source, bundle: numbered, restore } = viewerLensRequest(current);
+      const enriched = await runEpistemicAnalysis({ source, bundle: numbered, routes: epistemicRoutes, signal: controller.signal });
       // A different map is shown now (switching cancels this pass): these lenses belong to the old one.
       if (mapEpochRef.current !== epoch) return false;
-      const updated = withEpistemic(bundleRef.current, enriched.epistemic);
+      const updated = withEpistemic(bundleRef.current, restore(enriched.epistemic));
       // A message about an earlier claim check does not describe these claims.
       setClaimNotice("");
       commitEdit(updated);
@@ -775,9 +885,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     replaceMap(null);
     setError("");
     setLibraryStatus(null);
+    leaveOpening();
     setMobileMapOpen(false);
     navigate("/view");
-  }, [privateMode, onPrivateClose, navigate, replaceMap]);
+  }, [privateMode, onPrivateClose, navigate, leaveOpening, replaceMap]);
 
   const onGraphNavigationChange = useCallback((snapshot, { replace = false } = {}) => {
     setGraphNavigation(snapshot);
@@ -822,8 +933,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   if (privateMode && !bundle && !srcLoading) return <main className="min-h-dvh bg-[#fdfdfb] p-6 font-sans text-slate-800"><p role="alert" className="max-w-[65ch] text-sm leading-6">{error || "This private conversation map cannot be displayed."}</p><button type="button" className="mt-5 min-h-11 rounded-lg border border-slate-300 px-4 py-2 text-sm" onClick={onPrivateClose}>Back to private files</button></main>;
   if (!privateMode && publicId && !bundle) return <PublicThreadsLoader key={publicId} id={publicId} onArtifact={ingestPublic} />;
 
-  // ---- Loading state: fetching a hosted ?src= artifact --------------------
-  if (!bundle && srcLoading && !error) {
+  // ---- Another version of a map that is saved here: ask, before anything is written --------
+  if (versionChoice) {
+    return <SavedCopyChoice record={versionChoice.record} edited={versionChoice.edited} known={versionChoice.known} busy={choiceBusy} error={choiceError}
+      onKeep={() => answerChoice("keep")} onBoth={() => answerChoice("both")} onReplace={() => answerChoice("replace")} />;
+  }
+
+  // ---- Loading state: fetching a hosted ?src= artifact, or asking this browser's library ---
+  if (!bundle && (srcLoading || opening) && !error) {
     return (
       <div className="flex h-[100dvh] w-screen items-center justify-center bg-[#fafafa] font-sans">
         <div className="flex flex-col items-center gap-3 text-slate-500">
@@ -912,17 +1029,21 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const refreshFromDrive = !publicId && driveFileId ? () => setDriveRefreshRequested(true) : undefined;
   const originNotice = privateMode
     ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Private cloud copy · edits stay in this view</span><button type="button" onClick={onPrivateClose} className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700">Close private conversation</button></div>
-    : ephemeral ? <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-sm text-slate-700"><span>Generated map · kept in this view · not saved</span><button type="button" className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" onClick={downloadMap}>Download map</button></div>
+    : ephemeral ? <GeneratedMapNotice audio={savedAudio} onDownloadMap={downloadMap} />
       : publicId && <div className="shrink-0 border-b border-slate-200 bg-amber-50 px-4 py-2 text-xs text-slate-700">Public copy · visible to everyone · edits stay in this view</div>;
   // Shown in every layout, so a claim check that ends after the reader changed view still says so.
   const sourceNotice = <>
     {originNotice}
+    {keptInstead && !originNotice && <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-100 px-4 text-xs text-slate-700">
+      <span className="py-1">{keptInstead.edited ? "This is your saved copy, with your changes. The file you opened is not." : "This is your saved copy. The file you opened is another version of it."}</span>
+      <button type="button" className="min-h-11 font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700" onClick={askForFile}>Use the file instead</button>
+    </div>}
     {claimNotice && <p role="alert" className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 sm:px-5">{claimNotice}</p>}
   </>;
   const namesStayInView = privateMode || ephemeral || Boolean(publicId);
   const renderedViewMode = !compactViewer && viewMode === "cards" ? "graph" : viewMode;
   const renderSourcePanel = (node) => sourceTextSelection || !selectYouTubeRef(bundle)
-    ? <TextSourcePanel bundle={bundle} selection={sourceTextSelection} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} onClose={() => setSourceOpen(false)} sectionMode={textSourceMode} onSectionChange={setTextSourceMode} audioUrl={localAudioUrl} playheadSeconds={playheadSeconds} followPlayhead={followPlayhead} onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)} onPlayheadTimeUpdate={setPlayheadSeconds} audioSeekRequest={audioSeekRequest} onAudioSeekHandled={audioSeekHandled} />
+    ? <TextSourcePanel bundle={bundle} selection={sourceTextSelection} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} onClose={() => setSourceOpen(false)} sectionMode={textSourceMode} onSectionChange={setTextSourceMode} audioUrl={localAudioUrl} playheadSeconds={playheadSeconds} followPlayhead={followPlayhead} onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)} onPlayheadTimeUpdate={playedTo} audioSeekRequest={playerSeekRequest} onAudioSeekHandled={audioSeekHandled} />
     : <YouTubeSourcePanel bundle={bundle} node={node} nodes={flatNodes} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} seekRequest={sourceSeek} onSeekHandled={sourceSeekHandled} onNavigatePassage={seekSourcePassage} recordTimings={!privateMode} onClose={() => setSourceOpen(false)} />;
   const toolbar = <ThreadsViewerToolbar
     viewMode={renderedViewMode} modes={["landscape", "graph", "discussion", ...(compactViewer ? ["cards"] : [])]}
@@ -933,7 +1054,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     onDownloadTranscript={downloadTranscript}
     onEnterFocus={() => { if (renderedViewMode === "discussion") setViewMode("graph"); setSourceOpen(false); setMobileMapOpen(false); setFocusMode(true); }}
     onOpenLibrary={openLibrary} onOpenAnother={openAnother} onRefreshFromDrive={refreshFromDrive}
-    cardSettings={<CardDisplaySettings />} libraryStatus={libraryStatus} coverage={bundle.coverage}
+    cardSettings={<CardDisplaySettings rowClassName={viewerMenuRow} />} libraryStatus={libraryStatus} coverage={bundle.coverage}
   />;
   const header = <ThreadsViewerHeader bundle={bundle} focusNode={focusNode} libraryStatus={libraryStatus} overviewOpen={overviewOpen} onToggleOverview={() => setOverviewOpen((value) => !value)} />;
   if (renderedViewMode === "landscape") {
@@ -978,7 +1099,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         <div className={`flex min-h-0 min-w-0 flex-1 ${narrowViewer ? "flex-col" : ""}`}>
           {sourceOpen && renderSourcePanel(selectedNodeData || focusNode)}
           <SpatialLandscapeCanvas
-            bundle={bundle}
+            bundle={reading}
             nodes={flatNodes}
             speakerDisplayNames={speakerDisplayNames}
             speakerColorMap={speakerColorMap}
@@ -1014,7 +1135,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     {toolbar}
     <div className={`flex min-h-0 min-w-0 flex-1 ${narrowViewer ? "flex-col" : ""}`}>
       {sourceOpen && renderSourcePanel(null)}
-      <div className="min-h-0 min-w-0 flex-1"><DiscussionView nodes={flatNodes} utterances={bundle.utterances || []} speakerColorMap={speakerColorMap} focusRequest={discussionFocus} linkBase={discussionLinkBase} expandedIds={discussionExpanded} onExpandedChange={setDiscussionExpanded} navigationRestoreKey={history.restoreKey} onOpenPassage={openSourcePassage} /></div>
+      <div className="min-h-0 min-w-0 flex-1"><DiscussionView nodes={flatNodes} utterances={reading.utterances || NO_ROWS} speakerColorMap={speakerColorMap} focusRequest={discussionFocus} linkBase={discussionLinkBase} expandedIds={discussionExpanded} onExpandedChange={setDiscussionExpanded} navigationRestoreKey={history.restoreKey} onOpenPassage={openSourcePassage} /></div>
     </div>
     {flatNodes.length > 0 && <TimelineRibbon graphData={flatNodes} selectedNode={discussionFocus?.id}
       setSelectedNode={(value) => setDiscussionFocus((previous) => {
@@ -1027,6 +1148,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     return (
       <div ref={viewerRoot} className="flex h-[100dvh] min-h-0 flex-col">{sourceNotice}{header}{toolbar}<div className="min-h-0 flex-1 [&>div]:h-full"><MobileConversationDeck
         bundle={bundle}
+        reading={reading}
         deckState={mobileDeckState}
         readingPath={mobileReadingPath}
         onReadingPathChange={setMobileReadingPath}
@@ -1072,6 +1194,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           navigationRestoreKey={history.restoreKey}
           onNavigationStateChange={onGraphNavigationChange}
           semanticEdges={bundle.edges}
+          argumentTopology={bundle.argument_topology}
           focusNode={mapTarget}
           focusRequestKey={mapRequest}
           semanticZoom={false}
@@ -1140,7 +1263,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
             embedded
             node={selectedNodeData}
             chunkDict={bundle.chunk_dict || {}}
-            artifactUtterances={bundle.utterances || []}
+            artifactUtterances={reading.utterances || []}
             mediaRefs={bundle.media_refs || []}
             onSeekMedia={selectYouTubeRef(bundle) ? seekSourcePassage : undefined}
             onOpenPassage={openSourcePassage}

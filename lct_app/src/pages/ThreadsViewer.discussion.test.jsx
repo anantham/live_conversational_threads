@@ -8,9 +8,9 @@ vi.mock("react-router-dom", () => ({ useNavigate: () => vi.fn(), useParams: () =
 vi.mock("../services/dataProvider", () => ({ useDataProvider: () => ({ conversations: {} }) }));
 vi.mock("../hooks/useMediaQuery", () => ({ COMPACT_VIEWER_QUERY: "", mediaQueryMatches: () => context.compact, useMediaQuery: () => context.compact }));
 vi.mock("../services/threadsArtifact", () => ({ validateThreadsArtifact: (value) => value, flattenThreadsGraph: (value) => value.flat(), readThreadsFile: vi.fn() }));
-vi.mock("../services/threadsLibraryStore", () => ({ rememberThreadsArtifact: () => context.holdSave ? new Promise(()=>{}) : Promise.resolve({id:"fixture"}), getThreadsLibraryRecord: vi.fn(), getThreadsLibraryRecordByDriveFileId: vi.fn() }));
-vi.mock("../components/MinimalGraph", () => ({ default: ({ onFocusChange, onVisibleLevelChange, setSelectedNode, navigationNodeIds, speakerDisplayNames }) => <div data-testid="graph" data-navigation={navigationNodeIds.join(",")}>Graph fixture
-  <span data-testid="graph-speaker-name">{speakerDisplayNames?.get("speaker-a")}</span>
+vi.mock("../services/threadsLibraryStore", () => ({ openThreadsArtifact: bundle => (context.holdSave ? new Promise(() => {}) : Promise.resolve({ outcome: 'new', edited: false, record: { id: 'fixture', bundle } })), rememberThreadsArtifact: () => context.holdSave ? new Promise(()=>{}) : Promise.resolve({id:"fixture"}), getThreadsLibraryRecord: vi.fn(), getThreadsLibraryRecordByDriveFileId: vi.fn() }));
+vi.mock("../components/MinimalGraph", () => ({ default: ({ graphData, onFocusChange, onVisibleLevelChange, setSelectedNode, navigationNodeIds }) => <div data-testid="graph" data-navigation={navigationNodeIds.join(",")}>Graph fixture
+  <span data-testid="graph-speaker-name">{graphData.flatMap((node) => node.provenance_speaker_ids || [])[0]}</span>
   <button type="button" onClick={() => onFocusChange({ node_name: "Focused idea", summary: "Focused summary" })}>Focus idea</button>
   <button type="button" onClick={() => onVisibleLevelChange({ mode: "semantic", level: 3 })}>Show topics</button>
   <button type="button" onClick={() => setSelectedNode("moment")}>Open moment</button>
