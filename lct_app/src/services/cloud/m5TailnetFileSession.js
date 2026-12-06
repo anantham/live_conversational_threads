@@ -21,7 +21,7 @@ import { importAudioSeconds, importFileType } from './audioImportFile.js';
 import { lengthText, MAX_IMPORT_SECONDS } from './importEngines.js';
 import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { normalizeSpeakerId, UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
-import { readQualifiedVoiceSamples } from './voiceIdentity.js';
+import { readQualifiedVoiceSamples, requestQualifiedVoiceSamples } from './voiceIdentity.js';
 
 export { isAllowedTailnetUrl };
 export const DEFAULT_M5_TAILNET_URL = DEFAULT_TAILNET_STT_URL;
@@ -283,7 +283,7 @@ export class M5TailnetFileSession {
       form.append('response_format', 'verbose_json');
       if (this.diarize) {
         form.append('diarize', 'true');
-        if (this.onVoiceSamples) form.append('include_voice_samples', 'true');
+        if (this.onVoiceSamples) requestQualifiedVoiceSamples(form);
       }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       // One request controller, so the deadline covers the reply body as well as the upload.

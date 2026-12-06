@@ -930,6 +930,21 @@ describe('M5TailnetLiveSession: speaker labels of a tracked recording', () => {
     expect(diarized.ids[0]).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
+  it('requests only ECAPA for consented voice samples and keeps them tied to their tracked speaker', async () => {
+    const onVoiceSamples = vi.fn();
+    const sample = { embedding: [1, ...Array(191).fill(0)], solo_seconds: 5, cohesion: 0.8 };
+    const bundle = { model_id: 'ecapa-tdnn-192', speakers: { 1: sample } };
+    const { posts, speakers } = await record([
+      reply([['Opening.', '1']], { epoch: 'initial' }),
+      { ...reply([['After a restart.', '1']], { epoch: 'new', at: 10 }), speaker_voice_samples: bundle },
+      { ...reply([['Untracked.', '1']], { tracked: false, at: 20 }), speaker_voice_samples: bundle },
+    ], { onVoiceSamples });
+    expect(posts.map(body => [body.get('include_voice_samples'), body.get('voice_sample_model')]))
+      .toEqual(Array(3).fill(['true', 'ecapa-tdnn-192']));
+    expect(speakers).toEqual(['1', 'tracker-1:1', 'segment-3:1']);
+    expect(onVoiceSamples).toHaveBeenCalledExactlyOnceWith([{ ...sample, speaker: 'tracker-1:1', model_id: 'ecapa-tdnn-192' }]);
+  });
+
   it('sends the same recording id when a failed slice is retried at Stop, and a different one for another recording', async () => {
     const first = await record([BUSY, reply([['Second slice.', '2']], { at: 10 }), reply([['First slice.', '1']])], { slices: 2 });
     expect(first.posts.map(body => body.get('file').name)).toEqual(['slice-1.webm', 'slice-2.webm', 'slice-1.webm']);

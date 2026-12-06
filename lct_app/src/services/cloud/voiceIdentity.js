@@ -2,16 +2,22 @@ import { TAILNET_POLICY, tailnetSuffixOf } from '../tailnetEndpoint.js';
 
 const MIN_SOLO_SECONDS = 5;
 const MIN_COHESION = 0.7;
-const MODEL_ID = 'wespeaker-256';
+const MODEL_ID = 'ecapa-tdnn-192';
+const DIMENSIONS = 192;
 const VOICE_ROUTES = new Set(['match', 'contacts', 'sample', 'enroll', 'revoke']);
+
+export function requestQualifiedVoiceSamples(form) {
+  form.append('include_voice_samples', 'true');
+  form.append('voice_sample_model', MODEL_ID);
+}
 
 export function readQualifiedVoiceSamples(payload) {
   const bundle = payload?.speaker_voice_samples;
   if (bundle?.model_id !== MODEL_ID || !bundle.speakers || Array.isArray(bundle.speakers)) return [];
   return Object.entries(bundle.speakers).slice(0, 12).flatMap(([speaker, sample]) => {
     if (!/^[a-zA-Z0-9_-]{1,32}$/.test(speaker)
-        || !Array.isArray(sample?.embedding) || sample.embedding.length !== 256
-        || !sample.embedding.every(Number.isFinite)
+        || !Array.isArray(sample?.embedding) || sample.embedding.length !== DIMENSIONS
+        || !sample.embedding.every(Number.isFinite) || !sample.embedding.some(value => value !== 0)
         || !Number.isFinite(sample.solo_seconds) || sample.solo_seconds < MIN_SOLO_SECONDS
         || !Number.isFinite(sample.cohesion) || sample.cohesion < MIN_COHESION || sample.cohesion > 1) return [];
     return [{

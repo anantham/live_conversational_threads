@@ -761,8 +761,8 @@ describe('imports without Soniox, up to 4 hours', () => {
       upload(options.body);
       return response({
         segments: [{ start: 0, end: 6, speaker: '1', text: 'Gardens need water.' }],
-        speaker_voice_samples: { model_id: 'wespeaker-256', speakers: {
-          1: { embedding: [1, ...Array(255).fill(0)], solo_seconds: 5, cohesion: 0.8 },
+        speaker_voice_samples: { model_id: 'ecapa-tdnn-192', speakers: {
+          1: { embedding: [1, ...Array(191).fill(0)], solo_seconds: 5, cohesion: 0.8 },
         } },
       });
     }));
@@ -773,9 +773,10 @@ describe('imports without Soniox, up to 4 hours', () => {
     await act(async () => submit().click());
     await flushArchive();
     expect(upload.mock.calls[0][0].get('include_voice_samples')).toBe('true');
+    expect(upload.mock.calls[0][0].get('voice_sample_model')).toBe('ecapa-tdnn-192');
     expect(container.textContent).toContain('Voice profiles');
     expect(fixture.writes.some(({ snapshot }) => snapshot.transcript?.finalTokens?.length)).toBe(true);
-    expect(JSON.stringify(fixture.writes)).not.toContain('wespeaker-256');
+    expect(JSON.stringify(fixture.writes)).not.toContain('ecapa-tdnn-192');
     expect(fetch.mock.calls.some(([url]) => String(url).includes('/api/voice/'))).toBe(false);
   });
 
