@@ -110,8 +110,9 @@ From the checkout Prometheus reads (this one):
     powershell -NoProfile -ExecutionPolicy Bypass -File ops\observability\deploy_alert_rules.ps1
 
 The script refuses a locally modified rules file in the TemporalCoordination
-checkout (`-RulesRoot`, default the sibling folder), a branch other than `main`
-here, and anything that is not a fast-forward. It validates the incoming
+checkout (the sibling folder `prometheus.yml` points at), rules that differ from
+TemporalCoordination's `origin/main`, a branch other than `main` here, and anything
+that is not a fast-forward. It validates the incoming
 `prometheus.yml` with the rules on disk using `promtool` before this checkout changes, then makes Prometheus load
 them and verifies at Prometheus (`/api/v1/rules`, `/metrics`) that exactly the
 alert rules in the file are loaded, that the configuration was loaded after the

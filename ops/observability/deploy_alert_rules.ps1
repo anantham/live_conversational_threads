@@ -15,8 +15,8 @@ Run from the checkout Prometheus reads its configuration from:
 
 Steps, each of which stops the deployment when it fails:
   1. Preconditions: this checkout is the one Prometheus reads, it is on the
-     expected branch, and the rules file in the TemporalCoordination checkout
-     (-RulesRoot) has no local modifications.
+     expected branch, and the rules file in the sibling TemporalCoordination
+     checkout exists, has no local modifications and matches its origin/main.
   2. git fetch, validate the incoming prometheus.yml (with the rules on disk)
      with promtool BEFORE touching this checkout, then git merge --ff-only.
      Anything other than a fast-forward is refused.
@@ -38,8 +38,6 @@ Windows PowerShell 5.1 compatible.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$RepoRoot,
-    # The TemporalCoordination checkout that holds the rules (default: the sibling folder).
-    [string]$RulesRoot,
     [string]$Remote = "origin",
     [string]$Branch = "main",
     [string]$PrometheusUrl = "http://127.0.0.1:9090",
@@ -62,11 +60,11 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = Join-Path $PSScriptRoot "..\.."
 }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path.TrimEnd("\")
-if ([string]::IsNullOrWhiteSpace($RulesRoot)) {
-    $RulesRoot = Join-Path $RepoRoot "..\TemporalCoordination"
-}
+# Not a parameter: prometheus.yml's rule_files is a path relative to this checkout's
+# ops/observability, so the sibling folder is the only place Prometheus reads rules from.
+$RulesRoot = Join-Path $RepoRoot "..\TemporalCoordination"
 if (-not (Test-Path -LiteralPath $RulesRoot -PathType Container)) {
-    Write-Host "[FAIL] TemporalCoordination checkout not found at $RulesRoot (pass -RulesRoot)." -ForegroundColor Red
+    Write-Host "[FAIL] TemporalCoordination checkout not found at $RulesRoot; prometheus.yml loads the alert rules from there." -ForegroundColor Red
     exit 1
 }
 $RulesRoot = (Resolve-Path -LiteralPath $RulesRoot).Path.TrimEnd("\")
@@ -369,7 +367,7 @@ function Test-IncomingFiles {
 
 try {
     if (-not (Test-Path -LiteralPath $RulesFile -PathType Leaf)) {
-        throw "Rules file not found: $RulesFile"
+        throw "Rules file not found: $RulesFile. Prometheus would load NO alert rules from this configuration; pull TemporalCoordination first."
     }
     $promtool = Get-Promtool
     Write-Step "INFO" "checkout:  $RepoRoot"
@@ -406,6 +404,9 @@ try {
     if ($currentBranch -ne $Branch) {
         throw "REFUSED: this checkout is on '$currentBranch', not '$Branch'. Only a fast-forward of $Branch is deployed."
     }
+    # The rules Prometheus will load must be exactly what TemporalCoordination's main holds
+    # (as of its last fetch): not a branch, not a local edit, not a missing file. Prometheus
+    # itself loads ZERO rules, and reports success, when a rule_files path matches nothing.
     $rulesStatus = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "--no-optional-locks", "status", "--porcelain", "--", $RulesRelative)
     if ($rulesStatus.ExitCode -ne 0) {
         throw "REFUSED: could not read git status of the rules in $RulesRoot ($($rulesStatus.Output -join ' '))."
@@ -413,6 +414,14 @@ try {
     $dirty = @($rulesStatus.Output | Where-Object { $_ })
     if ($dirty.Count -gt 0) {
         throw "REFUSED: $RulesRelative in $RulesRoot has local modifications ($($dirty -join '; ')). Change rules through a TemporalCoordination pull request."
+    }
+    $onDisk = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "HEAD:$RulesRelative")
+    $onMain = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "$Remote/main:$RulesRelative")
+    if ($onDisk.ExitCode -ne 0) {
+        throw "REFUSED: $RulesRelative is not committed in $RulesRoot (pull TemporalCoordination first)."
+    }
+    if ($onMain.ExitCode -ne 0 -or $onDisk.Output[0].Trim() -ne $onMain.Output[0].Trim()) {
+        throw "REFUSED: the rules in $RulesRoot differ from TemporalCoordination $Remote/main as last fetched. Deploy TemporalCoordination (git pull --ff-only origin main there) and rerun."
     }
     $configDirty = @((Invoke-Git -Arguments @("--no-optional-locks", "status", "--porcelain", "--", $ConfigRelative)).Output | Where-Object { $_ })
     if ($configDirty.Count -gt 0) {
@@ -449,7 +458,7 @@ try {
             $knownTarget = $known.Output[0].Trim()
             $differs = @((Invoke-Git -Arguments @("diff", "--name-only", $oldHead, $knownTarget, "--", $ConfigRelative)).Output | Where-Object { $_ })
             $wouldChange = ($differs.Count -gt 0)
-            Write-Step "WOULD" "fetch $Remote $Branch and fast-forward to it. As of the LAST fetch (not refreshed in a dry run) $Remote/$Branch is $($knownTarget.Substring(0, 9)) and changes: $(if ($differs.Count -gt 0) { $differs -join ', ' } else { 'neither Prometheus file' })"
+            Write-Step "WOULD" "fetch $Remote $Branch and fast-forward to it. As of the LAST fetch (not refreshed in a dry run) $Remote/$Branch is $($knownTarget.Substring(0, 9)) and changes: $(if ($differs.Count -gt 0) { $differs -join ', ' } else { 'not prometheus.yml (rules come from TemporalCoordination)' })"
         } else {
             Write-Step "WOULD" "fetch $Remote $Branch and fast-forward to it ($Remote/$Branch is not known locally yet)"
         }

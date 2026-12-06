@@ -325,12 +325,23 @@ check_observability_promtool() {
   # tests them). `check config` follows prometheus.yml's rule_files there, so it validates the
   # configuration this repo owns together with the rules it loads.
   local rules="$REPO_ROOT/../TemporalCoordination/ops/observability/prometheus-alerts.yml"
-  if [ ! -f "$rules" ]; then
-    echo "[ci] alert rules NOT FOUND at $rules: prometheus.yml was NOT validated."
-    echo "[ci] Fix: check out TemporalCoordination next to this repo."
-    return 1
+  if [ -f "$rules" ]; then
+    "$PROMTOOL_BIN" check config "$(to_native_path "$REPO_ROOT/ops/observability/prometheus.yml")"
+    return
   fi
-  "$PROMTOOL_BIN" check config "$(to_native_path "$REPO_ROOT/ops/observability/prometheus.yml")"
+  # No sibling checkout (a worktree, a lone clone): validate prometheus.yml against a stub
+  # rules file where its relative rule_files path points. The rules are TemporalCoordination
+  # CI's job.
+  echo "[ci] no sibling TemporalCoordination checkout; checking prometheus.yml with a stub rules file"
+  local layout
+  layout="$(mktemp -d)"
+  mkdir -p "$layout/lct/ops/observability" "$layout/TemporalCoordination/ops/observability"
+  cp "$REPO_ROOT/ops/observability/prometheus.yml" "$layout/lct/ops/observability/"
+  echo "groups: []" >"$layout/TemporalCoordination/ops/observability/prometheus-alerts.yml"
+  local rc=0
+  "$PROMTOOL_BIN" check config "$(to_native_path "$layout/lct/ops/observability/prometheus.yml")" || rc=$?
+  rm -rf "$layout"
+  return "$rc"
 }
 
 check_observability_contract_tests() {

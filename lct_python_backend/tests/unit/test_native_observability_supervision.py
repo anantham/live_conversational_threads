@@ -743,15 +743,25 @@ def test_installed_collector_accepts_forensic_pull_config():
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-def test_installed_promtool_accepts_config_and_rules():
+def test_installed_promtool_accepts_config_and_rules(tmp_path):
     promtool = _installed_promtool()
     if promtool is None:
         pytest.skip("Pinned native Prometheus is not installed on this host")
+    # This repo owns prometheus.yml; the rules are TemporalCoordination's (its CI tests them).
+    # Without a sibling checkout, validate the config against a stub rules file laid out where
+    # its relative rule_files path points, so prometheus.yml is never left unchecked.
+    config_path = PROMETHEUS_CONFIG
     if not PROMETHEUS_RULES.is_file():
-        pytest.skip("No sibling TemporalCoordination checkout holds the alert rules on this host")
+        layout = tmp_path / "layout"
+        (layout / "lct" / "ops" / "observability").mkdir(parents=True)
+        stub_dir = layout / "TemporalCoordination" / "ops" / "observability"
+        stub_dir.mkdir(parents=True)
+        (stub_dir / "prometheus-alerts.yml").write_text("groups: []\n", encoding="utf-8")
+        config_path = layout / "lct" / "ops" / "observability" / "prometheus.yml"
+        config_path.write_text(PROMETHEUS_CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
 
     config_result = subprocess.run(
-        [str(promtool), "check", "config", str(PROMETHEUS_CONFIG)],
+        [str(promtool), "check", "config", str(config_path)],
         cwd=OPS_ROOT,
         check=False,
         capture_output=True,
@@ -760,6 +770,8 @@ def test_installed_promtool_accepts_config_and_rules():
     )
     assert config_result.returncode == 0, config_result.stderr or config_result.stdout
 
+    if not PROMETHEUS_RULES.is_file():
+        return
     rules_result = subprocess.run(
         [str(promtool), "check", "rules", str(PROMETHEUS_RULES)],
         cwd=OPS_ROOT,
