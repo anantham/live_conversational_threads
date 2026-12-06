@@ -72,3 +72,7 @@ at the remote whisper orchestrator. Same menu, different choice.
   split — this server returns words + timestamps; speakers are attached separately.
 - macOS / Apple Silicon (MLX). On non-Apple hosts, use a cloud provider or a
   CPU/CUDA STT service instead — that's the flexibility point.
+
+## Shared contact voice matching
+
+The M5 Swift service can send consented, qualified windows to the Python service at `/internal/voice/ecapa`. This endpoint accepts bounded 16 kHz mono PCM only from a same-machine, non-browser request. It encodes the windows with `speechbrain/spkrec-ecapa-voxceleb` and returns a unit 192-value vector. Install `voice_interop.py` beside `server.py` when updating a standalone Python LaunchAgent checkout. For ECAPA voice samples, the Swift `FLUIDAUDIO_STT_LIVE_TEXT_URL` must name that Python service using a numeric loopback address.

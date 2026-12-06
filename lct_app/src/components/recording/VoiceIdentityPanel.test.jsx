@@ -10,7 +10,7 @@ import { useVoiceIdentity } from '../../hooks/useVoiceIdentity.js';
 
 const token = 'synthetic-test-credential';
 const origin = `https://test-machine.${TAILNET_POLICY.tailnet}`;
-const sample = { model_id: 'wespeaker-256', embedding: [1, ...Array(255).fill(0)], solo_seconds: 5, cohesion: 0.8 };
+const sample = { model_id: 'ecapa-tdnn-192', embedding: [1, ...Array(191).fill(0)], solo_seconds: 5, cohesion: 0.8 };
 const transcript = { finalTokens: [{ speaker: 'tracker-1:2', text: 'A sample turn' }] };
 
 function Harness() {
@@ -80,15 +80,19 @@ it('never sends a token or sample to a different tailnet', async () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('accepts only qualified server samples and ignores Phase 1 raw vectors', () => {
+it('accepts only qualified ECAPA samples and rejects WeSpeaker and raw Phase 1 vectors', () => {
   expect(readQualifiedVoiceSamples({
     speaker_embeddings: { model_id: sample.model_id, speakers: { 1: sample.embedding } },
     speaker_voice_samples: {
       model_id: sample.model_id, speakers: {
         1: sample, 2: { ...sample, solo_seconds: 4.99 }, 3: { ...sample, cohesion: 0.69 },
+        4: { ...sample, embedding: Array(192).fill(0) }, 5: { ...sample, embedding: Array(256).fill(1) },
       },
     },
   })).toEqual([{ ...sample, speaker: '1' }]);
+  expect(readQualifiedVoiceSamples({ speaker_voice_samples: {
+    model_id: 'wespeaker-256', speakers: { 1: { ...sample, embedding: Array(256).fill(1) } },
+  } })).toEqual([]);
 });
 
 it('does not show old or late voice samples when another recording reuses a speaker ID', async () => {

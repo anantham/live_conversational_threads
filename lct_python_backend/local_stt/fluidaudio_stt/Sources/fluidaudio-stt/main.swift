@@ -102,6 +102,8 @@ let liveTextClient: LiveTextClient? = {
     }
 }()
 
+let voiceEmbeddingClient = VoiceEmbeddingClient(textURL: liveTextClient?.url)
+
 // MARK: - JSON response shapes
 // `text`, `segments` and `language` have the shape the mlx-whisper server (`local_stt/server.py`) returns.
 // `speaker_embeddings` does not: see where the reply is built.
@@ -383,7 +385,9 @@ actor DiarizerService {
     }
 
     /// Reuse the loaded models while giving each recording its own speaker state.
-    func diarize(samples: [Float], sessionId: String?, includeEmbeddings: Bool, includeVoiceSamples: Bool) throws
+    func diarize(
+        samples: [Float], sessionId: String?, includeEmbeddings: Bool, includeVoiceSamples: Bool, includeVoicePCM: Bool
+    ) throws
         -> Output
     {
         forgetIdleSessions()
@@ -420,7 +424,7 @@ actor DiarizerService {
         // active in the whole window, divided by the frames of this one segment. The shorter the segment, the
         // higher it comes out, so a fragment outscores long clean speech: it picks a vector, it does not
         // measure how good one is.
-        let voiceSamples = includeVoiceSamples ? soloVoiceSamples(audio: samples, segments: result.segments) {
+        let voiceSamples = includeVoiceSamples ? soloVoiceSamples(audio: samples, segments: result.segments, includePCM: includeVoicePCM) {
             try manager.extractSpeakerEmbedding(from: $0)
         } : [:]
         guard includeEmbeddings else { return Output(result: result, embeddings: [:], voiceSamples: voiceSamples, epoch: epoch) }
@@ -597,6 +601,17 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         .map { $0.lowercased() == "true" } ?? false
     let includeVoiceSamples = parts.first(where: { $0.name == "include_voice_samples" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) } == "true"
+    let legacyVoiceModel = "wespeaker-256"
+    let voiceSampleModel: String
+    if includeVoiceSamples, let specifiedModel = parts.first(where: { $0.name == "voice_sample_model" }) {
+        guard let model = String(bytes: specifiedModel.body, encoding: .utf8),
+              model == legacyVoiceModel || model == VoiceEmbeddingClient.model
+        else { return jsonResponse(400, "Bad Request", ["error": "unsupported voice sample model"]) }
+        voiceSampleModel = model
+    } else {
+        voiceSampleModel = legacyVoiceModel
+    }
+    let interoperableVoice = voiceSampleModel == VoiceEmbeddingClient.model
     // A live recording marks each ~6 s slice. Slices begin mid-sentence, which is
     // where Parakeet drops words, so their text comes from the live-text server
     // when one is configured.
@@ -711,7 +726,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                 do {
                     let out = try await diarService.diarize(
                         samples: samples, sessionId: sessionId, includeEmbeddings: includeEmbeddings,
-                        includeVoiceSamples: includeVoiceSamples
+                        includeVoiceSamples: includeVoiceSamples, includeVoicePCM: interoperableVoice
                     )
                     diarBox.set(.success(out))
                 } catch {
@@ -788,7 +803,6 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     }
 
     do {
-        let elapsed = Date().timeIntervalSince(reqStart)
         let cleanText = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let segments = buildSegments(from: transcript.pieces, fullText: cleanText)
 
@@ -838,14 +852,30 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             embeddingsValue = NSNull()
         }
 
+        let deadline = DispatchTime.now() + 3
+        var voiceResponses: [String: [String: Any]] = [:]
+        for (speaker, sample) in enrollmentSamples.sorted(by: { $0.key < $1.key }) {
+            let vector: [Float]?
+            if interoperableVoice {
+                vector = sample.pcm.flatMap { voiceEmbeddingClient?.encode($0, deadline: deadline) }
+            } else {
+                vector = sample.embedding
+            }
+            if let vector { voiceResponses[speaker] = sample.response(using: vector) }
+        }
+        if interoperableVoice && voiceResponses.count < enrollmentSamples.count {
+            log("transcribe: ECAPA unavailable for some qualified voice samples — keeping transcription")
+        }
+
+        let elapsed = Date().timeIntervalSince(reqStart)
         let body: [String: Any] = [
             "text": cleanText,
             "segments": segmentDicts,
             "language": NSNull(),
             "speakers": speakersValue,
             "speaker_embeddings": embeddingsValue,
-            "speaker_voice_samples": enrollmentSamples.isEmpty ? NSNull() : [
-                "model_id": "wespeaker-256", "speakers": enrollmentSamples.mapValues(\.response),
+            "speaker_voice_samples": voiceResponses.isEmpty ? NSNull() : [
+                "model_id": voiceSampleModel, "speakers": voiceResponses,
             ] as [String: Any],
             "diarization": diarizationValue,
             "embeddings": NSNull(),

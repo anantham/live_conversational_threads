@@ -20,7 +20,7 @@ The owner's directive (verbatim intent, 2026-06-24): *don't auto-add to contacts
 **One human-gated identity model, three surfaces.** The system *suggests* with accumulating confidence; a *human confirms*; confirmations are protected and feed back to strengthen future confidence. **Never auto-mutate contacts or auto-assign a name.**
 
 ### 1. Voice → person (task #13)
-- Stable identity rides the **ECAPA 192-dim embedding space** that our unified engine (FluidAudio) emits (the same space IndrasNet/Strix store for cross-recording identity). NOT the unstable per-chunk `SPEAKER_NN` cluster ids.
+- Cross-app identity uses the **192-dimensional SpeechBrain ECAPA-TDNN embedding space** already stored by Indra’s Net. FluidAudio keeps the speaker labels within each recording.
 - Diarization runs on the **slower post-flush refinement loop** over accumulated audio (per the owner's correct intuition + ADR-026), standardizing on **FluidAudio** rather than fragmented backend pyannote pipelines.
 - Each refined cluster → cosine-match its embedding against a per-person **voice library** (`speaker_audio_references`, which already stores per-speaker audio; enroll embeddings alongside) → emit a ranked **suggestion** `{name, confidence, evidence_count}`. Confidence accumulates with similarity × corroborating clips.
 - The suggestion is **never auto-applied**. A human confirms in the speaker panel ("Likely Aditya · 87% · 4 clips" → Confirm / Someone-else / Dismiss). Confirm writes a **human-confirmed (protected) label** and enrolls the clip, strengthening future confidence.
@@ -46,5 +46,12 @@ The owner's directive (verbatim intent, 2026-06-24): *don't auto-add to contacts
 ## Open questions
 
 - Confidence threshold + UX for "enough evidence to suggest" (show raw similarity + clip count; let the human judge).
-- Ensuring FluidAudio provides necessary speaker embeddings in the ECAPA format expected by the identity store.
 - `bhishma` (and other frequent speakers) must exist as confirmed contacts for voice-match to have a target.
+
+## Shared voice embedding contract (2026-12-06)
+
+For a contact with voice evidence, the shared profile vector is the unit-length centroid in the `ecapa-tdnn-192` space. Both apps use `speechbrain/spkrec-ecapa-voxceleb` with 16 kHz mono audio. The public contract uses the model ID and an array of 192 finite JSON numbers. Indra’s Net reads its existing ECAPA centroids and combines them with the explicitly saved, unrevoked samples in that space. Profiles without qualifying voice evidence have no vector.
+
+LCT requests `voice_sample_model=ecapa-tdnn-192` only after recording-level opt-in. FluidAudio screens for at least two non-overlapping 2.5-second solo windows and checks their consistency in its own WeSpeaker space. The M5 sends only those windows over loopback to its Python speech service, which encodes each window with ECAPA and averages the normalized results. Only the resulting ECAPA embedding is available to LCT for an explicit Tailnet match or enrollment action. If the local encoder is unavailable, transcription and speaker labels continue and the ECAPA sample is omitted. Existing callers of the Swift service can still request WeSpeaker output independently.
+
+The existing contact API supports this model and its revocable enrollment format. This update requires compatible M5 Python and Swift services before publishing the LCT client. The existing contact profiles are used in place. Match scores remain suggestions, and saving a sample requires explicit confirmation.
