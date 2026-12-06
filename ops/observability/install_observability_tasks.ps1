@@ -95,7 +95,8 @@ function Get-RegisteredTask {
 }
 
 function Wait-TaskStopped {
-    param([string]$TaskName, [int]$TimeoutSeconds = 30)
+    # 90 s: a component stop may wait up to 60 s for Prometheus to exit (start_observability.ps1).
+    param([string]$TaskName, [int]$TimeoutSeconds = 90)
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do {
@@ -617,7 +618,7 @@ function Test-MigratedExecutableIntegrity {
 }
 
 function Wait-PortsReleased {
-    param([string[]]$Components = $ComponentOrder, [int]$TimeoutSeconds = 30)
+    param([string[]]$Components = $ComponentOrder, [int]$TimeoutSeconds = 90)
 
     $expectedPorts = @($Components | ForEach-Object { ([Uri]$ReadyUrls[$_]).Port })
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
