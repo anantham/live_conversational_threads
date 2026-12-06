@@ -204,7 +204,19 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const hasYouTubeSource = Boolean(bundle && selectYouTubeRef(bundle));
   // A public copy can carry the same conversation id as a recording on this device; its page must not
   // play the owner's private local audio under a "visible to everyone" banner.
-  const { url: localAudioUrl, toAudio, toTranscript } = useLocalConversationPlayback(conversationId, !hasYouTubeSource && !publicId);
+  const { url: storedLocalAudioUrl, toAudio, toTranscript } = useLocalConversationPlayback(conversationId, !hasYouTubeSource && !publicId);
+  const routedAudioFile = !hasYouTubeSource && !publicId ? (location.state?.audioFile || null) : null;
+  const [routedAudioUrl, setRoutedAudioUrl] = useState(null);
+  useEffect(() => {
+    if (!routedAudioFile || typeof URL?.createObjectURL !== "function") {
+      setRoutedAudioUrl(null);
+      return undefined;
+    }
+    const objectUrl = URL.createObjectURL(routedAudioFile);
+    setRoutedAudioUrl(objectUrl);
+    return () => { URL.revokeObjectURL(objectUrl); };
+  }, [routedAudioFile]);
+  const localAudioUrl = routedAudioUrl || storedLocalAudioUrl;
   // The player reports its own time; everything else here is in the transcript's.
   const playedTo = useCallback(seconds => setPlayheadSeconds(seconds == null ? null : toTranscript(seconds)), [toTranscript]);
   // Downloads of the same local audio: only in the view of a map just generated from audio, and only for that

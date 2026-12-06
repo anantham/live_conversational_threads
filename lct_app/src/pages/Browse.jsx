@@ -4,6 +4,7 @@ import { Cloud, FileText, Globe, HardDrive, Trash2 } from "lucide-react";
 import ThreadsFileButton from "../components/threads/ThreadsFileButton";
 import PageHeader from "../components/PageHeader";
 import RecordedConversations from "../components/browse/RecordedConversations.jsx";
+import ConnectedLocalFolder from "../components/browse/ConnectedLocalFolder.jsx";
 import IndrasNetAudioLibrary from "../components/browse/IndrasNetAudioLibrary";
 import PrivateFiles from "./PrivateFiles";
 import PublicThreads from "./PublicThreads";
@@ -380,6 +381,7 @@ export default function Browse() {
         ) : (
         <>
         {sitesMode && <RecordedConversations />}
+        <ConnectedLocalFolder />
         <section className="mx-auto max-w-2xl">
           <div className="mb-3 flex items-end justify-between gap-4">
             <div>
