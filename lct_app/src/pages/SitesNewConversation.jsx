@@ -1,22 +1,25 @@
 import { useSitesRuntime } from '../contexts/SitesRuntimeContext';
 import { requestTranscriptionSession } from '../services/cloud/sonioxSessionClient';
-import { savedPart } from '../services/cloud/playableAudio.js';
 import { configuredMapRoutes, MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
-import { decideLiveChecks, nextLiveChecksFailure, shouldStopLiveChecksRun, standingLiveChecksFailure, runParallelLiveChecks } from '../services/cloud/liveChecksRunner.js';
-import { withCarriedFindings, withEpistemic } from '../services/cloud/bundleFieldMerge.js';
+import { withCarriedFindings } from '../services/cloud/bundleFieldMerge.js';
 import { countLiveCheckCategories } from '../components/recording/transcriptAnnotations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useConversationArchive } from '../hooks/useConversationArchive.js';
 import { useTailnetDefault } from '../hooks/useTailnetDefault.js';
 import { useConfirmHistoryLeave } from '../hooks/useConfirmHistoryLeave.js';
+import { useStartFlowState } from '../hooks/useStartFlowState.js';
+import { useLiveChecksScheduler } from '../hooks/useLiveChecksScheduler.js';
 import { readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { claimRecording } from '../services/cloud/recordingOwnership.js';
 import { partsWithoutWords, savedRecording } from '../services/cloud/recordingResume.js';
 import SavedRecordingNotice from '../components/recording/SavedRecordingNotice.jsx';
 import { ConversationStorageSettings, ConversationStorageStatus } from '../components/recording/ConversationStorage.jsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CloudConversationSession } from '../services/cloud/cloudConversationSession.js';
-import { M5TailnetLiveSession } from '../services/cloud/m5TailnetLiveSession.js';
+import {
+  createLiveRecordingSession,
+  resolveSonioxLimitSeconds,
+  startLiveRecordingSession,
+} from '../services/cloud/liveRecordingSessionFactory.js';
 import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
@@ -47,8 +50,6 @@ import { Compass } from 'lucide-react';
 
 const ACTIVE = new Set(['microphone', 'authorizing', 'connecting', 'recording', 'finalizing']);
 const emptyTranscript = { finalText: '', partialText: '', finalTokens: [], partialTokens: [] };
-// How far into the audio the transcript reaches. Token times are audio time, so pauses are not counted.
-const heardAudioMs = value => Math.max(0, ...[value.finalTokens.at(-1), value.partialTokens.at(-1)].map(token => token?.endMs ?? token?.startMs).filter(Number.isFinite));
 const LEAVE_WARNING = 'Leave this conversation? Download or save your audio, transcript and map first. Unsaved copies will be lost.';
 // While it records into this browser's storage, leaving loses nothing; it does turn the microphone off.
 const PAUSE_WARNING = 'Leave this recording? It pauses, your microphone turns off, and what was recorded is saved in this browser. Come back to this address to resume it.';
@@ -129,14 +130,7 @@ export default function SitesNewConversation() {
   const [mapSchedule, setMapSchedule] = useState(null), [mapNowRequest, setMapNowRequest] = useState(0);
   const [micStream, setMicStream] = useState(null), [micSilent, setMicSilent] = useState(false);
   const [liveContradictions, setLiveContradictions] = useState(false), [liveAssumptions, setLiveAssumptions] = useState(false), [liveFactCheck, setLiveFactCheck] = useState(false);
-  const [liveChecksStatus, setLiveChecksStatus] = useState({ epistemicRunning: false, factCheckRunning: false, error: '' });
   const [thoughtPins, setThoughtPins] = useState([]);
-  const liveChecksController = useRef(null), checkedClaims = useRef(new Set()), verifiedClaims = useRef(new Map()), lastCheckedTranscriptLen = useRef(-1);
-  // The live-checks run in flight (its controller, transcript length and what it checks), the length whose
-  // analysis last failed, and the latest map, which a run's results are merged onto.
-  const liveChecksRun = useRef(null), failedLiveCheck = useRef(null), latestMap = useRef(null);
-  // Counts settled runs, so the effect decides again once nothing is in flight; and the checks wanted now.
-  const [liveChecksSettled, setLiveChecksSettled] = useState(0), liveWantsNow = useRef(null);
   // The whole provider order. The map indicator follows one provider; with the visitor's own key elsewhere in
   // the order, a shared limit on the Site's key does not by itself stop a map, so the indicator is given the order.
   const mapRoutes = useMemo(() => (runtime ? configuredMapRoutes(runtime) : []), [runtime]);
@@ -147,7 +141,7 @@ export default function SitesNewConversation() {
     showAssumptions: liveAssumptions,
     showFactChecks: liveFactCheck,
   }), [liveContradictions, liveAssumptions, liveFactCheck]);
-  const mapReady = useCallback(bundle => { const named = withCarriedFindings(latestMap.current, withSpeakerNames(bundle, speakerNamesNow.current)); latestMap.current = named; setMap(named); archive.update({ map: named }); setNotice(''); }, [archive.update]);
+  const mapReady = useCallback(bundle => { const named = withCarriedFindings(mapNow.current, withSpeakerNames(bundle, speakerNamesNow.current)); mapNow.current = named; setMap(named); archive.update({ map: named }); setNotice(''); }, [archive.update]);
   const keepAttempts = useCallback(used => { if (used === mapAttempts.current) return; mapAttempts.current = used; archive.update({ mapAttempts: used }); }, [archive.update]);
   const renameSpeaker = useCallback((speakerId, name) => {
     speakerNamesNow.current = { ...speakerNamesNow.current, [speakerId]: name };
@@ -252,7 +246,7 @@ export default function SitesNewConversation() {
 
   useEffect(() => {
     alive.current = true; void checkCapabilities();
-    return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); liveChecksController.current?.abort();
+    return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); abortLiveChecksRef.current?.();
       // Leaving pauses: the microphone is off at once, and what the recorder still hands over is saved. The lock goes last.
       const going = session.current, kept = claim.current; claim.current = null;
       const closed = keeps.current && going?.leave ? going.leave() : going?.cancel();
@@ -260,6 +254,7 @@ export default function SitesNewConversation() {
       kept?.release(saved);
     };
   }, [checkCapabilities]);
+  const abortLiveChecksRef = useRef(null);
   const flushArchive = useRef(archive.flush);
   flushArchive.current = archive.flush;
   useEffect(() => {
@@ -281,28 +276,20 @@ export default function SitesNewConversation() {
   // While the speech order is the default one, Start asks once more whether the M5 answers, so turning
   // Tailscale on needs no reload. It asks unless the person chose audio only: with Soniox closed the page is on
   // audio only by itself, and the M5 may be what makes transcription possible. The wait is short and bounded.
-  // The request then runs from an effect, in a render that has the answer: whether this is transcribed, what
-  // the dialog names and what is recorded are all decided there, from what is true then.
-  const [startAsked, setStartAsked] = useState(false), [askingStart, setAskingStart] = useState(false);
-  const startPressed = useRef(false), wanted = useRef('start');
+  const { askingStart, trigger: triggerStartFlow } = useStartFlowState({
+    aliveRef: alive,
+    visitRef: visit,
+    onReady: action => (action === 'start' ? requestRecording(transcribe) : requestSaved(action)),
+  });
   // 'start', or what is wanted of a recording opened from this browser: 'resume', 'fill' or 'finish'.
-  async function pressStart(action = 'start') {
-    if (startPressed.current) return;
-    wanted.current = action;
+  function pressStart(action = 'start') {
     const audioOnly = action === 'start' ? transcriptionChoice === false : !recording?.transcribe;
-    if (audioOnly || !speechDefault?.automatic) { requestNow.current(); return; }
-    const here = visit.current;
-    startPressed.current = true; setAskingStart(true);
-    try { await speechDefault.checkForStart(); } finally { startPressed.current = false; }
-    if (alive.current) { setAskingStart(false); if (here === visit.current) setStartAsked(true); }
+    return triggerStartFlow({
+      action,
+      shouldCheck: !audioOnly && Boolean(speechDefault?.automatic),
+      runCheck: () => speechDefault.checkForStart(),
+    });
   }
-  const requestNow = useRef(null);
-  requestNow.current = () => (wanted.current === 'start' ? requestRecording(transcribe) : requestSaved(wanted.current));
-  useEffect(() => {
-    if (!startAsked) return;
-    setStartAsked(false);
-    requestNow.current();
-  }, [startAsked]);
 
   function requestRecording(transcribe) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
@@ -446,43 +433,34 @@ export default function SitesNewConversation() {
 
   // `from`: the saved recording this session goes on from. Until it records, nothing about it is stored, so a resume
   // that fails leaves the recording as it was.
-  function makeSession(kind, { transcribe, m5Url = '', m5Token = '', includeVoiceSamples = false, voiceRecordingId }, from = null) {
-    let made, recorded = !from;
-    const mine = () => session.current === made, shown = () => alive.current && mine();
-    // The archive outlives this page: a page that was left still stores what the recorder hands over last.
-    const keep = patch => { if (mine()) archive.update({ ...patch, ...(made.resumeInfo ? { resume: made.resumeInfo() } : {}) }); };
-    const onStage = value => {
-      // Stopped before it recorded anything, perhaps with the microphone prompt still open: paused as before.
-      if (from && !recorded && value.stage === 'cancelled') { if (shown()) pausedAgain(from); return; }
-      if (shown()) setActivity(value);
-      recorded ||= ['recording', 'stopped'].includes(value.stage);
-      if (recorded) keep({ stage: value.stage });
-    };
-    const onAudio = value => { if (shown()) setAudio(value); keep({ segments: value.segments.map(savedPart) }); };
-    const onAudioChunk = chunk => { if (mine()) { keep({}); archive.append(chunk); } };
-    const onMicStream = value => { if (shown()) setMicStream(value); };
-    if (kind === 'm5') {
-      made = new M5TailnetLiveSession({
-        url: m5Url,
-        token: m5Token,
-        ...(from ? { resumeFrom: from } : {}),
-        onStage: value => { onStage(value); if (shown() && value.stage === 'stopped') clearRecoverable(); },
-        onAudio, onAudioChunk, onMicStream,
-        onVoiceSamples: includeVoiceSamples && voiceRecordingId
-          ? values => { if (shown()) voiceIdentity.collect(voiceRecordingId, values); } : undefined,
-        onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (value.finalTokens.length || value.partialTokens.length) { setVoiceMetrics(prev => ({ ...prev, lastWordAt: Date.now() })); const firstWords = !voiceFirst.current; voiceFirst.current = true; const ttftMs = Math.max(0, Date.now() - voiceStarted.current); setVoiceHealth({ service: 'm5_tailnet', ok: true, at: Date.now(), detail: firstWords ? `First words received in ${(ttftMs / 1000).toFixed(1)} s via M5 Tailnet.` : 'Receiving diarized chunks from M5 Tailnet.' }); } },
-        onMetrics: metrics => { if (shown()) setVoiceMetrics(prev => ({ ...metrics, lastWordAt: prev?.lastWordAt ?? null })); },
-        onFailure: failure => { if (shown()) { recoverableError.current = failure.recoverable ? failure.message : ''; setError(failure.message); setVoiceHealth({ service: 'm5_tailnet', ok: false, at: Date.now(), detail: failure.message }); } },
-      });
-      return made;
-    }
-    made = new CloudConversationSession({
-      ...(from ? { resumeFrom: from } : {}),
-      onStage, onAudio, onAudioChunk, onMicStream,
-      onTranscript: value => { keep({ transcript: value }); if (!shown()) return; setTranscript(value); if (recorded && made.state !== 'idle' && (value.finalTokens.length || value.partialTokens.length)) { const firstWords = !voiceFirst.current; voiceFirst.current = true; const now = Date.now(); const elapsedMs = Math.max(0, now - voiceStarted.current); const heardMs = heardAudioMs(value); setVoiceMetrics(prev => ({ provider: 'soniox', ttftMs: prev?.ttftMs ?? elapsedMs, lastLatencyMs: null, lastWordAt: now, audioSeconds: heardMs ? Math.round(heardMs / 1000) : prev?.audioSeconds ?? null, costUsd: heardMs ? (heardMs / 60_000) * 0.002 : prev?.costUsd ?? null })); setVoiceHealth({ service: 'soniox', ok: true, at: now, detail: firstWords ? `First words received after ${Math.round(elapsedMs / 1000)} s, including setup and waiting for speech.` : 'Transcript is receiving words from Soniox.' }); } },
-      onFailure: failure => { if (shown()) { setError(failure.message); if (transcribe) setVoiceHealth({ service: 'soniox', ok: false, at: Date.now(), detail: failure.message }); } },
+  function makeSession(kind, plan, from = null) {
+    return createLiveRecordingSession({
+      kind,
+      plan,
+      from,
+      isMine: made => session.current === made,
+      isShown: made => alive.current && session.current === made,
+      onStageUpdate: setActivity,
+      onPausedAgain: pausedAgain,
+      onKeep: patch => archive.update(patch),
+      onAudio: setAudio,
+      onAudioChunk: chunk => archive.append(chunk),
+      onMicStream: setMicStream,
+      onTranscript: setTranscript,
+      onVoiceSamples: (recId, values) => voiceIdentity.collect(recId, values),
+      onVoiceMetrics: setVoiceMetrics,
+      onVoiceHealth: setVoiceHealth,
+      onStoppedClearRecoverable: clearRecoverable,
+      onFailure: ({ failure, service, reportHealth }) => {
+        if (service === 'm5_tailnet') {
+          recoverableError.current = failure.recoverable ? failure.message : '';
+        }
+        setError(failure.message);
+        if (reportHealth) setVoiceHealth({ service, ok: false, at: Date.now(), detail: failure.message });
+      },
+      voiceStartedRef: voiceStarted,
+      voiceFirstRef: voiceFirst,
     });
-    return made;
   }
 
   async function begin(plan, resuming) {
@@ -507,8 +485,7 @@ export default function SitesNewConversation() {
       session.current?.cancel(); setAudio(null); setMap(null); setMapError(''); setPanel(null); setTranscript(emptyTranscript); setError(''); setNotice('');
       speakerNamesNow.current = {}; setSpeakerNames({}); setMicStream(null); setMicSilent(false);
       resetVoiceIdentity();
-      liveChecksController.current?.abort(); liveChecksRun.current = null; checkedClaims.current.clear(); verifiedClaims.current.clear(); lastCheckedTranscriptLen.current = -1; failedLiveCheck.current = null;
-      setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
+      resetLiveChecksRef.current?.();
       setThoughtPins([]); setLocate(null); setSavedPause(null); setElsewhere(false); mapAttempts.current = 0;
       const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference, recipients: recordingRecipients(plan),
         ...(mapOrder ? { mapAnswer: { recipientSet: JSON.stringify(mapOrder.recipients), yes: mapOrder.ownKeys && readMapConsent(mapOrder.recipients) === true } } : {}) };
@@ -521,15 +498,8 @@ export default function SitesNewConversation() {
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
     // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
-    const startCloud = cloud => {
-      const key = runtime?.keys.soniox;
-      const limitSeconds = key
-        ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds)
-        : capabilities?.transcription?.max_session_seconds;
-      return cloud.start({ transcribe, maxSessionSeconds: transcribe ? limitSeconds : AUDIO_ONLY_SECONDS,
-        ...(key ? { requestSession: ({ signal }) => requestTranscriptionSession({ signal, key }) } : {}) });
-    };
-    const next = makeSession(useM5Live ? 'm5' : 'cloud', { ...plan, voiceRecordingId }, from);
+    const kind = useM5Live ? 'm5' : 'cloud';
+    const next = makeSession(kind, { ...plan, voiceRecordingId }, from);
     setActiveVoiceProvider(transcribe ? (useM5Live ? 'm5_tailnet' : 'soniox') : null);
     session.current = next;
     // From here the session has it: Stop works, and a microphone prompt left open does not hold anything else up.
@@ -540,7 +510,7 @@ export default function SitesNewConversation() {
       if (from && alive.current && session.current === made) setSavedPause(null);
     };
     try {
-      if (useM5Live) await next.start(); else await startCloud(next);
+      await startLiveRecordingSession({ session: next, kind, transcribe, runtime, capabilities, requestTranscriptionSession });
       settledStart(next);
     } catch (failure) {
       if (!alive.current || session.current !== next) return;
@@ -548,15 +518,16 @@ export default function SitesNewConversation() {
       // providers in order, so carry on with Soniox when it is set up (the consent dialog named it).
       if (useM5Live && failure?.canTryNext && sonioxFallback && sonioxLive) {
         const waiting = from?.pending.length || 0;
-        const fallbackLimit = runtime?.keys.soniox
-          ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds)
-          : capabilities?.transcription?.max_session_seconds;
+        const fallbackLimit = resolveSonioxLimitSeconds({ runtime, capabilities });
         setError(''); setNotice(`${failure.message} Using Soniox instead. It stops by itself after ${durationText(fallbackLimit)} at most.${waiting ? ` ${waiting === 1 ? 'One earlier part has' : `${waiting} earlier parts have`} no words yet. Pause and reload this page to transcribe ${waiting === 1 ? 'it' : 'them'} when the M5 answers again.` : ''}`);
         // Nothing from the M5 attempt may describe the Soniox session.
         setVoiceHealth(null); setVoiceMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
         const cloud = makeSession('cloud', plan, from);
         session.current = cloud; setActiveVoiceProvider('soniox');
-        try { await startCloud(cloud); settledStart(cloud); } catch (again) { if (alive.current && session.current === cloud) { setError(again.message); backToPaused(cloud); } }
+        try {
+          await startLiveRecordingSession({ session: cloud, kind: 'cloud', transcribe, runtime, capabilities, requestTranscriptionSession });
+          settledStart(cloud);
+        } catch (again) { if (alive.current && session.current === cloud) { setError(again.message); backToPaused(cloud); } }
         return;
       }
       setError(failure.message); backToPaused(next);
@@ -723,93 +694,24 @@ export default function SitesNewConversation() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showTranscript, pinCurrentThought]);
   const wantEpistemicChecks = liveContradictions || liveAssumptions;
-  useEffect(() => {
-    latestMap.current = map;
-    liveWantsNow.current = { wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck };
-    const standing = standingLiveChecksFailure(failedLiveCheck.current, liveWantsNow.current);
-    if (failedLiveCheck.current && !standing) {
-      // The checks changed after a failure: it no longer applies, and neither does its message.
-      failedLiveCheck.current = null;
-      setLiveChecksStatus(status => ({ ...status, error: '' }));
-    }
-    if (!wantEpistemicChecks && !liveFactCheck) {
-      // Turning every live check off stops a run in flight: it must not keep spending or editing the map.
-      failedLiveCheck.current = null;
-      if (liveChecksRun.current) {
-        liveChecksRun.current.controller.abort();
-        liveChecksRun.current = null;
-        setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
-      }
-      return;
-    }
-    // A run still doing a kind of check the user has just turned off stops; the decision below may start
-    // one for what remains.
-    const inFlight = liveChecksRun.current;
-    if (shouldStopLiveChecksRun(inFlight, { wantEpistemic: wantEpistemicChecks, wantFacts: liveFactCheck })) {
-      inFlight.controller.abort();
-      liveChecksRun.current = null;
-      setLiveChecksStatus({ epistemicRunning: false, factCheckRunning: false, error: '' });
-    }
-    if (!map || !recordingArtifact?.source || !personalMapRoutes.length) return;
-    // This effect re-runs on every map change, including the run's own results, so the decision must
-    // not start the paid analysis again for a transcript it already analysed (decideLiveChecks).
-    const decision = decideLiveChecks({
-      wantEpistemic: wantEpistemicChecks,
-      wantFacts: liveFactCheck,
-      bundle: map,
-      lastCheckedLength: lastCheckedTranscriptLen.current,
-      failed: failedLiveCheck.current,
-      inFlightLength: liveChecksRun.current?.length ?? null,
-      checkedClaims: checkedClaims.current,
-    });
-    if (!decision.run) return;
-    liveChecksRun.current?.controller.abort();
-    const controller = new AbortController();
-    const run = { controller, length: decision.length, checkFacts: decision.checkFacts, checkFallacies: decision.checkFallacies, analysisFor: decision.analysisFor };
-    liveChecksRun.current = run;
-    liveChecksController.current = controller;
-    // A facts-only run after a failed analysis of this transcript keeps that failure visible.
-    const carried = !decision.checkFallacies && failedLiveCheck.current?.length === decision.length ? failedLiveCheck.current : null;
-    // Read when a status arrives: the failure may have been dropped while this run was working.
-    const carriedError = () => (carried && failedLiveCheck.current === carried ? carried.message || '' : '');
-    void runParallelLiveChecks({
-      source: recordingArtifact.source,
-      bundle: map,
-      routes: personalMapRoutes,
-      checkFallacies: decision.checkFallacies,
-      checkFacts: decision.checkFacts,
-      checkedClaims: checkedClaims.current,
-      verifications: verifiedClaims.current,
-      signal: controller.signal,
-      onBundle: enriched => {
-        if (!alive.current || controller.signal.aborted) return;
-        // The run owns only the epistemic field: merge it onto the latest map, so a newer map of the same
-        // transcript (completion, regeneration) is not replaced by the snapshot this run started from.
-        const named = withSpeakerNames(withEpistemic(latestMap.current || enriched, enriched.epistemic), speakerNamesNow.current);
-        latestMap.current = named;
-        setMap(named);
-        archive.update({ map: named });
-      },
-      onEpistemicDone: () => {
-        if (controller.signal.aborted) return;
-        lastCheckedTranscriptLen.current = decision.length;
-        failedLiveCheck.current = null;
-      },
-      onStatus: status => {
-        if (alive.current && !controller.signal.aborted) setLiveChecksStatus({ ...status, error: status.error || carriedError() });
-      },
-    }).then(result => {
-      const current = liveChecksRun.current === run;
-      if (current) liveChecksRun.current = null;
-      // Recorded against the checks wanted now, not when the run started (nextLiveChecksFailure).
-      if (!controller.signal.aborted) {
-        failedLiveCheck.current = nextLiveChecksFailure(failedLiveCheck.current, { decision, result, wants: liveWantsNow.current });
-      }
-      // Checks turned on while this run was in flight may still have work (decideLiveChecks waits for it). So may a run
-      // the user stopped: it gives its unfinished claims back only now, after the page decided without them.
-      if (alive.current && !liveChecksRun.current) setLiveChecksSettled(n => n + 1);
-    });
-  }, [wantEpistemicChecks, liveFactCheck, map, recordingArtifact?.source, personalMapRoutes, archive.update, liveChecksSettled]);
+  const resetLiveChecksRef = useRef(null);
+  const { status: liveChecksStatus, reset: resetLiveChecks, abort: abortLiveChecks } = useLiveChecksScheduler({
+    wantEpistemic: wantEpistemicChecks,
+    wantFacts: liveFactCheck,
+    map,
+    mapRef: mapNow,
+    recordingSource: recordingArtifact?.source,
+    routes: personalMapRoutes,
+    aliveRef: alive,
+    onEnrichedMap: merged => {
+      const named = withSpeakerNames(merged, speakerNamesNow.current);
+      mapNow.current = named;
+      setMap(named);
+      archive.update({ map: named });
+    },
+  });
+  resetLiveChecksRef.current = resetLiveChecks;
+  abortLiveChecksRef.current = abortLiveChecks;
   const hasContent = Boolean(audio || map || transcript.finalTokens.length || transcript.partialTokens.length);
   const warnBeforeLeaving = active || (hasContent && !['saved', 'readonly'].includes(archive.status.state));
   const leaveWarning = activity?.stage === 'recording' && keeps.current && archive.status.state !== 'error' ? PAUSE_WARNING : LEAVE_WARNING;
