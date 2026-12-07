@@ -652,11 +652,18 @@ export default function SitesNewConversation() {
     };
   }, [voiceMetrics, transcript.finalText, transcript.finalTokens, audio, activity?.stage, elapsed, activeVoiceProvider, liveVoiceProvider]);
 
+  // Memoize 7-day localStorage cost summary only when map runs/cost change, not on every incoming transcript word.
+  const sevenDayCostSummary = useMemo(
+    () => summarizeSitesCosts(readSitesCostEntries(), '7d'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mapMetrics?.runs, mapMetrics?.costUsd],
+  );
+
   const liveMapMetrics = useMemo(() => {
     const finalText = transcript.finalText || '';
     const wordsReady = finalText.trim() ? finalText.trim().split(/\s+/).length : 0;
     const configuredModel = runtime?.preferences?.mapChain?.[0]?.model || '';
-    const sevenDay = summarizeSitesCosts(readSitesCostEntries(), '7d');
+    const sevenDay = sevenDayCostSummary;
     if (!mapMetrics && !configuredModel && !wordsReady && !sevenDay.hasReportedCost) return null;
     return {
       provider: mapMetrics?.provider || backend,
@@ -670,7 +677,7 @@ export default function SitesNewConversation() {
       costUsd: mapMetrics?.costUsd ?? null,
       sevenDayCostUsd: mapMetrics?.sevenDayCostUsd ?? (sevenDay.hasReportedCost ? sevenDay.reportedCostUsd : null),
     };
-  }, [mapMetrics, transcript.finalText, runtime?.preferences?.mapChain, backend]);
+  }, [mapMetrics, transcript.finalText, runtime?.preferences?.mapChain, backend, sevenDayCostSummary]);
 
   const showTranscript = Boolean(recording?.transcribe);
   const pinCurrentThought = useCallback(() => {

@@ -18,6 +18,7 @@ import {
   removeThreadsLibraryRecord,
 } from "../services/threadsLibraryStore";
 import { buildContactOptions, participantKey } from "./browseParticipants";
+import { downloadBlob, downloadJSON } from "../utils/downloadBlob";
 
 function formatDuration(seconds) {
   if (!seconds) return null;
@@ -177,14 +178,7 @@ export default function Browse() {
           .replace(/[^a-z0-9-_ ]/gi, "_")
           .slice(0, 60)
           .trim() || "conversation";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${safe}.threads`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `${safe}.threads`);
     } catch (err) {
       console.error("[Browse] .threads export failed:", err);
       alert(`Export failed: ${err.message}`);
@@ -231,15 +225,7 @@ export default function Browse() {
           .replace(/[^a-z0-9-_ ]/gi, "_")
           .slice(0, 50)
           .trim() || "contact";
-      const blob = new Blob([JSON.stringify(bundle)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${label}-corpus.threads`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadJSON(bundle, `${label}-corpus.threads`);
     } catch (err) {
       console.error("[Browse] combined .threads export failed:", err);
       alert(`Combine failed: ${err.message}`);
