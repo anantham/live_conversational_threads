@@ -10,13 +10,12 @@ import PrivateFiles from "./PrivateFiles";
 import PublicThreads from "./PublicThreads";
 import { apiFetch, API_BASE_URL } from "../services/apiClient";
 import { useDataProvider } from "../services/dataProvider";
-import { loadLatestDraft, summarizeLocalDraft } from "../services/localDraftStore";
-import { readThreadsFile } from "../services/threadsArtifact";
 import { useThreadsFileDrop } from "../hooks/useThreadsFileDrop";
 import {
-  listThreadsLibraryRecords,
-  removeThreadsLibraryRecord,
-} from "../services/threadsLibraryStore";
+  loadDeviceLibrarySnapshot,
+  openArtifactFile,
+  removeDeviceArtifact,
+} from "../services/conversationRepository";
 import { buildContactOptions, participantKey } from "./browseParticipants";
 import { downloadBlob, downloadJSON } from "../utils/downloadBlob";
 
@@ -86,11 +85,11 @@ export default function Browse() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listThreadsLibraryRecords(), loadLatestDraft()])
-      .then(([records, draft]) => {
+    loadDeviceLibrarySnapshot()
+      .then(({ artifacts, draftSummary: summary }) => {
         if (cancelled) return;
-        setLocalRecords(records);
-        setDraftSummary(summarizeLocalDraft(draft));
+        setLocalRecords(artifacts);
+        setDraftSummary(summary);
         setLocalError("");
       })
       .catch((localLoadError) => {
@@ -110,8 +109,8 @@ export default function Browse() {
   const openThreadsFile = useCallback(async (file) => {
     setFileError("");
     try {
-      const threadsBundle = await readThreadsFile(file);
-      navigate("/view", { state: { threadsBundle, sourceName: file.name } });
+      const state = await openArtifactFile(file);
+      navigate("/view", { state });
     } catch (fileOpenError) {
       setFileError(`Could not read .threads file: ${String(fileOpenError?.message || fileOpenError)}`);
     }
@@ -125,7 +124,7 @@ export default function Browse() {
     );
     if (!confirmed) return;
     try {
-      await removeThreadsLibraryRecord(record.id);
+      await removeDeviceArtifact(record.id);
       setLocalRecords((current) => current.filter((item) => item.id !== record.id));
     } catch (removeError) {
       setLocalError(`Could not remove the saved artifact: ${String(removeError?.message || removeError)}`);
