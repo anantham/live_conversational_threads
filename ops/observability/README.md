@@ -90,7 +90,9 @@ including through the Scheduled Task wrapper, but every HTTP request still uses
 the unchanged 3-second probe timeout. A probe that cannot initialize emits a
 structured `probe_failure` event with its exception type and message.
 
-Prometheus evaluates `prometheus-alerts.yml` every 15 seconds. The rules cover
+The alert rules moved to TemporalCoordination on 2026-12-06
+(`ops/observability/prometheus-alerts.yml` there, with promtool tests in its CI);
+`prometheus.yml` loads them from the sibling checkout. Prometheus evaluates them every 15 seconds. The rules cover
 target loss, IndrasNet error-writer absence/stoppage/data loss/queue pressure,
 Collector delivery loss/backlog, Tempo storage failures, sustained host CPU,
 process-attribution gaps, process-cardinality pressure, and host-wide thread
@@ -100,15 +102,18 @@ targets: correlate them before tuning timeouts, queue sizes, or worker limits.
 
 ## Deploy alert rules
 
-Rules merged to `main` are not live until this checkout has them and Prometheus
-has loaded them. From the checkout Prometheus reads:
+Rules merged to TemporalCoordination `main` are not live until its checkout on the
+Asus has them (`git pull` there, as for any deploy) and Prometheus has loaded them.
+From the checkout Prometheus reads (this one):
 
     powershell -NoProfile -ExecutionPolicy Bypass -File ops\observability\deploy_alert_rules.ps1 -WhatIf
     powershell -NoProfile -ExecutionPolicy Bypass -File ops\observability\deploy_alert_rules.ps1
 
-The script refuses a locally modified `prometheus-alerts.yml`, a branch other
-than `main`, and anything that is not a fast-forward. It validates the incoming
-files with `promtool` before the checkout changes, then makes Prometheus load
+The script refuses a locally modified rules file in the TemporalCoordination
+checkout (the sibling folder `prometheus.yml` points at), rules that differ from
+TemporalCoordination's `origin/main`, a branch other than `main` here, and anything
+that is not a fast-forward. It validates the incoming
+`prometheus.yml` with the rules on disk using `promtool` before this checkout changes, then makes Prometheus load
 them and verifies at Prometheus (`/api/v1/rules`, `/metrics`) that exactly the
 alert rules in the file are loaded, that the configuration was loaded after the
 files last changed, and that every rule group evaluated with health `ok`.
