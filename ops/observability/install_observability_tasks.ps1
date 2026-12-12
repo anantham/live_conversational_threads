@@ -95,7 +95,9 @@ function Get-RegisteredTask {
 }
 
 function Wait-TaskStopped {
-    param([string]$TaskName, [int]$TimeoutSeconds = 30)
+    # 90 s of headroom (was 30). A full sequential stop can take 60 s for Prometheus plus
+    # 20 s for each other component (start_observability.ps1), so 30 s was already short.
+    param([string]$TaskName, [int]$TimeoutSeconds = 90)
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do {
@@ -617,7 +619,7 @@ function Test-MigratedExecutableIntegrity {
 }
 
 function Wait-PortsReleased {
-    param([string[]]$Components = $ComponentOrder, [int]$TimeoutSeconds = 30)
+    param([string[]]$Components = $ComponentOrder, [int]$TimeoutSeconds = 90)
 
     $expectedPorts = @($Components | ForEach-Object { ([Uri]$ReadyUrls[$_]).Port })
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)

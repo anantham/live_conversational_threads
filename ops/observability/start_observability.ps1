@@ -250,10 +250,18 @@ function Get-DescendantProcessIds {
     return $descendants
 }
 
+# How long a killed process may take to exit. Stop-Process kills outright on Windows; the
+# wait is the kernel tearing down the address space. Prometheus with its memory-mapped TSDB
+# took over 20 s on 2026-12-06 (the deploy warned, then it exited on its own), so it gets
+# longer; everything else, including the emergency -Force path, keeps the old 20 s.
+$StopWaitSeconds = 20
+$StopWaitSecondsByComponent = @{ "Prometheus" = 60 }
+
 function Stop-ProcessTree {
     param(
         [int]$ProcessId,
-        [switch]$Force
+        [switch]$Force,
+        [int]$WaitSeconds = $StopWaitSeconds
     )
 
     # Snapshot descendants BEFORE stopping the root: once the root exits its
@@ -269,7 +277,7 @@ function Stop-ProcessTree {
     } else {
         Stop-Process -Id $ProcessId -ErrorAction SilentlyContinue
     }
-    Wait-Process -Id $ProcessId -Timeout 20 -ErrorAction SilentlyContinue
+    Wait-Process -Id $ProcessId -Timeout $WaitSeconds -ErrorAction SilentlyContinue
 
     # Reap any child that outlived the root. Force is deliberate: the root failed
     # to shut them down, and leaving them running is exactly the leak we are
@@ -407,9 +415,10 @@ function Stop-Component {
         return
     }
 
-    Stop-ProcessTree -ProcessId $process.Id
+    $wait = if ($StopWaitSecondsByComponent.ContainsKey($Name)) { $StopWaitSecondsByComponent[$Name] } else { $StopWaitSeconds }
+    Stop-ProcessTree -ProcessId $process.Id -WaitSeconds $wait
     if (Get-Process -Id $process.Id -ErrorAction SilentlyContinue) {
-        Write-Warning "$Name PID $($process.Id) did not stop within 20 seconds; leaving it running"
+        Write-Warning "$Name PID $($process.Id) did not stop within $wait seconds; leaving it running"
         return
     }
     Remove-Item -LiteralPath (Join-Path $PidRoot ("{0}.pid" -f $Name.ToLowerInvariant())) -Force
