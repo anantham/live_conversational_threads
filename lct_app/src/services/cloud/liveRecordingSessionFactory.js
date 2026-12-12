@@ -1,3 +1,4 @@
+import { TalkMapLocalLiveSession } from './talkMapLocalLiveSession.js';
 import { CloudConversationSession } from './cloudConversationSession.js';
 import { M5TailnetLiveSession } from './m5TailnetLiveSession.js';
 import { savedPart } from './playableAudio.js';
@@ -49,7 +50,7 @@ export function createLiveRecordingSession({
   onStoppedClearRecoverable,
   voiceStartedRef,
   voiceFirstRef,
-  SessionClasses = { M5TailnetLiveSession, CloudConversationSession },
+  SessionClasses = { M5TailnetLiveSession, CloudConversationSession, TalkMapLocalLiveSession },
 }) {
   const {
     transcribe = false,
@@ -96,6 +97,37 @@ export function createLiveRecordingSession({
   const handleMicStream = value => {
     if (shown()) onMicStream(value);
   };
+
+  if (kind === 'talkmap') {
+    made = new SessionClasses.TalkMapLocalLiveSession({
+      url: plan.talkMapUrl,
+      mode: plan.talkMapMode,
+      m5Url,
+      m5Token,
+      onStage: handleStage,
+      onAudio: handleAudio,
+      onAudioChunk: handleAudioChunk,
+      onVoiceSamples: includeVoiceSamples && voiceRecordingId
+        ? values => { if (shown()) onVoiceSamples?.(voiceRecordingId, values); }
+        : undefined,
+      onTranscript: value => {
+        keep({ transcript: value });
+        if (!shown()) return;
+        onTranscript(value);
+        if (value.finalTokens.length || value.partialTokens.length) {
+          voiceFirstRef.current = true;
+          onVoiceHealth({ service: 'talkmap_mac', ok: true, at: Date.now(), detail: 'Receiving on-device transcript from TalkMap Mac helper.' });
+        }
+      },
+      onMetrics: metrics => {
+        if (shown()) onVoiceMetrics(prev => ({ ...metrics, lastWordAt: metrics.lastWordAt ?? prev?.lastWordAt ?? null }));
+      },
+      onFailure: failure => {
+        if (shown()) onFailure({ failure, service: 'talkmap_mac', reportHealth: true });
+      },
+    });
+    return made;
+  }
 
   if (kind === 'm5') {
     made = new SessionClasses.M5TailnetLiveSession({
@@ -198,7 +230,7 @@ export function startLiveRecordingSession({
   capabilities,
   requestTranscriptionSession,
 }) {
-  if (kind === 'm5') {
+  if (kind === 'm5' || kind === 'talkmap') {
     return session.start();
   }
   const key = runtime?.keys?.soniox;

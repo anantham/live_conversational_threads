@@ -101,3 +101,30 @@ describe('liveRecordingSessionFactory', () => {
     expect(current.start).toHaveBeenCalledTimes(1);
   });
 });
+
+// Test intent: the factory consumes frozen TalkMap settings and forwards samples only
+// when explicit voice-sample consent was included in that recording plan.
+it.each([false, true])('uses frozen TalkMap transport with voice sample consent=%s', async includeVoiceSamples => {
+  let opts;
+  class FakeTalkMap {
+    constructor(options) { opts = options; }
+    async start() { return 'started-locally'; }
+  }
+  const collected = [];
+  const current = createLiveRecordingSession({
+    kind: 'talkmap',
+    plan: { transcribe: true, talkMapUrl: 'http://127.0.0.1:8789', talkMapMode: 'meeting', m5Url: 'https://frozen.test/transcribe', m5Token: 'synthetic-key', includeVoiceSamples, voiceRecordingId: 'synthetic-recording' },
+    isMine: () => true, isShown: () => true,
+    onVoiceSamples: (...args) => collected.push(args),
+    SessionClasses: { TalkMapLocalLiveSession: FakeTalkMap },
+  });
+  expect(opts.url).toBe('http://127.0.0.1:8789');
+  expect(opts.m5Url).toBe('https://frozen.test/transcribe');
+  expect(opts.m5Token).toBe('synthetic-key');
+  expect(opts.mode).toBe('meeting');
+  if (includeVoiceSamples) {
+    opts.onVoiceSamples([{ speaker: 'Remote: S1' }]);
+    expect(collected).toEqual([['synthetic-recording', [{ speaker: 'Remote: S1' }]]]);
+  } else expect(opts.onVoiceSamples).toBeUndefined();
+  expect(await startLiveRecordingSession({ session: current, kind: 'talkmap', runtime: { keys: { soniox: 'synthetic-other' } } })).toBe('started-locally');
+});

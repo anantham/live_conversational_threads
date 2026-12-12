@@ -20,6 +20,7 @@ import {
   resolveSonioxLimitSeconds,
   startLiveRecordingSession,
 } from '../services/cloud/liveRecordingSessionFactory.js';
+import { probeTalkMapBridge } from '../services/cloud/talkMapLocalLiveSession.js';
 import { privateRequest } from '../services/privateFiles.js';
 import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
@@ -156,6 +157,7 @@ export default function SitesNewConversation() {
   // The person's own choice of mode, and the mode Start found. They are kept apart: a mode nobody chose must not
   // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
   const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
+  const [talkMapBridge, setTalkMapBridge] = useState(null), [useTalkMapMac, setUseTalkMapMac] = useState(false), [talkMapMode, setTalkMapMode] = useState('meeting');
   const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
   // While a saved recording is being read, panels open from the top bar only. Opening one, even to close it
   // again, is the person's choice, and reading keeps it.
@@ -241,11 +243,17 @@ export default function SitesNewConversation() {
     }
   }, []);
 
+  const checkTalkMap = useCallback(async () => {
+    const status = await probeTalkMapBridge();
+    if (!alive.current) return;
+    setTalkMapBridge(status.ok ? status : null);
+    if (!status.ok) setUseTalkMapMac(false);
+  }, []);
   const checkSpeechDefault = speechDefault?.check;
-  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); }, [checkCapabilities, checkSpeechDefault]);
+  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); void checkTalkMap(); }, [checkCapabilities, checkSpeechDefault, checkTalkMap]);
 
   useEffect(() => {
-    alive.current = true; void checkCapabilities();
+    alive.current = true; void checkCapabilities(); void checkTalkMap();
     return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); abortLiveChecksRef.current?.();
       // Leaving pauses: the microphone is off at once, and what the recorder still hands over is saved. The lock goes last.
       const going = session.current, kept = claim.current; claim.current = null;
@@ -253,7 +261,7 @@ export default function SitesNewConversation() {
       const saved = Promise.allSettled([closed, savedWork.current]).then(() => flushArchive.current());
       kept?.release(saved);
     };
-  }, [checkCapabilities]);
+  }, [checkCapabilities, checkTalkMap]);
   const abortLiveChecksRef = useRef(null);
   const flushArchive = useRef(archive.flush);
   flushArchive.current = archive.flush;
@@ -300,13 +308,16 @@ export default function SitesNewConversation() {
     // audio the dialog never named.
     // The M5 address is frozen with the rest: Settings saved in another tab reach this page while the
     // dialog is open, and the recording must go to the server that was named, not a newer address.
-    const voiceProvider = transcribe ? liveVoiceProvider : null;
-    const sonioxFallback = transcribe && livePlan.sonioxFallback;
+    const viaTalkMap = Boolean(transcribe && useTalkMapMac && talkMapBridge?.ok);
+    const voiceProvider = viaTalkMap ? 'talkmap_mac' : transcribe ? liveVoiceProvider : null;
+    const sonioxFallback = !viaTalkMap && transcribe && livePlan.sonioxFallback;
     const viaM5 = voiceProvider === 'm5_tailnet';
-    const m5Url = viaM5 ? runtime?.preferences.m5TailnetUrl || '' : '';
+    const m5Url = (viaM5 || (viaTalkMap && talkMapMode === 'meeting')) ? runtime?.preferences.m5TailnetUrl || '' : '';
     // The server's token travels with its address, so a token saved for another server cannot be sent here.
     const plan = { transcribe, voiceProvider, sonioxFallback, m5Url,
-      m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '', includeVoiceSamples: viaM5 && voiceIdentity.enabled };
+      ...(viaTalkMap ? { talkMapUrl: talkMapBridge.url, talkMapMode } : {}),
+      m5Token: (viaM5 || viaTalkMap) ? runtime?.keys.m5_tailnet || '' : '',
+      includeVoiceSamples: Boolean((viaM5 || (viaTalkMap && m5Url)) && voiceIdentity.enabled) };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
     const agreed = hasRecordingConsent(recipients);
@@ -318,7 +329,7 @@ export default function SitesNewConversation() {
     const mapQuestion = words.length && readMapConsent(words) === null
       ? { words, names: mapRecipientNames(mapRoutes, MAP_PROVIDERS) } : null;
     if (agreed && !mapQuestion) { void start(plan); return; }
-    setPendingRecording({ ...plan, recipients, agreed, mapQuestion, m5Server: voiceProvider === 'm5_tailnet' ? m5ServerOrigin(m5Url) : '' });
+    setPendingRecording({ ...plan, recipients, agreed, mapQuestion, m5Server: viaM5 || (viaTalkMap && m5Url) ? m5ServerOrigin(m5Url) : '' });
   }
 
   // Resume, Finish and Transcribe for a recording opened from this browser. They go where this recording was agreed
@@ -497,10 +508,11 @@ export default function SitesNewConversation() {
     }
     setVoiceHealth(null); setInferenceHealth(null); setVoiceMetrics(null); setMapMetrics(null); voiceStarted.current = Date.now(); voiceFirst.current = false;
     // Only the provider the dialog named: never whichever is preferred by the time the user confirms.
+    const useTalkMapLive = transcribe && consentedProvider === 'talkmap_mac';
     const useM5Live = transcribe && consentedProvider === 'm5_tailnet';
-    const kind = useM5Live ? 'm5' : 'cloud';
+    const kind = useTalkMapLive ? 'talkmap' : useM5Live ? 'm5' : 'cloud';
     const next = makeSession(kind, { ...plan, voiceRecordingId }, from);
-    setActiveVoiceProvider(transcribe ? (useM5Live ? 'm5_tailnet' : 'soniox') : null);
+    setActiveVoiceProvider(transcribe ? consentedProvider : null);
     session.current = next;
     // From here the session has it: Stop works, and a microphone prompt left open does not hold anything else up.
     taking.current = null; setFilling(false);
@@ -571,7 +583,7 @@ export default function SitesNewConversation() {
   // The same rule Settings describes: the first enabled provider that can transcribe live.
   const livePlan = liveSpeechPlan(speechOrder, { sonioxAvailable });
   const liveVoiceProvider = livePlan.provider || 'soniox';
-  const live = runtime?.credentialsReady !== false && (sonioxLive || m5Live);
+  const live = (useTalkMapMac && Boolean(talkMapBridge?.ok)) || (runtime?.credentialsReady !== false && (sonioxLive || m5Live));
   // A fast check stays silent; only one that runs past two seconds says so.
   const slowSetup = Boolean(setup && elapsed >= 2);
   // At the shared limit the page records audio only; the visitor's own choice returns when it lifts.
@@ -802,7 +814,32 @@ export default function SitesNewConversation() {
           <ConversationTranscriptionSetting supported={supported} live={Boolean(live)}
             busy={restoring || saving || generating || filling || active || activity?.stage === 'paused' || askingStart || Boolean(pendingRecording)}
             transcribe={transcribe} onChange={setTranscriptionChoice} />
-          {transcribe && liveVoiceProvider === 'm5_tailnet' && <div className="mt-3">
+          {talkMapBridge?.ok && (
+            <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-slate-800">
+              <label className="flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={useTalkMapMac}
+                  disabled={active || activity?.stage === 'paused'}
+                  onChange={event => setUseTalkMapMac(event.target.checked)}
+                />
+                <span>Use TalkMap Mac helper (Mic + System Audio)</span>
+              </label>
+              {useTalkMapMac && (
+                <select
+                  aria-label="TalkMap capture mode"
+                  value={talkMapMode}
+                  disabled={active || activity?.stage === 'paused'}
+                  onChange={event => setTalkMapMode(event.target.value)}
+                  className="mt-2 min-h-9 w-full rounded border border-slate-300 bg-white px-2 text-xs"
+                >
+                  <option value="meeting">Meeting (Mic + System Audio for Zoom / Meet)</option>
+                  <option value="in_person">In-Person (Mic Only)</option>
+                </select>
+              )}
+            </div>
+          )}
+          {transcribe && (liveVoiceProvider === 'm5_tailnet' || (useTalkMapMac && talkMapBridge?.ok && runtime?.preferences?.m5TailnetUrl)) && <div className="mt-3">
             <VoiceSampleConsent checked={voiceIdentity.enabled} onChange={voiceIdentity.setEnabled}
               disabled={restoring || filling || active || Boolean(pendingRecording) || askingStart || activity?.stage === 'paused'} />
           </div>}
@@ -857,6 +894,6 @@ export default function SitesNewConversation() {
         </div>}
       </div>
     </footer>
-    {pendingRecording && <RecordingConsentDialog confirmLabel={{ resume: 'Resume recording', fill: 'Transcribe', finish: 'Transcribe and finish' }[pendingRecording.action] || ''} retention={pendingRecording.action ? recording?.retention : archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} agreed={pendingRecording.agreed} mapRecipients={pendingRecording.mapQuestion?.names} maxSeconds={runtime?.keys.soniox ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds) : capabilities?.transcription?.max_session_seconds} onCancel={() => { const { action } = pendingRecording; setPendingRecording(null); if (action === 'finish' && withoutWords(savedPause.pending.length)) void take(() => finishSaved(null)); }} onConfirm={maps => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); if (plan.mapQuestion) rememberMapConsent(plan.mapQuestion.words, maps); void carryOut(plan); }} />}
+    {pendingRecording && <RecordingConsentDialog confirmLabel={{ resume: 'Resume recording', fill: 'Transcribe', finish: 'Transcribe and finish' }[pendingRecording.action] || ''} retention={pendingRecording.action ? recording?.retention : archive.preference} transcribe={pendingRecording.transcribe} voiceProvider={pendingRecording.voiceProvider || undefined} sonioxFallback={pendingRecording.sonioxFallback} m5Server={pendingRecording.m5Server} talkMapUrl={pendingRecording.talkMapUrl} talkMapMode={pendingRecording.talkMapMode} agreed={pendingRecording.agreed} mapRecipients={pendingRecording.mapQuestion?.names} maxSeconds={runtime?.keys.soniox ? (capabilities?.transcription?.personal_max_session_seconds ?? capabilities?.transcription?.max_session_seconds) : capabilities?.transcription?.max_session_seconds} onCancel={() => { const { action } = pendingRecording; setPendingRecording(null); if (action === 'finish' && withoutWords(savedPause.pending.length)) void take(() => finishSaved(null)); }} onConfirm={maps => { const plan = pendingRecording; setPendingRecording(null); rememberRecordingConsent(plan.recipients); if (plan.mapQuestion) rememberMapConsent(plan.mapQuestion.words, maps); void carryOut(plan); }} />}
   </main>;
 }

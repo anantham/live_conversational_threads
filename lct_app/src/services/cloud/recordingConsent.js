@@ -30,8 +30,9 @@ export function m5ServerOrigin(url) {
 const SONIOX = 'soniox', SONIOX_FALLBACK = 'soniox:fallback';
 
 // Every place this recording's audio may be sent. Audio only sends it nowhere, so the list is empty.
-export function recordingRecipients({ transcribe, voiceProvider, sonioxFallback = false, m5Url = '' }) {
+export function recordingRecipients({ transcribe, voiceProvider, sonioxFallback = false, m5Url = '', talkMapUrl = 'http://127.0.0.1:8789', talkMapMode = 'meeting' }) {
   if (!transcribe) return [];
+  if (voiceProvider === 'talkmap_mac') return [`talkmap_mac:${new URL(talkMapUrl).origin}`, ...(m5Url && talkMapMode === 'meeting' ? [`m5_tailnet:${m5ServerOrigin(m5Url)}`] : [])];
   if (voiceProvider === 'm5_tailnet') return [`m5_tailnet:${m5ServerOrigin(m5Url)}`, ...(sonioxFallback ? [SONIOX_FALLBACK] : [])];
   return [SONIOX];
 }
