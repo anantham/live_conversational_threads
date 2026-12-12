@@ -1,3 +1,22 @@
+## 2026-12-12 21:21 IST — Restore TalkMap live Sortformer support on M5
+
+Codex owns integration on fix/sortformer-m5-release, based on a81f3864.
+High risk for production speech service and optional voice handling. Consolidated
+the Swift service from 227b65a2, including indexed Sortformer activity,
+profile isolation and speaker-only uploads. The former installation at 24eb1e72
+ignored the requested profile. Its healthy status did not imply model support.
+
+- Release build from locked dependencies passed. Both profile scripts passed
+  on loopback with synthetic speech and the public AMI fixture. The TalkMap
+  cd5f73c client accepted two six-second synthetic slices with the expected
+  model ID, stable epoch, nonempty intervals and identical final retry.
+  All 31 live-text routing and fallback checks passed on scratch listeners.
+- Check the exact release in CI and independent review before activation.
+  Preserve existing listener and text routing. Named participant enrollment
+  must stay off on the shared listener. Retain the previous executable and
+  launch configuration. Verify model readiness and repeat the native test on
+  the installed service before calling the release live.
+
 ## 2026-12-06 — ADR-058 shared ECAPA voice space
 
 - LCT and Indra’s Net share the existing `ecapa-tdnn-192` contract for explicit match and enrollment. FluidAudio preserves diarization and decides which non-overlapping, consistent windows are suitable. The Python encoder accepts those windows from a direct loopback caller and returns a unit ECAPA vector. The LCT client validates model and size before offering a profile action.
