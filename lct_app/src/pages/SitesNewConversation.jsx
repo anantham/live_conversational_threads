@@ -157,6 +157,7 @@ export default function SitesNewConversation() {
   // The person's own choice of mode, and the mode Start found. They are kept apart: a mode nobody chose must not
   // stop Start from asking whether the M5 answers, or outlast the dialog and recording it was found for.
   const [transcriptionChoice, setTranscriptionChoice] = useState(null), [startMode, setStartMode] = useState(null);
+  const [talkMapConnecting, setTalkMapConnecting] = useState(false), [talkMapError, setTalkMapError] = useState('');
   const [talkMapBridge, setTalkMapBridge] = useState(null), [useTalkMapMac, setUseTalkMapMac] = useState(false), [talkMapMode, setTalkMapMode] = useState('meeting');
   const session = useRef(null), setupRequest = useRef(null), saveRequest = useRef(null), alive = useRef(true), starting = useRef(false), stopControl = useRef(null), resumeControl = useRef(null);
   // While a saved recording is being read, panels open from the top bar only. Opening one, even to close it
@@ -244,16 +245,19 @@ export default function SitesNewConversation() {
   }, []);
 
   const checkTalkMap = useCallback(async () => {
+    setTalkMapConnecting(true); setTalkMapError('');
     const status = await probeTalkMapBridge();
     if (!alive.current) return;
+    setTalkMapConnecting(false);
     setTalkMapBridge(status.ok ? status : null);
+    if (!status.ok) setTalkMapError('TalkMap Mac helper is unavailable. Open it on this Mac, then connect again.');
     if (!status.ok) setUseTalkMapMac(false);
   }, []);
   const checkSpeechDefault = speechDefault?.check;
-  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); void checkTalkMap(); }, [checkCapabilities, checkSpeechDefault, checkTalkMap]);
+  const refreshServices = useCallback(() => { void checkCapabilities(); void checkSpeechDefault?.(); }, [checkCapabilities, checkSpeechDefault]);
 
   useEffect(() => {
-    alive.current = true; void checkCapabilities(); void checkTalkMap();
+    alive.current = true; void checkCapabilities();
     return () => { alive.current = false; setupRequest.current?.abort(); saveRequest.current?.abort(); abortLiveChecksRef.current?.();
       // Leaving pauses: the microphone is off at once, and what the recorder still hands over is saved. The lock goes last.
       const going = session.current, kept = claim.current; claim.current = null;
@@ -261,7 +265,7 @@ export default function SitesNewConversation() {
       const saved = Promise.allSettled([closed, savedWork.current]).then(() => flushArchive.current());
       kept?.release(saved);
     };
-  }, [checkCapabilities, checkTalkMap]);
+  }, [checkCapabilities]);
   const abortLiveChecksRef = useRef(null);
   const flushArchive = useRef(archive.flush);
   flushArchive.current = archive.flush;
@@ -814,6 +818,10 @@ export default function SitesNewConversation() {
           <ConversationTranscriptionSetting supported={supported} live={Boolean(live)}
             busy={restoring || saving || generating || filling || active || activity?.stage === 'paused' || askingStart || Boolean(pendingRecording)}
             transcribe={transcribe} onChange={setTranscriptionChoice} />
+          <button type="button" className="mt-3 min-h-11 text-xs underline" disabled={talkMapConnecting || active || activity?.stage === 'paused' || Boolean(pendingRecording)} onClick={() => void checkTalkMap()}>
+            {talkMapConnecting ? 'Connecting to TalkMap…' : 'Connect TalkMap Mac helper'}
+          </button>
+          {talkMapError && <p role="status" className="mt-1 text-xs text-slate-600">{talkMapError}</p>}
           {talkMapBridge?.ok && (
             <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-slate-800">
               <label className="flex items-center gap-2 font-medium">

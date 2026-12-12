@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Laptop, Mic, Trash2 } from 'lucide-react';
 import { listLocalConversations, deleteLocalConversation } from '../../services/cloud/localConversationStore.js';
-import { fetchTalkMapThreadsArtifact, listTalkMapSessions } from '../../services/cloud/talkMapLocalLiveSession.js';
+import { fetchTalkMapThreadsArtifact, listTalkMapSessions, probeTalkMapBridge } from '../../services/cloud/talkMapLocalLiveSession.js';
 import { validateThreadsArtifact } from '../../services/threadsArtifact.js';
 
 export default function RecordedConversations() {
   const [records, setRecords] = useState(null), [error, setError] = useState(''), [retry, setRetry] = useState(0);
   const [macSessions, setMacSessions] = useState([]);
+  const [macConnecting, setMacConnecting] = useState(false), [macConnected, setMacConnected] = useState(false), [macError, setMacError] = useState('');
   const [openingId, setOpeningId] = useState(null);
   const navigate = useNavigate();
 
@@ -17,11 +18,23 @@ export default function RecordedConversations() {
       rows => { if (active) { setRecords(rows); setError(''); } },
       () => { if (active) setError('Could not read recordings saved in this browser.'); },
     );
-    listTalkMapSessions().then(rows => {
-      if (active) setMacSessions(rows);
-    });
     return () => { active = false; };
   }, [retry]);
+
+  async function connectMacLibrary() {
+    if (macConnecting) return;
+    setMacConnecting(true); setMacError('');
+    try {
+      const status = await probeTalkMapBridge();
+      if (!status.ok) {
+        setMacConnected(false); setMacSessions([]);
+        setMacError('TalkMap Mac helper is unavailable. Open it on this Mac, then connect again.');
+        return;
+      }
+      const rows = await listTalkMapSessions({ url: status.url });
+      setMacSessions(rows); setMacConnected(true);
+    } finally { setMacConnecting(false); }
+  }
 
   async function remove(record) {
     if (!window.confirm(`Remove “${record.title}” and its audio from this device? This cannot be undone. Cloud copies are not affected.`)) return;
@@ -30,7 +43,7 @@ export default function RecordedConversations() {
   }
 
   async function openMacSession(session) {
-    if (openingId) return;
+    if (!macConnected || openingId) return;
     setOpeningId(session.id);
     setError('');
     try {
@@ -46,6 +59,10 @@ export default function RecordedConversations() {
 
   return <section className="mx-auto mb-8 max-w-2xl" aria-label="Recorded on this device"><h2 className="text-base font-semibold text-slate-800">Recorded on this device</h2>
     <p className="mt-2 text-xs leading-5 text-slate-500">Audio, transcripts and maps saved in this browser{macSessions.length ? ' and locally via TalkMap on this Mac' : ''}. Clearing site data removes browser copies; download anything you want to keep elsewhere.</p>
+    <button type="button" className="mt-3 min-h-11 text-xs underline" disabled={macConnecting} onClick={() => void connectMacLibrary()}>
+      {macConnecting ? 'Connecting to TalkMap…' : macConnected ? 'Refresh TalkMap Mac library' : 'Connect TalkMap Mac library'}
+    </button>
+    {macError && <p role="status" className="mt-1 text-xs text-slate-600">{macError}</p>}
     {error && <p role="alert" className="mt-3 text-sm text-rose-800">{error} <button className="min-h-11 underline" onClick={() => setRetry(v => v + 1)}>Retry local library</button></p>}
     {!records && !error && <p className="mt-4 text-sm">Loading recordings…</p>}
     {records?.length === 0 && macSessions.length === 0 && <p className="mt-4 text-sm text-slate-500">No recordings saved here yet. <Link className="underline" to="/new">Start a conversation</Link></p>}

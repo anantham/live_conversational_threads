@@ -241,7 +241,7 @@ describe('Sites recording page', () => {
     expect(container.querySelectorAll('[aria-label="Start session"]')).toHaveLength(1);
     expect(button('Check connections').closest('details')).toBeNull();
     expect(fixture.sessions).toHaveLength(0);
-    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', 'http://127.0.0.1:8789/health']);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status']);
     expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
   });
 
@@ -789,7 +789,7 @@ describe('Sites recording page', () => {
     transcribe = true; privateUploads = true; await mount(); await record('Record and transcribe');
     await deliverTranscript(); await click('Stop recording');
     const expected = transcriptJSON();
-    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', 'http://127.0.0.1:8789/health', '/api/cloud/openrouter/status']);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', '/api/cloud/openrouter/status']);
     const describedBy = button('Save transcript privately').getAttribute('aria-describedby');
     expect(container.querySelector(`#${describedBy}`)?.textContent).toBe('Private cloud copies stay until you delete them. Saving privately does not publish them.');
     fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ file: { id: 'synthetic-transcript' } }), { status: 201 }));
@@ -810,7 +810,7 @@ describe('Sites recording page', () => {
     await deliverTranscript(); await click('Stop recording');
     expect(container.querySelector('a[download$=".transcript.json"]')).toBeTruthy();
     expect(button('Save transcript privately').disabled).toBe(true);
-    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', 'http://127.0.0.1:8789/health', '/api/cloud/openrouter/status']);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', '/api/cloud/openrouter/status']);
   });
 
   it('retains partial transcript JSON without audio after cancelling a private save', async () => {
@@ -1818,6 +1818,19 @@ describe('Sites recording page: browser Back and Forward', () => {
 // Test intent: TalkMap consent names every recipient, refusal sends nothing, and
 // confirmation uses the frozen provider/address despite changing settings.
 describe('TalkMap recording consent integration', () => {
+  it('contacts no helper on mount or general service refresh; failed opt-in never starts capture', async () => {
+    transcribe = true;
+    await mountSites(sitesRuntime(['soniox']));
+    await click('More options'); await click('Settings');
+    await click('Check connections');
+    expect(fetch.mock.calls.some(([url]) => url.startsWith('http://127.0.0.1:8789'))).toBe(false);
+    await click('Connect TalkMap Mac helper');
+    expect(fetch.mock.calls.filter(([url]) => url.startsWith('http://127.0.0.1:8789')).map(([url]) => url)).toEqual(['http://127.0.0.1:8789/health']);
+    expect(container.textContent).toContain('TalkMap Mac helper is unavailable');
+    expect(container.textContent).not.toContain('Use TalkMap Mac helper (Mic + System Audio)');
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+  });
+
   async function readyTalkMap() {
     transcribe = true;
     const originalFetch = fetch.getMockImplementation();
@@ -1828,6 +1841,8 @@ describe('TalkMap recording consent integration', () => {
     });
     await mountSites(sitesRuntime(['soniox'], 'https://first.test/transcribe'));
     await click('More options'); await click('Settings');
+    expect(fetch.mock.calls.some(([url]) => url.startsWith('http://127.0.0.1:8789'))).toBe(false);
+    await click('Connect TalkMap Mac helper');
     const helper = [...container.querySelectorAll('label')].find(label => label.textContent.includes('Use TalkMap Mac helper'));
     await act(async () => helper.querySelector('input').click());
     await click('Close tools');
