@@ -30,7 +30,7 @@ class NoRedirect(HTTPRedirectHandler):
 CLIENT = build_opener(ProxyHandler({}), NoRedirect())
 
 
-def post(endpoint: str, wav: bytes, fields: list[tuple[str, str]]) -> tuple[int, dict]:
+def post(endpoint: str, wav: bytes, fields: list[tuple[str, str]], *, headers=None) -> tuple[int, dict]:
     boundary = uuid4().hex
     parts = [
         f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
@@ -41,7 +41,7 @@ def post(endpoint: str, wav: bytes, fields: list[tuple[str, str]]) -> tuple[int,
         'Content-Type: audio/wav\r\n\r\n'.encode() + wav + f"\r\n--{boundary}--\r\n".encode()
     )
     request = Request(endpoint, b"".join(parts),
-                      {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                      {"Content-Type": f"multipart/form-data; boundary={boundary}", **(headers or {})})
     try:
         with CLIENT.open(request, timeout=20) as response:
             return response.status, json.load(response)

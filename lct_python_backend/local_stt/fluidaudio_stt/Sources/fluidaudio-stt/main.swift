@@ -581,10 +581,21 @@ server.middleware.append { request in
     return .raw(204, "No Content", headers, nil)
 }
 
-server["/health"] = withCORS { _ in
+/// Sortformer can replay earlier activity from this stream. Keep it on the
+/// native loopback route even when Standard is available to other machines.
+func allowsSortformer(_ request: HttpRequest) -> Bool {
+    guard request.address == "127.0.0.1", let host = request.headers["host"]?.lowercased(),
+          host == "127.0.0.1:\(port)" || host == "localhost:\(port)" else { return false }
+    return !request.headers.keys.contains {
+        $0 == "origin" || $0 == "forwarded" || $0 == "x-real-ip"
+            || $0.hasPrefix("x-forwarded-") || $0.hasPrefix("sec-fetch-")
+    }
+}
+
+server["/health"] = withCORS { request in
     let ready = holder.service != nil
     let hasDiarizer = diarizerHolder.service != nil
-    let hasSortformer = sortformerHolder.service != nil
+    let hasSortformer = allowsSortformer(request) && sortformerHolder.service != nil
     var profiles: [LiveDiarizationProfile] = hasDiarizer ? [.standard, .shortTurns] : []
     if hasSortformer { profiles.append(.sortformer) }
     let body: [String: Any] = [
@@ -687,6 +698,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         guard diarizerHolder.service != nil else {
             return jsonResponse(503, "Service Unavailable", ["error": "short_turns diarization is unavailable"])
         }
+    }
+    if profile == .sortformer && !allowsSortformer(request) {
+        return jsonResponse(403, "Forbidden", ["error": "Sortformer requires a direct local request"])
     }
     let requestedEnrollment = parts.filter { $0.name == "sortformer_enrollment_pcm16" }
     var enrollment: [Data] = []
@@ -1143,6 +1157,7 @@ func serve(_ socket: BoundedSocket) {
         return
     }
     let (params, handler) = server.dispatch(request)
+    request.address = try? socket.peername()
     request.params = params
     reply(handler(request), on: socket, requestUnread: false)
 }

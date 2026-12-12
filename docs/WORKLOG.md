@@ -17,6 +17,16 @@ ignored the requested profile. Its healthy status did not imply model support.
   launch configuration. Verify model readiness and repeat the native test on
   the installed service before calling the release live.
 
+- 21:30 IST update for #342. Sortformer can repeat recent activity, so the
+  service at main.swift:584 and the upload handler now require a loopback
+  peer, local Host and no browser or proxy markers for this profile. This
+  trusts local processes. The original readiness check exposed the model to
+  a browser fixture. The corrected build refused all four cases and retained
+  normal text. The native client, two alternating synthetic voices (A-B-A-B),
+  profile tests, missing-model refusal and 31 caption checks passed.
+  Review of the first candidate returned a quota error without a verdict.
+  Review must cover this revision. The shared process remains unchanged.
+
 ## 2026-12-06 — ADR-058 shared ECAPA voice space
 
 - LCT and Indra’s Net share the existing `ecapa-tdnn-192` contract for explicit match and enrollment. FluidAudio preserves diarization and decides which non-overlapping, consistent windows are suitable. The Python encoder accepts those windows from a direct loopback caller and returns a unit ECAPA vector. The LCT client validates model and size before offering a profile action.

@@ -4,17 +4,20 @@
 Test intent: the first live upload can be pending, the next one completes
 its original timestamps, and a final retry settles the tail exactly once.
 Check model refusal, gap recovery, and independence of ASR and voice export.
+Refuse browser and proxied Sortformer requests while preserving ordinary transcription.
 Check exact sub-300 ms speaker-only tails and repeated final receipts.
 """
 
 import argparse
 from io import BytesIO
+import json
+from urllib.request import Request
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 import wave
 
-from check_diarization_profiles import post, wav_prefix
+from check_diarization_profiles import CLIENT, post, wav_prefix
 
 
 def check(endpoint, wav, unavailable):
@@ -36,6 +39,17 @@ def check(endpoint, wav, unavailable):
     for invalid in (sort(0)[:-1], sort(-1), sort(0) + [("diarization_slice_index", "1")],
                     sort(0) + [("include_voice_samples", "true")], sort(0) + [("include_embeddings", "true")]):
         assert post(endpoint, wav, invalid)[0] == 400
+
+    # A stream may repeat earlier activity. Check the boundary on reads and writes.
+    for headers in ({"Origin": "https://example.invalid"}, {"Forwarded": "for=192.0.2.1"},
+                    {"X-Forwarded-For": "192.0.2.1"}, {"Host": "example.invalid"}):
+        with CLIENT.open(Request(endpoint.split("/v1/")[0] + "/health", headers=headers), timeout=5) as r:
+            health = json.load(r)
+        assert "sortformer" not in health["diarization_profiles"] and not health["sortformer_enrollment"]
+        assert post(endpoint, wav, sort(0), headers=headers)[0] == 403
+    status, regular = post(endpoint, wav, fields, headers={"Origin": "https://example.invalid"})
+    assert status == 200 and regular["text"] == standard["text"]
+    print("Browser and forwarded requests cannot use Sortformer. Ordinary speech still works.")
 
     def submit(index, final=False):
         status, response = post(endpoint, wav, sort(index, final))

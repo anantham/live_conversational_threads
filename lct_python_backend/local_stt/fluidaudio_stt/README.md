@@ -96,7 +96,15 @@ with optional speaker diarization (pyannote segmentation + WeSpeaker).
 
 ### Sortformer speaker activity on live slices
 
-A client can opt into anonymous Sortformer 2.1 with
+A native client connecting directly to `127.0.0.1` or `localhost` on the service
+port can opt into anonymous Sortformer 2.1. Remote, browser and forwarded
+requests do not see this profile in health checks and receive HTTP 403 if
+they request it. Local processes are trusted. Do not configure a proxy that
+strips forwarding metadata and rewrites the host to the local address.
+Reference clips require an explicitly loopback-bound instance. They remain
+disabled on the shared service.
+
+Request the profile with
 `diarization_profile=sortformer`, `diarize=true`, `live_slice=true`, a
 `session_id`, a zero-based `diarization_slice_index` and an explicit
 `diarization_final=true` or `false`. Send six-second slices in order and
@@ -171,7 +179,7 @@ open without sending anything.
 No audio and no transcripts: an upload and its converted copy are deleted when
 the request ends. With `session_id` it keeps that recording's speaker state in
 memory (FluidAudio's voice vectors for each speaker) so numbers stay stable
-across slices. At most 16 recordings are tracked. A tracker is forgotten after
+across slices. Standard and Short turns share 16 tracking slots. A tracker is forgotten after
 5 minutes without an upload (checked once a minute) and on restart, and is
 never taken away to make room: with all 16 in use, a new `session_id` is
 diarized untracked and the reply says `_session_tracked: false`.
@@ -189,8 +197,10 @@ the app's browser page calls it through Tailscale Serve
 A caller can spend the Mac's compute, and can take all 16 speaker trackers so
 that new recordings run untracked. A caller that knows another recording's
 `session_id` can add speakers to that recording's tracker; it receives speaker
-numbers, never the stored vectors. A reply only ever describes the audio in
-the request it answers.
+numbers, never the stored vectors. Standard and Short turns return activity
+for the current upload. Local Sortformer uses a separate pool of 16 trackers
+and can repeat activity from the last three slices in a stream. Use a fresh
+random session ID for every recording. A full pool refuses new streams.
 
 ### Browser access (CORS)
 
