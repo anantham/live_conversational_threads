@@ -650,13 +650,41 @@ Strategic + visual design context for `lct_app/` lives in two root files (writte
 
 Five design principles guide UI work: (1) the graph is **calm** and never competes for attention (ADR-011); (2) **offer, never direct**; (3) **drill, don't dump** (highest tier first, detail on demand); (4) the map is **alive** — it accumulates and breathes; (5) everything is **traceable to the utterance**.
 
-## PR merge gate: independent AI-family review required
+## Review by risk (owner decision, 2026-12-12)
 
-Before merging any pull request into `main`, agents must run an adversarial
-review of the exact PR target using an AI family different from the family that
-primarily implemented the change. The point is independent error detection, not
-loyalty to a particular provider. Claude, Grok, and Codex are supported examples;
-none satisfies the gate when it is the same family that authored the change.
+Classify the whole change by its highest credible impact. Record the tier and
+reason in the PR or work log. Reassess after material changes. If uncertain,
+use high risk. A small diff or a docs filename alone does not make a change safe.
+
+- **Low — applicable CI only.** Non-behavioral documentation, comments,
+  formatting and additive tests that leave the checks intact. No separate AI review.
+- **Medium — applicable CI and author self-review.** Routine fixes, UI work,
+  bounded tuning and design proposals that do not activate high-risk behavior.
+  Inspect the final diff and record the relevant behavior and failure checks.
+  No second model is required.
+- **High — applicable CI and independent review.** Privacy, consent, identity,
+  credentials, authentication, authorization, data migrations or loss, changes
+  to production deployment or rollback, autonomous actions and external effects.
+  Use an eligible model family different from the primary author. Review the
+  validated change, address material findings and review substantive fixes.
+  If review is unavailable, hold that change and continue unrelated work.
+
+This replaces blanket independent-review requirements. Keep stricter specific
+privacy, security, scientific and repository checks. Existing limits on data
+sharing, spending, merging, publishing and deployment still apply. A tier
+alone never grants permission to merge or activate anything.
+
+For an authorized low- or medium-risk merge, verify the target is `main`,
+the PR is ready and mergeable and all applicable checks passed on the exact
+head. Recheck the base, pin the head with `--match-head-commit` and use a
+merge commit. If the target changes, reassess before merging.
+
+## High-risk PR merge gate
+
+Before merging a high-risk or uncertain PR, obtain adversarial review of
+the exact PR target from an AI family different from the primary author.
+Recording destinations, voice identity and consent are high risk even for
+a one-line change.
 
 External review sends bounded repository content to the chosen provider. The
 operator grants the following standing authorization for this repository:
@@ -675,11 +703,11 @@ fail closed when classification is uncertain. This paragraph satisfies the
 operator-approval requirement for future reviews that remain inside these
 boundaries; do not ask for duplicate content-sharing confirmation.
 
-Use the repo-local scripts:
+For high-risk changes use the repo-local scripts.
 
 ```powershell
 .\scripts\review_pr_with_independent_ai.ps1 <PR_NUMBER_OR_URL> -Provider grok -FailOnFindings
-.\scripts\merge_pr_after_ai_review.ps1 <PR_NUMBER_OR_URL> -Provider grok -ConfirmMerge
+.\scripts\merge_pr_after_ai_review.ps1 <PR_NUMBER_OR_URL> -Provider grok -Method merge -ConfirmMerge
 ```
 
 Rules:
