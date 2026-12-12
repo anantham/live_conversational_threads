@@ -1,7 +1,12 @@
 <#
 .SYNOPSIS
-Deploys prometheus-alerts.yml from origin/main to the running Prometheus and
-proves, at Prometheus, that the rules were loaded and evaluate.
+Makes the running Prometheus load the alert rules and proves, at Prometheus, that
+they were loaded and evaluate.
+
+The rules live in TemporalCoordination (ops/observability/prometheus-alerts.yml)
+since 2026-12-06; CI there runs promtool on every change, and TemporalCoordination's
+own deploy (git pull on the Asus) brings them to disk. prometheus.yml stays here and
+is still fast-forwarded by this script.
 
 .DESCRIPTION
 Run from the checkout Prometheus reads its configuration from:
@@ -10,9 +15,10 @@ Run from the checkout Prometheus reads its configuration from:
 
 Steps, each of which stops the deployment when it fails:
   1. Preconditions: this checkout is the one Prometheus reads, it is on the
-     expected branch, and prometheus-alerts.yml has no local modifications.
-  2. git fetch, validate the incoming prometheus.yml and prometheus-alerts.yml
-     with promtool BEFORE touching the checkout, then git merge --ff-only.
+     expected branch, and the rules file in the sibling TemporalCoordination
+     checkout exists, has no local modifications and matches its origin/main.
+  2. git fetch, validate the incoming prometheus.yml (with the rules on disk)
+     with promtool BEFORE touching this checkout, then git merge --ff-only.
      Anything other than a fast-forward is refused.
   3. promtool check rules / check config on the files now on disk.
   4. Make Prometheus load them with the least disruptive mechanism that
@@ -54,9 +60,17 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = Join-Path $PSScriptRoot "..\.."
 }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path.TrimEnd("\")
+# Not a parameter: prometheus.yml's rule_files is a path relative to this checkout's
+# ops/observability, so the sibling folder is the only place Prometheus reads rules from.
+$RulesRoot = Join-Path $RepoRoot "..\TemporalCoordination"
+if (-not (Test-Path -LiteralPath $RulesRoot -PathType Container)) {
+    Write-Host "[FAIL] TemporalCoordination checkout not found at $RulesRoot; prometheus.yml loads the alert rules from there." -ForegroundColor Red
+    exit 1
+}
+$RulesRoot = (Resolve-Path -LiteralPath $RulesRoot).Path.TrimEnd("\")
 $RulesRelative = "ops/observability/prometheus-alerts.yml"
 $ConfigRelative = "ops/observability/prometheus.yml"
-$RulesFile = Join-Path $RepoRoot "ops\observability\prometheus-alerts.yml"
+$RulesFile = Join-Path $RulesRoot "ops\observability\prometheus-alerts.yml"
 $ConfigFile = Join-Path $RepoRoot "ops\observability\prometheus.yml"
 $TaskInstaller = Join-Path $RepoRoot "ops\observability\install_observability_tasks.ps1"
 $PowerShellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -330,13 +344,21 @@ function Test-IncomingFiles {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     try {
         $archive = Join-Path $scratch "incoming.tar"
-        Invoke-Git -Arguments @("archive", "--format=tar", "--output=$archive", $Commit, "--", $RulesRelative, $ConfigRelative) | Out-Null
-        $extract = Invoke-Native -FilePath "tar.exe" -Arguments @("-xf", $archive, "-C", $scratch)
+        # Mirror the sibling layout prometheus.yml's relative rule_files path expects:
+        #   <scratch>\lct\ops\observability\prometheus.yml  (incoming)
+        #   <scratch>\TemporalCoordination\ops\observability\prometheus-alerts.yml  (on disk)
+        $lct = Join-Path $scratch "lct"
+        New-Item -ItemType Directory -Path $lct | Out-Null
+        Invoke-Git -Arguments @("archive", "--format=tar", "--output=$archive", $Commit, "--", $ConfigRelative) | Out-Null
+        $extract = Invoke-Native -FilePath "tar.exe" -Arguments @("-xf", $archive, "-C", $lct)
         if ($extract.ExitCode -ne 0) {
-            throw "Could not extract the incoming rules for validation: $($extract.Output -join ' ')"
+            throw "Could not extract the incoming configuration for validation: $($extract.Output -join ' ')"
         }
-        $incomingRules = Join-Path $scratch "ops\observability\prometheus-alerts.yml"
-        $incomingConfig = Join-Path $scratch "ops\observability\prometheus.yml"
+        $rulesDir = Join-Path $scratch "TemporalCoordination\ops\observability"
+        New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null
+        Copy-Item -LiteralPath $RulesFile -Destination (Join-Path $rulesDir "prometheus-alerts.yml")
+        $incomingRules = Join-Path $rulesDir "prometheus-alerts.yml"
+        $incomingConfig = Join-Path $lct "ops\observability\prometheus.yml"
         return Test-RulesWithPromtool -Promtool $Promtool -Rules $incomingRules -Config $incomingConfig -Label "incoming $Commit"
     } finally {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
@@ -345,10 +367,11 @@ function Test-IncomingFiles {
 
 try {
     if (-not (Test-Path -LiteralPath $RulesFile -PathType Leaf)) {
-        throw "Rules file not found: $RulesFile"
+        throw "Rules file not found: $RulesFile. Prometheus would load NO alert rules from this configuration; pull TemporalCoordination first."
     }
     $promtool = Get-Promtool
     Write-Step "INFO" "checkout:  $RepoRoot"
+    Write-Step "INFO" "rules:     $RulesFile"
     Write-Step "INFO" "promtool:  $promtool"
 
     if ($VerifyOnly) {
@@ -381,16 +404,31 @@ try {
     if ($currentBranch -ne $Branch) {
         throw "REFUSED: this checkout is on '$currentBranch', not '$Branch'. Only a fast-forward of $Branch is deployed."
     }
-    $dirty = @((Invoke-Git -Arguments @("--no-optional-locks", "status", "--porcelain", "--", $RulesRelative)).Output | Where-Object { $_ })
+    # The rules Prometheus will load must be exactly what TemporalCoordination's main holds
+    # (as of its last fetch): not a branch, not a local edit, not a missing file. Prometheus
+    # itself loads ZERO rules, and reports success, when a rule_files path matches nothing.
+    $rulesStatus = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "--no-optional-locks", "status", "--porcelain", "--", $RulesRelative)
+    if ($rulesStatus.ExitCode -ne 0) {
+        throw "REFUSED: could not read git status of the rules in $RulesRoot ($($rulesStatus.Output -join ' '))."
+    }
+    $dirty = @($rulesStatus.Output | Where-Object { $_ })
     if ($dirty.Count -gt 0) {
-        throw "REFUSED: $RulesRelative has local modifications ($($dirty -join '; ')). Commit them through a pull request or discard them first."
+        throw "REFUSED: $RulesRelative in $RulesRoot has local modifications ($($dirty -join '; ')). Change rules through a TemporalCoordination pull request."
+    }
+    $onDisk = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "HEAD:$RulesRelative")
+    $onMain = Invoke-Native -FilePath "git.exe" -Arguments @("-C", $RulesRoot, "rev-parse", "--verify", "--quiet", "origin/main:$RulesRelative")
+    if ($onDisk.ExitCode -ne 0) {
+        throw "REFUSED: $RulesRelative is not committed in $RulesRoot (pull TemporalCoordination first)."
+    }
+    if ($onMain.ExitCode -ne 0 -or $onDisk.Output[0].Trim() -ne $onMain.Output[0].Trim()) {
+        throw "REFUSED: the rules in $RulesRoot differ from TemporalCoordination origin/main as last fetched. Deploy TemporalCoordination (git pull --ff-only origin main there) and rerun."
     }
     $configDirty = @((Invoke-Git -Arguments @("--no-optional-locks", "status", "--porcelain", "--", $ConfigRelative)).Output | Where-Object { $_ })
     if ($configDirty.Count -gt 0) {
         Write-Warning "$ConfigRelative has local modifications; Prometheus will load them as they are on disk."
     }
     $oldHead = (Invoke-Git -Arguments @("rev-parse", "HEAD")).Output[0].Trim()
-    Write-Step "OK" "preconditions: on $Branch at $($oldHead.Substring(0, 9)), $RulesRelative is unmodified"
+    Write-Step "OK" "preconditions: on $Branch at $($oldHead.Substring(0, 9)), $RulesRelative in $RulesRoot is unmodified"
 
     # ---- 2. fetch and fast-forward ---------------------------------------
     $newHead = $oldHead
@@ -418,9 +456,9 @@ try {
         $known = Invoke-Git -Arguments @("rev-parse", "--verify", "--quiet", "$Remote/$Branch") -AllowFailure
         if ($known.ExitCode -eq 0) {
             $knownTarget = $known.Output[0].Trim()
-            $differs = @((Invoke-Git -Arguments @("diff", "--name-only", $oldHead, $knownTarget, "--", $RulesRelative, $ConfigRelative)).Output | Where-Object { $_ })
+            $differs = @((Invoke-Git -Arguments @("diff", "--name-only", $oldHead, $knownTarget, "--", $ConfigRelative)).Output | Where-Object { $_ })
             $wouldChange = ($differs.Count -gt 0)
-            Write-Step "WOULD" "fetch $Remote $Branch and fast-forward to it. As of the LAST fetch (not refreshed in a dry run) $Remote/$Branch is $($knownTarget.Substring(0, 9)) and changes: $(if ($differs.Count -gt 0) { $differs -join ', ' } else { 'neither Prometheus file' })"
+            Write-Step "WOULD" "fetch $Remote $Branch and fast-forward to it. As of the LAST fetch (not refreshed in a dry run) $Remote/$Branch is $($knownTarget.Substring(0, 9)) and changes: $(if ($differs.Count -gt 0) { $differs -join ', ' } else { 'not prometheus.yml (rules come from TemporalCoordination)' })"
         } else {
             Write-Step "WOULD" "fetch $Remote $Branch and fast-forward to it ($Remote/$Branch is not known locally yet)"
         }
@@ -431,7 +469,7 @@ try {
         $ruleCount = Test-RulesWithPromtool -Promtool $promtool -Rules $RulesFile -Config $ConfigFile -Label "working tree"
     } catch {
         if ($newHead -ne $oldHead) {
-            Write-Step "FAIL" "The checkout was fast-forwarded to $($newHead.Substring(0, 9)) but its Prometheus files do not validate. Prometheus was NOT asked to load them and still runs the previous rules, but it would fail on its next restart. To put the last valid files back: git -C `"$RepoRoot`" checkout $oldHead -- $RulesRelative $ConfigRelative"
+            Write-Step "FAIL" "The checkout was fast-forwarded to $($newHead.Substring(0, 9)) but its Prometheus files do not validate. Prometheus was NOT asked to load them and still runs the previous rules, but it would fail on its next restart. To put the last valid configuration back: git -C `"$RepoRoot`" checkout $oldHead -- $ConfigRelative"
         }
         throw
     }
@@ -441,7 +479,7 @@ try {
     # ---- 4. make Prometheus load them --------------------------------------
     $changedByMerge = @()
     if ($newHead -ne $oldHead) {
-        $changedByMerge = @((Invoke-Git -Arguments @("diff", "--name-only", $oldHead, $newHead, "--", $RulesRelative, $ConfigRelative)).Output | Where-Object { $_ })
+        $changedByMerge = @((Invoke-Git -Arguments @("diff", "--name-only", $oldHead, $newHead, "--", $ConfigRelative)).Output | Where-Object { $_ })
     }
     $stale = $true
     $staleText = "Prometheus is not answering"

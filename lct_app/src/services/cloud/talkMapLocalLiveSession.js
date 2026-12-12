@@ -12,7 +12,7 @@
 //   archive, playback, and private file saving work identically to browser recordings.
 
 import { parseM5Segments } from './m5TailnetFileSession.js';
-import { readQualifiedVoiceSamples } from './voiceIdentity.js';
+import { readQualifiedVoiceSamples, requestQualifiedVoiceSamples } from './voiceIdentity.js';
 
 export const DEFAULT_TALKMAP_BRIDGE_URL = 'http://127.0.0.1:8789';
 const PROBE_TIMEOUT_MS = 1200;
@@ -258,6 +258,7 @@ export class TalkMapLocalLiveSession {
   }
 
   async _diarizeRemoteSlice(index, sliceOffsetMs) {
+    if (this.state === 'cancelled') return;
     try {
       const sliceRes = await this.fetchImpl(`${this.url}/api/v1/session/remote-slices/${index}`, {
         method: 'GET',
@@ -265,7 +266,7 @@ export class TalkMapLocalLiveSession {
       });
       if (!sliceRes.ok) return;
       const wavBlob = await sliceRes.blob();
-      if (!wavBlob?.size) return;
+      if (!wavBlob?.size || this.state === 'cancelled') return;
 
       const form = new FormData();
       form.append('file', wavBlob, `remote-slice-${index}.wav`);
@@ -274,7 +275,7 @@ export class TalkMapLocalLiveSession {
       form.append('diarize', 'true');
       form.append('session_id', this.diarizeSessionId);
       if (this.onVoiceSamples && this.diarizeSessionId) {
-        form.append('include_voice_samples', 'true');
+        requestQualifiedVoiceSamples(form);
       }
 
       const headers = this.m5Token ? { Authorization: `Bearer ${this.m5Token}` } : {};
@@ -285,7 +286,7 @@ export class TalkMapLocalLiveSession {
       });
       if (!m5Res.ok) return;
       const payload = await m5Res.json().catch(() => null);
-      if (!payload) return;
+      if (!payload || this.state === 'cancelled') return;
 
       const segments = parseM5Segments(payload);
       if (!segments.length) return;
@@ -359,6 +360,8 @@ export class TalkMapLocalLiveSession {
 
   async start() {
     if (!['idle', 'paused', 'stopped', 'cancelled', 'error'].includes(this.state)) return;
+    const startMark = {};
+    this.startMark = startMark;
     this.segmentNumber += 1;
     this.startedAt = Date.now();
     this.diarizedSliceIndices.clear();
@@ -372,6 +375,11 @@ export class TalkMapLocalLiveSession {
         body: JSON.stringify({ mode: this.mode }),
       });
       const payload = await res.json().catch(() => ({}));
+      if (this.startMark !== startMark) {
+        // A late helper response must not restart polling or upload audio after Stop/leaving.
+        await this.fetchImpl(`${this.url}/api/v1/session/stop`, { method: 'POST' }).catch(() => {});
+        return;
+      }
       if (!res.ok || payload?.ok === false) {
         const message = payload?.error || `TalkMap capture could not start (HTTP ${res.status}).`;
         this._emitStage('error', message);
@@ -390,6 +398,7 @@ export class TalkMapLocalLiveSession {
         void this._pollOnce();
       }, this.pollMs);
     } catch (err) {
+      if (this.startMark !== startMark) return;
       if (this.state !== 'error') {
         const message = err?.message || 'Could not reach TalkMap on 127.0.0.1:8789.';
         this._emitStage('error', message);
@@ -427,6 +436,7 @@ export class TalkMapLocalLiveSession {
   }
 
   async stop() {
+    if (this.state === 'connecting') { this.cancel(); return; }
     if (this.state === 'stopped' || this.state === 'cancelled') return;
     if (this.state === 'recording') {
       this._emitStage('finalizing', 'Finalizing TalkMap transcript & audio…');
@@ -439,8 +449,9 @@ export class TalkMapLocalLiveSession {
   }
 
   cancel() {
+    this.startMark = null;
     this._clearPoll();
-    if (this.state === 'recording') {
+    if (this.state === 'recording' || this.state === 'connecting') {
       void this.fetchImpl(`${this.url}/api/v1/session/stop`, { method: 'POST' }).catch(() => {});
     }
     this._emitStage('cancelled', 'TalkMap capture cancelled.');

@@ -41,7 +41,7 @@ import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from 
 import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 import { PCM_HOP_MS, PCM_WINDOW_MS, PcmWindowBuffer, reconcileWindowPassages } from './pcmWindowBuffer.js';
-import { readQualifiedVoiceSamples } from './voiceIdentity.js';
+import { readQualifiedVoiceSamples, requestQualifiedVoiceSamples } from './voiceIdentity.js';
 
 const MAX_PENDING_PCM_WINDOWS = 8;
 const ARCHIVE_CHUNK_MS = 1000;
@@ -522,7 +522,7 @@ export class M5TailnetLiveSession {
       if (this.diarize) {
         form.append('diarize', 'true');
         if (this.sessionId) form.append('session_id', this.sessionId);
-        if (this.onVoiceSamples && this.sessionId) form.append('include_voice_samples', 'true');
+        if (this.onVoiceSamples && this.sessionId) requestQualifiedVoiceSamples(form);
       }
       const headers = this.token ? { Authorization: `Bearer ${this.token}` } : {};
       const response = await fetch(this.url, { method: 'POST', body: form, headers, redirect: 'error', signal: request.signal });

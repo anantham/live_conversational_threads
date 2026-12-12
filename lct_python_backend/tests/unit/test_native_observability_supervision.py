@@ -59,7 +59,10 @@ STACK_LAUNCHER = OPS_ROOT / "start_observability.ps1"
 MIGRATION_MODULE = OPS_ROOT / "ObservabilityMigration.psm1"
 PROCESS_OWNERSHIP_MODULE = OPS_ROOT / "ObservabilityProcessOwnership.psm1"
 PROMETHEUS_CONFIG = OPS_ROOT / "prometheus.yml"
-PROMETHEUS_RULES = OPS_ROOT / "prometheus-alerts.yml"
+# The rules live in the sibling TemporalCoordination checkout since 2026-12-06.
+PROMETHEUS_RULES = (
+    REPO_ROOT.parent / "TemporalCoordination" / "ops" / "observability" / "prometheus-alerts.yml"
+)
 COLLECTOR_CONFIG = OPS_ROOT / "otel-collector.yml"
 WINDOWS_ONLY = pytest.mark.skipif(
     os.name != "nt",
@@ -599,7 +602,7 @@ def test_prometheus_config_loads_rules_and_loopback_targets():
     config = PROMETHEUS_CONFIG.read_text(encoding="utf-8")
 
     assert "rule_files:" in config
-    assert '"prometheus-alerts.yml"' in config
+    assert '"../../../TemporalCoordination/ops/observability/prometheus-alerts.yml"' in config
     for job, target in {
         "prometheus": "127.0.0.1:9090",
         "otel-collector": "127.0.0.1:18888",
@@ -684,48 +687,8 @@ def test_prometheus_remote_write_receiver_is_disabled_for_local_pull_pipeline():
     assert "--web.enable-remote-write-receiver" not in launcher
 
 
-def test_alert_rules_cover_loss_pressure_and_host_contention():
-    rules = PROMETHEUS_RULES.read_text(encoding="utf-8")
-    required_alerts = {
-        "ObservabilityTargetDown",
-        "IndrasNetErrorWriterMissing",
-        "IndrasNetErrorWriterStopped",
-        "IndrasNetErrorPersistenceLoss",
-        "IndrasNetErrorQueuePressure",
-        "CollectorDeliveryFailure",
-        "CollectorQueueBacklog",
-        "TempoStorageFailure",
-        "SharedHostCpuSaturation",
-        "ProcessAttributionGap",
-        "ProcessCardinalityPressure",
-        "TrackedProcessThreadGrowth",
-    }
-
-    assert required_alerts <= {
-        line.split(":", 1)[1].strip()
-        for line in rules.splitlines()
-        if line.strip().startswith("- alert:")
-    }
-    assert "outcome=~\"dropped|write_failed|unavailable|abandoned\"" in rules
-    assert "tempodb_retention_errors_total" in rules
-    assert "tempo_ingester_failed_flushes_total" in rules
-    assert "process_threads" in rules
-    assert "lct:host_cpu_busy_ratio:avg1m" in rules
-    assert "lct:process_cpu_observed_ratio:avg1m" in rules
-    assert "lct:process_cpu_unattributed_ratio:avg1m" in rules
-    assert "count by (process_pid)" in rules
-    assert '__name__=~"otelcol_' not in rules
-    for metric in (
-        "otelcol_exporter_send_failed_spans",
-        "otelcol_exporter_send_failed_metric_points",
-        "otelcol_receiver_failed_spans",
-        "otelcol_receiver_refused_spans",
-        "otelcol_receiver_failed_metric_points",
-        "otelcol_receiver_refused_metric_points",
-    ):
-        assert metric in rules
-    for forbidden in ("authorization", "cookie", "prompt", "transcript", "response_body"):
-        assert forbidden not in rules.lower()
+# The rules coverage contract (required alerts and signals, forbidden words) moved with
+# the rules to TemporalCoordination: ops/observability/check_rules_contract.py (2026-12-06).
 
 
 def _installed_promtool() -> Path | None:
@@ -780,13 +743,25 @@ def test_installed_collector_accepts_forensic_pull_config():
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-def test_installed_promtool_accepts_config_and_rules():
+def test_installed_promtool_accepts_config_and_rules(tmp_path):
     promtool = _installed_promtool()
     if promtool is None:
         pytest.skip("Pinned native Prometheus is not installed on this host")
+    # This repo owns prometheus.yml; the rules are TemporalCoordination's (its CI tests them).
+    # Without a sibling checkout, validate the config against a stub rules file laid out where
+    # its relative rule_files path points, so prometheus.yml is never left unchecked.
+    config_path = PROMETHEUS_CONFIG
+    if not PROMETHEUS_RULES.is_file():
+        layout = tmp_path / "layout"
+        (layout / "lct" / "ops" / "observability").mkdir(parents=True)
+        stub_dir = layout / "TemporalCoordination" / "ops" / "observability"
+        stub_dir.mkdir(parents=True)
+        (stub_dir / "prometheus-alerts.yml").write_text("groups: []\n", encoding="utf-8")
+        config_path = layout / "lct" / "ops" / "observability" / "prometheus.yml"
+        config_path.write_text(PROMETHEUS_CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
 
     config_result = subprocess.run(
-        [str(promtool), "check", "config", str(PROMETHEUS_CONFIG)],
+        [str(promtool), "check", "config", str(config_path)],
         cwd=OPS_ROOT,
         check=False,
         capture_output=True,
@@ -795,6 +770,8 @@ def test_installed_promtool_accepts_config_and_rules():
     )
     assert config_result.returncode == 0, config_result.stderr or config_result.stdout
 
+    if not PROMETHEUS_RULES.is_file():
+        return
     rules_result = subprocess.run(
         [str(promtool), "check", "rules", str(PROMETHEUS_RULES)],
         cwd=OPS_ROOT,

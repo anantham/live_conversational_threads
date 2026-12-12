@@ -50,6 +50,27 @@ describe('probeTalkMapBridge', () => {
 });
 
 describe('TalkMapLocalLiveSession', () => {
+  // Test intent: Stop/cancel during pending capture setup must prevent late audio uploads and polling.
+  it.each(['stop', 'cancel'])('does not resurrect a pending start after %s', async action => {
+    let finishStart;
+    const urls = [];
+    const fetchImpl = async url => {
+      urls.push(url);
+      if (url.endsWith('/start')) return new Promise(resolve => { finishStart = resolve; });
+      return jsonResponse({ ok: true });
+    };
+    const stages = [];
+    const session = new TalkMapLocalLiveSession({ fetchImpl, m5Url: 'https://m5.test/transcribe', onStage: s => stages.push(s.stage) });
+    const pending = session.start();
+    await session[action]();
+    finishStart(jsonResponse({ ok: true, remoteSliceCount: 1 }));
+    await pending;
+    expect(session.state).toBe('cancelled');
+    expect(stages).not.toContain('recording');
+    expect(urls.filter(url => !url.endsWith('/start') && !url.endsWith('/stop'))).toEqual([]);
+    expect(session.pollTimer).toBeNull();
+  });
+
   it('starts capture, streams dual-channel Me/Remote tokens, and stops cleanly', async () => {
     const stages = [];
     const transcripts = [];
@@ -268,9 +289,9 @@ describe('TalkMapLocalLiveSession', () => {
     expect(validated.metadata.prompt).toContain('TalkMap');
   });
 
-  it('requests include_voice_samples on M5 FluidAudio and forwards qualified WeSpeaker embeddings with Remote: speaker labels', async () => {
+  it('requests include_voice_samples on M5 FluidAudio and forwards qualified ECAPA embeddings with Remote: speaker labels', async () => {
     const fakeWav = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0])], { type: 'audio/wav' });
-    const embedding = Array.from({ length: 256 }, (_, idx) => (idx % 5) * 0.1);
+    const embedding = Array.from({ length: 192 }, (_, idx) => (idx % 5) * 0.1);
     const collectedSamples = [];
     let sentIncludeVoiceSamples = null;
 
@@ -293,10 +314,11 @@ describe('TalkMapLocalLiveSession', () => {
       }
       if (url === 'https://m5.tailnet.ts.net/v1/audio/transcriptions') {
         sentIncludeVoiceSamples = opts.body.get('include_voice_samples');
+        expect(opts.body.get('voice_sample_model')).toBe('ecapa-tdnn-192');
         return jsonResponse({
           segments: [{ start: 1.0, end: 5.5, text: 'Hi from Priya', speaker: 'SPEAKER_00' }],
           speaker_voice_samples: {
-            model_id: 'wespeaker-256',
+            model_id: 'ecapa-tdnn-192',
             speakers: {
               SPEAKER_00: { embedding, solo_seconds: 6.2, cohesion: 0.91 },
               SPEAKER_99: { embedding, solo_seconds: 6.0, cohesion: 0.88 },
@@ -322,7 +344,7 @@ describe('TalkMapLocalLiveSession', () => {
     expect(collectedSamples).toHaveLength(1);
     expect(collectedSamples[0]).toEqual({
       speaker: 'Remote: SPEAKER_00',
-      model_id: 'wespeaker-256',
+      model_id: 'ecapa-tdnn-192',
       embedding,
       solo_seconds: 6.2,
       cohesion: 0.91,

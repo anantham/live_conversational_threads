@@ -241,7 +241,7 @@ describe('Sites recording page', () => {
     expect(container.querySelectorAll('[aria-label="Start session"]')).toHaveLength(1);
     expect(button('Check connections').closest('details')).toBeNull();
     expect(fixture.sessions).toHaveLength(0);
-    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status']);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', 'http://127.0.0.1:8789/health']);
     expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
   });
 
@@ -789,7 +789,7 @@ describe('Sites recording page', () => {
     transcribe = true; privateUploads = true; await mount(); await record('Record and transcribe');
     await deliverTranscript(); await click('Stop recording');
     const expected = transcriptJSON();
-    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', '/api/cloud/openrouter/status']);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', 'http://127.0.0.1:8789/health', '/api/cloud/openrouter/status']);
     const describedBy = button('Save transcript privately').getAttribute('aria-describedby');
     expect(container.querySelector(`#${describedBy}`)?.textContent).toBe('Private cloud copies stay until you delete them. Saving privately does not publish them.');
     fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ file: { id: 'synthetic-transcript' } }), { status: 201 }));
@@ -810,7 +810,7 @@ describe('Sites recording page', () => {
     await deliverTranscript(); await click('Stop recording');
     expect(container.querySelector('a[download$=".transcript.json"]')).toBeTruthy();
     expect(button('Save transcript privately').disabled).toBe(true);
-    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', '/api/cloud/openrouter/status']);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/cloud/soniox/status', '/api/cloud/files/status', 'http://127.0.0.1:8789/health', '/api/cloud/openrouter/status']);
   });
 
   it('retains partial transcript JSON without audio after cancelling a private save', async () => {
@@ -1812,5 +1812,44 @@ describe('Sites recording page: browser Back and Forward', () => {
     expect(window.location.pathname).toBe('/view');
     expect(page()).toBeNull();
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Test intent: TalkMap consent names every recipient, refusal sends nothing, and
+// confirmation uses the frozen provider/address despite changing settings.
+describe('TalkMap recording consent integration', () => {
+  async function readyTalkMap() {
+    transcribe = true;
+    const originalFetch = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, options) => {
+      if (url === 'http://127.0.0.1:8789/health') return jsonResponse({ ok: true, service: 'TalkMap' });
+      if (url.startsWith('http://127.0.0.1:8789/api/')) return jsonResponse({ ok: true, finalTokens: [], partialTokens: [] });
+      return originalFetch(url, options);
+    });
+    await mountSites(sitesRuntime(['soniox'], 'https://first.test/transcribe'));
+    await click('More options'); await click('Settings');
+    const helper = [...container.querySelectorAll('label')].find(label => label.textContent.includes('Use TalkMap Mac helper'));
+    await act(async () => helper.querySelector('input').click());
+    await click('Close tools');
+    await click('Start session');
+  }
+  it('names the helper and M5 before capture and sends nothing on refusal', async () => {
+    await readyTalkMap();
+    expect(destination()).toContain('http://127.0.0.1:8789');
+    expect(destination()).toContain('https://first.test');
+    expect(destination()).not.toContain('Soniox');
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+    await click('Cancel');
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+    expect(fixture.sessions).toHaveLength(0);
+  });
+  it('keeps the consented helper and recipient when settings change before confirmation', async () => {
+    await readyTalkMap();
+    await mountSites(sitesRuntime(['m5_tailnet'], 'https://second.test/transcribe'));
+    await consent(); await click('Start transcription');
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/api/v1/session/start'))).toHaveLength(1);
+    expect(fixture.sessions).toHaveLength(0);
+    expect(agreed().recipients).toEqual(['talkmap_mac:http://127.0.0.1:8789', 'm5_tailnet:https://first.test']);
+    expect(fetch.mock.calls.some(([url]) => url.startsWith('https://second.test'))).toBe(false);
   });
 });

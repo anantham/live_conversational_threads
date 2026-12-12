@@ -43,6 +43,8 @@ import {
   validateThreadsArtifact,
 } from "../services/threadsArtifact";
 import { readingCopy } from "../services/mapSpeakers";
+import { downloadJSON, downloadText } from "../utils/downloadBlob";
+import { createDocumentPersistenceAdapter, getViewOnlyMode } from "../utils/viewerPersistence";
 import { indexExplicitEdges } from "../services/edgeContract";
 import { generatedMapHasAudio, readGeneratedMap, releaseGeneratedMap } from "../services/cloud/generatedMapHandoff.js";
 import { applyMergeNodes, applyReturnToThread, applySplitNodeAtVisit, recordBoundaryCorrection } from "../services/cloud/boundaryLearningStore.js";
@@ -204,7 +206,19 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const hasYouTubeSource = Boolean(bundle && selectYouTubeRef(bundle));
   // A public copy can carry the same conversation id as a recording on this device; its page must not
   // play the owner's private local audio under a "visible to everyone" banner.
-  const { url: localAudioUrl, toAudio, toTranscript } = useLocalConversationPlayback(conversationId, !hasYouTubeSource && !publicId);
+  const { url: storedLocalAudioUrl, toAudio, toTranscript } = useLocalConversationPlayback(conversationId, !hasYouTubeSource && !publicId);
+  const routedAudioFile = !hasYouTubeSource && !publicId ? (location.state?.audioFile || null) : null;
+  const [routedAudioUrl, setRoutedAudioUrl] = useState(null);
+  useEffect(() => {
+    if (!routedAudioFile || typeof URL?.createObjectURL !== "function") {
+      setRoutedAudioUrl(null);
+      return undefined;
+    }
+    const objectUrl = URL.createObjectURL(routedAudioFile);
+    setRoutedAudioUrl(objectUrl);
+    return () => { URL.revokeObjectURL(objectUrl); };
+  }, [routedAudioFile]);
+  const localAudioUrl = routedAudioUrl || storedLocalAudioUrl;
   // The player reports its own time; everything else here is in the transcript's.
   const playedTo = useCallback(seconds => setPlayheadSeconds(seconds == null ? null : toTranscript(seconds)), [toTranscript]);
   // Downloads of the same local audio: only in the view of a map just generated from audio, and only for that
@@ -611,9 +625,9 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   // Diagnostic (cold-open blank-graph investigation): confirms MinimalGraph
   // mounts only AFTER the .threads bundle is present, with a non-empty node
   // count — distinguishes the data-ready path (blank => camera) from a
-  // data-arrival race. Toggle off with window.__MG_DEBUG__ = false.
+  // data-arrival race. Opt in with window.__MG_DEBUG__ = true.
   useEffect(() => {
-    if (!privateMode && !ephemeral && typeof window !== "undefined" && (window.__MG_DEBUG__ ?? true)) {
+    if (!privateMode && !ephemeral && typeof window !== "undefined" && Boolean(window.__MG_DEBUG__)) {
       console.log("[ThreadsViewer] bundle ready -> MinimalGraph", { graphDataLen: (bundle?.graph_data || []).length, flatNodes: flatNodes.length });
     }
   }, [privateMode, ephemeral, bundle, flatNodes.length]);
@@ -640,16 +654,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   const downloadTranscript = useCallback(() => {
     if (!bundle) return;
     const triggerDownload = (text) => {
-      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
       const safe = (bundle.conversation_title || "transcript").replace(/[^a-z0-9]+/gi, "-").slice(0, 60);
-      a.href = url;
-      a.download = `${safe}-transcript.txt`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadText(text, `${safe}-transcript.txt`);
     };
     // Prefer the bundled FULL verbatim transcript (complete turns from source)
     // when present. The chunk reconstruction below is only a lossy fallback — the
@@ -709,25 +715,29 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
 
   const downloadMap = useCallback(() => {
     if (!bundle) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `recording-${String(bundle.conversation_id || "map").replace(/[^a-z0-9_-]/gi, "-").slice(0, 80)}.threads`;
-    document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+    const filename = `recording-${String(bundle.conversation_id || "map").replace(/[^a-z0-9_-]/gi, "-").slice(0, 80)}.threads`;
+    downloadJSON(bundle, filename);
   }, [bundle]);
+
+  const viewOnlyMode = getViewOnlyMode({ privateMode, publicId, ephemeral });
+  const saveDocumentEdit = useMemo(
+    () => createDocumentPersistenceAdapter({ viewOnlyMode, setLibraryStatus, saveMap }),
+    [viewOnlyMode, saveMap],
+  );
 
   const openLibrary = useCallback(() => privateMode ? onPrivateClose() : navigate(publicId ? "/public" : "/browse"), [privateMode, onPrivateClose, navigate, publicId]);
   const renameSpeaker = useCallback((speakerId, name) => {
     if (!bundleRef.current) return;
     const updated = renameArtifactSpeaker(bundleRef.current, speakerId, name);
     commitEdit(updated);
-    if (privateMode) { setLibraryStatus({ state: "private", message: "Speaker names changed in this view only" }); return; }
-    if (publicId) { setLibraryStatus({ state: "public", message: "Speaker names changed in this view only" }); return; }
-    if (ephemeral) { setLibraryStatus({ state: "memory", message: "Speaker names changed in this view only · not saved" }); return; }
-    setLibraryStatus({ state: "saving", message: "Saving speaker names…" });
-    saveMap(updated, { saved: "Speaker names saved on this device",
-      failed: () => "Names changed here but could not be saved. Download the reviewed file." });
-  }, [publicId, privateMode, ephemeral, commitEdit, saveMap]);
+    saveDocumentEdit(updated, {
+      savingMessage: "Saving speaker names…",
+      savedMessage: "Speaker names saved on this device",
+      failedMessage: () => "Names changed here but could not be saved. Download the reviewed file.",
+      viewOnlyMessage: "Speaker names changed in this view only",
+      ephemeralMessage: "Speaker names changed in this view only · not saved",
+    });
+  }, [commitEdit, saveDocumentEdit]);
 
   const handleBoundaryCorrection = useCallback(({ kind, sourceNodeId, targetNodeId, splitUtteranceId }) => {
     const current = bundleRef.current;
@@ -741,34 +751,34 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           : { bundle: current, correction: null };
     if (!outcome.correction) return;
     commitEdit(outcome.bundle);
-    if (privateMode) { setLibraryStatus({ state: "private", message: "Boundary updated in this view only" }); return; }
-    if (publicId) { setLibraryStatus({ state: "public", message: "Boundary updated in this view only" }); return; }
-    // An unsaved map leaves nothing on this device: no quality-ledger row (it holds the title), and no
-    // learned preferences, whose node titles later imports would otherwise send to the map provider.
-    if (ephemeral) { setLibraryStatus({ state: "memory", message: "Boundary updated in this view only · not saved, not learned" }); return; }
-    recordQualitySnapshot(outcome.bundle);
-    recordBoundaryCorrection(outcome.correction);
     const label = kind === "split"
       ? `Split "${outcome.correction.source_title}" · preference learned`
       : `Linked "${outcome.correction.source_title}" → "${outcome.correction.target_title}" · preference learned`;
-    setLibraryStatus({ state: "saving", message: label });
-    saveMap(outcome.bundle, { saved: label, failed: () => `${label} (download to save)` });
-  }, [privateMode, publicId, ephemeral, commitEdit, saveMap]);
-
-  // Save an edit of a saved map and say what happened either way. Callers handle private, public and
-  // unsaved maps before calling, because each of those keeps edits in this view only.
-  const persistEdit = useCallback((updated, { saved, failed }) => {
-    saveMap(updated, { saved, failed: () => `${failed} Download the map to keep it.` });
-  }, [saveMap]);
+    // Private, public, and unsaved maps stay in this view only: no quality-ledger row and no
+    // learned preferences, whose node titles later imports would otherwise send to the map provider.
+    saveDocumentEdit(outcome.bundle, {
+      savingMessage: label,
+      savedMessage: label,
+      failedMessage: () => `${label} (download to save)`,
+      viewOnlyMessage: "Boundary updated in this view only",
+      ephemeralMessage: "Boundary updated in this view only · not saved, not learned",
+      beforeSave: (bundleToSave) => {
+        recordQualitySnapshot(bundleToSave);
+        recordBoundaryCorrection(outcome.correction);
+      },
+    });
+  }, [commitEdit, saveDocumentEdit]);
 
   const handleAddReaction = useCallback((payload) => {
     if (!bundleRef.current) return;
     const { bundle: updated } = addReactionMarker(bundleRef.current, payload);
     commitEdit(updated);
-    if (privateMode || publicId || ephemeral) return;
-    recordQualitySnapshot(updated);
-    persistEdit(updated, { saved: "Reaction saved on this device", failed: "Reaction added here but could not be saved." });
-  }, [privateMode, publicId, ephemeral, persistEdit, commitEdit]);
+    saveDocumentEdit(updated, {
+      savedMessage: "Reaction saved on this device",
+      failedMessage: "Reaction added here but could not be saved.",
+      beforeSave: recordQualitySnapshot,
+    });
+  }, [commitEdit, saveDocumentEdit]);
 
   const handleFlagNode = useCallback((nodeId, kind) => {
     if (!bundleRef.current) return;
@@ -776,11 +786,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       const updated = recordUserFlag(bundleRef.current, nodeId, kind);
       commitEdit(updated);
       const msg = `Flagged node as ${kind}`;
-      if (privateMode || publicId || ephemeral) { setLibraryStatus({ state: privateMode ? "private" : publicId ? "public" : "memory", message: msg }); return; }
-      recordQualitySnapshot(updated);
-      persistEdit(updated, { saved: `${msg} · saved on this device`, failed: `${msg} here but could not save it.` });
+      saveDocumentEdit(updated, {
+        savedMessage: `${msg} · saved on this device`,
+        failedMessage: `${msg} here but could not save it.`,
+        viewOnlyMessage: msg,
+        beforeSave: recordQualitySnapshot,
+      });
     } catch { /* Ignore unknown node/flag. */ }
-  }, [privateMode, publicId, ephemeral, persistEdit, commitEdit]);
+  }, [commitEdit, saveDocumentEdit]);
 
   const epistemicRoutes = useMemo(() => (sitesRuntime ? configuredMapRoutes(sitesRuntime) : []), [sitesRuntime]);
   const epistemicProviderLabel = useMemo(() => {
@@ -812,9 +825,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
       // A message about an earlier claim check does not describe these claims.
       setClaimNotice("");
       commitEdit(updated);
-      if (!privateMode && !publicId && !ephemeral) {
-        persistEdit(updated, { saved: "Epistemic lenses saved on this device", failed: "Epistemic lenses are shown here but could not be saved." });
-      }
+      saveDocumentEdit(updated, {
+        savedMessage: "Epistemic lenses saved on this device",
+        failedMessage: "Epistemic lenses are shown here but could not be saved.",
+      });
       return true;
     } catch (cause) {
       if (mapEpochRef.current !== epoch) return false;
@@ -826,7 +840,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         setEpistemicRunning(false);
       }
     }
-  }, [epistemicRoutes, epistemicRunning, verifyingClaimId, privateMode, publicId, ephemeral, persistEdit, commitEdit]);
+  }, [epistemicRoutes, epistemicRunning, verifyingClaimId, saveDocumentEdit, commitEdit]);
 
   // Returns true when a check ran to an outcome the user has been told about, false when none started.
   const handleVerifyClaim = useCallback(async (claimId, claimText) => {
@@ -864,9 +878,10 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         return true;
       }
       commitEdit(updated);
-      if (!privateMode && !publicId && !ephemeral) {
-        persistEdit(updated, { saved: "External claim check saved", failed: "The claim check is shown here but could not be saved." });
-      }
+      saveDocumentEdit(updated, {
+        savedMessage: "External claim check saved",
+        failedMessage: "The claim check is shown here but could not be saved.",
+      });
       return true;
     } catch (cause) {
       if (mapEpochRef.current !== epoch) return true;
@@ -879,7 +894,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
         setVerifyingClaimId(null);
       }
     }
-  }, [epistemicRoutes, verifyingClaimId, epistemicRunning, privateMode, publicId, ephemeral, persistEdit, commitEdit]);
+  }, [epistemicRoutes, verifyingClaimId, epistemicRunning, saveDocumentEdit, commitEdit]);
   const openAnother = useCallback(() => {
     if (privateMode) { onPrivateClose(); return; }
     replaceMap(null);
@@ -1201,7 +1216,7 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
           selectedNode={selectedNode}
           setSelectedNode={setSelectedNode}
           onVisibleLevelChange={(view) => {
-            if (!privateMode && !ephemeral && typeof window !== "undefined" && (window.__MG_DEBUG__ ?? true)) {
+            if (!privateMode && !ephemeral && typeof window !== "undefined" && Boolean(window.__MG_DEBUG__)) {
               console.log("[ThreadsViewer] onVisibleLevelChange", { mode: view?.mode, level: view?.level, label: view?.label, ribbonLevel: view?.mode === "semantic" ? view.level : null });
             }
             setVisibleGraphLevel(view?.mode === "semantic" ? view.level : null);

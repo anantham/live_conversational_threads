@@ -46,6 +46,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from voice_interop import encode_scoped_voice
+
 DEFAULT_MODEL = os.getenv("LOCAL_STT_MODEL", "mlx-community/whisper-large-v3-turbo")
 PORT = int(os.getenv("LOCAL_STT_PORT", "5095"))
 DEBUG = os.getenv("LOCAL_STT_DEBUG", "false").strip().lower() in ("1", "true", "yes", "on")
@@ -574,6 +576,11 @@ def _embed_segments(audio_path, segments):
     speaker_embeddings = ({spk: [sum(c) / len(c) for c in zip(*vs)] for spk, vs in spk_vecs.items()}
                           if spk_vecs else None)
     return segments, speaker_embeddings, dim
+
+
+@app.post("/internal/voice/ecapa")
+async def encode_voice_windows(request: Request):
+    return await encode_scoped_voice(request, _get_ecapa)
 
 
 @app.post("/v1/audio/transcriptions")

@@ -321,15 +321,34 @@ check_observability_promtool() {
     return 1
   fi
   echo "[ci] promtool: $PROMTOOL_BIN"
-  "$PROMTOOL_BIN" check rules "$(to_native_path "$REPO_ROOT/ops/observability/prometheus-alerts.yml")"
+  # The rules live in the sibling TemporalCoordination checkout since 2026-12-06 (its own CI
+  # tests them). `check config` follows prometheus.yml's rule_files there, so it validates the
+  # configuration this repo owns together with the rules it loads.
+  local rules="$REPO_ROOT/../TemporalCoordination/ops/observability/prometheus-alerts.yml"
+  if [ -f "$rules" ]; then
+    "$PROMTOOL_BIN" check config "$(to_native_path "$REPO_ROOT/ops/observability/prometheus.yml")"
+    return
+  fi
+  # No sibling checkout (a worktree, a lone clone): validate prometheus.yml against a stub
+  # rules file where its relative rule_files path points. The rules are TemporalCoordination
+  # CI's job.
+  echo "[ci] no sibling TemporalCoordination checkout; checking prometheus.yml with a stub rules file"
+  local layout
+  layout="$(mktemp -d)"
+  mkdir -p "$layout/lct/ops/observability" "$layout/TemporalCoordination/ops/observability"
+  cp "$REPO_ROOT/ops/observability/prometheus.yml" "$layout/lct/ops/observability/"
+  echo "groups: []" >"$layout/TemporalCoordination/ops/observability/prometheus-alerts.yml"
+  local rc=0
+  "$PROMTOOL_BIN" check config "$(to_native_path "$layout/lct/ops/observability/prometheus.yml")" || rc=$?
+  rm -rf "$layout"
+  return "$rc"
 }
 
 check_observability_contract_tests() {
-  # These two files hold every existing guard on ops/observability: the
-  # forbidden-word lint on prometheus-alerts.yml ("authorization", "cookie",
-  # "prompt", "transcript", "response_body"), the required-alert list, the
-  # promtool config/rule checks, the alert unit test, and the PowerShell
-  # launcher/task contracts.
+  # The guards on ops/observability that stay here: prometheus.yml's targets and
+  # rule_files path, the promtool config check, and the PowerShell launcher/task
+  # contracts. The rules contract (required alerts, forbidden words) and the
+  # rule tests moved with the rules to TemporalCoordination (2026-12-06).
   if ! find_python; then
     no_python_message
     return 1
@@ -337,7 +356,6 @@ check_observability_contract_tests() {
   echo "[ci] python: $PYTHON_BIN"
   "$PYTHON_BIN" -m pytest \
     lct_python_backend/tests/unit/test_native_observability_supervision.py \
-    lct_python_backend/tests/unit/test_observability_alert_rules.py \
     -q --tb=short -p no:cacheprovider
 }
 

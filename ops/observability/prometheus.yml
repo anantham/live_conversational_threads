@@ -8,8 +8,11 @@ storage:
       time: 14d
       size: 4GB
 
+# The alert rules live in TemporalCoordination (ops/observability/, checked by its CI) since
+# 2026-12-06. Relative to this file, so it resolves to the sibling checkout on the Asus:
+#   ...\Ongoing Local\live_conversational_threads  and  ...\Ongoing Local\TemporalCoordination
 rule_files:
-  - "prometheus-alerts.yml"
+  - "../../../TemporalCoordination/ops/observability/prometheus-alerts.yml"
 
 scrape_configs:
   - job_name: prometheus

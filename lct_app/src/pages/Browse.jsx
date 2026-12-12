@@ -4,19 +4,20 @@ import { Cloud, FileText, Globe, HardDrive, Trash2 } from "lucide-react";
 import ThreadsFileButton from "../components/threads/ThreadsFileButton";
 import PageHeader from "../components/PageHeader";
 import RecordedConversations from "../components/browse/RecordedConversations.jsx";
+import ConnectedLocalFolder from "../components/browse/ConnectedLocalFolder.jsx";
 import IndrasNetAudioLibrary from "../components/browse/IndrasNetAudioLibrary";
 import PrivateFiles from "./PrivateFiles";
 import PublicThreads from "./PublicThreads";
 import { apiFetch, API_BASE_URL } from "../services/apiClient";
 import { useDataProvider } from "../services/dataProvider";
-import { loadLatestDraft, summarizeLocalDraft } from "../services/localDraftStore";
-import { readThreadsFile } from "../services/threadsArtifact";
 import { useThreadsFileDrop } from "../hooks/useThreadsFileDrop";
 import {
-  listThreadsLibraryRecords,
-  removeThreadsLibraryRecord,
-} from "../services/threadsLibraryStore";
+  loadDeviceLibrarySnapshot,
+  openArtifactFile,
+  removeDeviceArtifact,
+} from "../services/conversationRepository";
 import { buildContactOptions, participantKey } from "./browseParticipants";
+import { downloadBlob, downloadJSON } from "../utils/downloadBlob";
 
 function formatDuration(seconds) {
   if (!seconds) return null;
@@ -84,11 +85,11 @@ export default function Browse() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listThreadsLibraryRecords(), loadLatestDraft()])
-      .then(([records, draft]) => {
+    loadDeviceLibrarySnapshot()
+      .then(({ artifacts, draftSummary: summary }) => {
         if (cancelled) return;
-        setLocalRecords(records);
-        setDraftSummary(summarizeLocalDraft(draft));
+        setLocalRecords(artifacts);
+        setDraftSummary(summary);
         setLocalError("");
       })
       .catch((localLoadError) => {
@@ -108,8 +109,8 @@ export default function Browse() {
   const openThreadsFile = useCallback(async (file) => {
     setFileError("");
     try {
-      const threadsBundle = await readThreadsFile(file);
-      navigate("/view", { state: { threadsBundle, sourceName: file.name } });
+      const state = await openArtifactFile(file);
+      navigate("/view", { state });
     } catch (fileOpenError) {
       setFileError(`Could not read .threads file: ${String(fileOpenError?.message || fileOpenError)}`);
     }
@@ -123,7 +124,7 @@ export default function Browse() {
     );
     if (!confirmed) return;
     try {
-      await removeThreadsLibraryRecord(record.id);
+      await removeDeviceArtifact(record.id);
       setLocalRecords((current) => current.filter((item) => item.id !== record.id));
     } catch (removeError) {
       setLocalError(`Could not remove the saved artifact: ${String(removeError?.message || removeError)}`);
@@ -176,14 +177,7 @@ export default function Browse() {
           .replace(/[^a-z0-9-_ ]/gi, "_")
           .slice(0, 60)
           .trim() || "conversation";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${safe}.threads`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `${safe}.threads`);
     } catch (err) {
       console.error("[Browse] .threads export failed:", err);
       alert(`Export failed: ${err.message}`);
@@ -230,15 +224,7 @@ export default function Browse() {
           .replace(/[^a-z0-9-_ ]/gi, "_")
           .slice(0, 50)
           .trim() || "contact";
-      const blob = new Blob([JSON.stringify(bundle)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${label}-corpus.threads`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadJSON(bundle, `${label}-corpus.threads`);
     } catch (err) {
       console.error("[Browse] combined .threads export failed:", err);
       alert(`Combine failed: ${err.message}`);
@@ -380,6 +366,7 @@ export default function Browse() {
         ) : (
         <>
         {sitesMode && <RecordedConversations />}
+        <ConnectedLocalFolder />
         <section className="mx-auto max-w-2xl">
           <div className="mb-3 flex items-end justify-between gap-4">
             <div>

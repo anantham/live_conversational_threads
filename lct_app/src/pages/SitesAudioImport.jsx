@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { SPEECH_PROVIDERS } from '../services/cloud/sitesProviderPreferences';
 import { MAP_PROVIDERS } from '../services/cloud/openRouterClient.js';
 import { useEffect, useMemo, useState } from 'react';
@@ -20,7 +20,13 @@ import { ConversationStorageSettings, ConversationStorageStatus } from '../compo
 const button = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm disabled:opacity-50';
 
 export default function SitesAudioImport() {
+  const location = useLocation();
   const flow = useAudioImport();
+  const { setFile } = flow;
+  const routedAudioFile = location.state?.audioFile || null;
+  useEffect(() => {
+    if (routedAudioFile) setFile(routedAudioFile);
+  }, [routedAudioFile, setFile]);
   const [panel, setPanel] = useState(null), [minimized, setMinimized] = useState(false), [fullscreen, setFullscreen] = useState(false), [locate, setLocate] = useState(null), [generating, setGenerating] = useState(false), [mapError, setMapError] = useState('');
   const { archive, recording, audio, transcript, map, activity, busy, voiceIdentity, speakerNames, renameSpeaker } = flow;
   useEffect(() => setLocate(null), [recording?.id]); // a passage of one file is not a passage of the next
