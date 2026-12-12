@@ -27,6 +27,13 @@ describe('recordingRecipients', () => {
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet', sonioxFallback: true })).toEqual([M5, 'soniox:fallback']);
   });
 
+  it('names TalkMap and only its configured meeting diarization server, never Soniox', () => {
+    const plan = { transcribe: true, voiceProvider: 'talkmap_mac', talkMapUrl: 'http://127.0.0.1:8789', m5Url: OTHER, talkMapMode: 'meeting', sonioxFallback: true };
+    expect(recordingRecipients(plan)).toEqual(['talkmap_mac:http://127.0.0.1:8789', 'm5_tailnet:https://other-mac.tail4741ad.ts.net:5443']);
+    expect(recordingRecipients({ ...plan, m5Url: '' })).toEqual(['talkmap_mac:http://127.0.0.1:8789']);
+    expect(recordingRecipients({ ...plan, talkMapMode: 'in_person' })).toEqual(['talkmap_mac:http://127.0.0.1:8789']);
+  });
+
   it('tells one M5 server from another, and treats an empty address as the default server', () => {
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet', m5Url: OTHER })).toEqual(['m5_tailnet:https://other-mac.tail4741ad.ts.net:5443']);
     expect(m5ServerOrigin('')).toBe('https://adityas-macbook-pro.tail4741ad.ts.net:5443');
