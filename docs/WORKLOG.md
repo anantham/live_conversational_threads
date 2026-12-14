@@ -12318,3 +12318,7 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 - Checked against `sites/openRouter.js`: the Worker moves on for 401, 403, 404 and 429, and for a model with no route also to another model of the same provider; any other refusal ends the request.
 - Tests: the full-sentence test of the three detail choices in `SitesTranscriptImport.overviewReask.test.jsx`. With the old sentence back on the page, all three cases fail. ADR-073 third addendum, intent doc and `ISSUES.md` updated.
 - Held uncommitted until the owner answered "Yes, commit it": a commit starts the owner's review hook, which runs Codex with its normal settings. Grok refused before that (402, balance exhausted), and Gemini is out of quota until 3 December.
+
+## 2026-12-12 — Review by risk
+
+The owner replaced blanket independent review with three tiers in `AGENTS.md`, also read through `CLAUDE.md`. Medium risk for written workflow guidance. Self-review checked that ordinary docs require applicable CI, routine fixes add author review, and consent, identity, delivery or unclear changes still require independent review. The example now specifies the repository's merge-commit method. No CI jobs, scripts, provider permissions or release permissions changed.
