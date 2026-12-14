@@ -1,6 +1,6 @@
 import Foundation
 
-/// Encode already-qualified solo windows on the same Mac as FluidAudio.
+/// Independently encode solo windows on the same Mac as FluidAudio.
 struct VoiceEmbeddingClient {
     static let model = "ecapa-tdnn-192"
     private static let session: URLSession = {
@@ -24,23 +24,24 @@ struct VoiceEmbeddingClient {
         self.url = url
     }
 
-    func encode(_ pcm: Data, deadline: DispatchTime) -> [Float]? {
+    func encode(_ pcm: Data, frames: Int, deadline: DispatchTime) -> [[Float]]? {
         guard deadline > .now() else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "POST"
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(frames), forHTTPHeaderField: "X-Voice-Window-Frames")
         request.httpBody = pcm
-        let result = ResultBox<[Float]>()
+        let result = ResultBox<[[Float]]>()
         let done = DispatchSemaphore(value: 0)
         let task = Self.session.dataTask(with: request) { data, response, _ in
             defer { done.signal() }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let data, data.count <= 16_384,
+                  let data, data.count <= 32_768,
                   let reply = try? JSONDecoder().decode(Reply.self, from: data),
-                  reply.model_id == Self.model, reply.embedding.count == 192,
-                  reply.embedding.allSatisfy(\.isFinite), reply.embedding.contains(where: { $0 != 0 })
+                  reply.model_id == Self.model, reply.windows.count == pcm.count / (2 * frames),
+                  reply.windows.allSatisfy({ $0.count == 192 })
             else { return }
-            result.set(.success(reply.embedding))
+            result.set(.success(reply.windows))
         }
         task.resume()
         guard done.wait(timeout: deadline) == .success else {
@@ -52,7 +53,7 @@ struct VoiceEmbeddingClient {
 
     private struct Reply: Decodable {
         let model_id: String
-        let embedding: [Float]
+        let windows: [[Float]]
     }
 
     private final class LocalOnly: NSObject, URLSessionTaskDelegate {

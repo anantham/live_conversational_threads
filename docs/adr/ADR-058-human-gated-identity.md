@@ -55,3 +55,18 @@ For a contact with voice evidence, the shared profile vector is the unit-length 
 LCT requests `voice_sample_model=ecapa-tdnn-192` only after recording-level opt-in. FluidAudio screens for at least two non-overlapping 2.5-second solo windows and checks their consistency in its own WeSpeaker space. The M5 sends only those windows over loopback to its Python speech service, which encodes each window with ECAPA and averages the normalized results. Only the resulting ECAPA embedding is available to LCT for an explicit Tailnet match or enrollment action. If the local encoder is unavailable, transcription and speaker labels continue and the ECAPA sample is omitted. Existing callers of the Swift service can still request WeSpeaker output independently.
 
 The existing contact API supports this model and its revocable enrollment format. This update requires compatible M5 Python and Swift services before publishing the LCT client. The existing contact profiles are used in place. Match scores remain suggestions, and saving a sample requires explicit confirmation.
+
+## Independent speaker evidence · 2026-12-12
+
+Each encoder measures consistency on its own vectors. Accumulate solo
+frames within the upload, excluding overlap. Form two to four disjoint
+windows of 2.5 seconds or, when at least ten seconds are available, five
+seconds. Accept the largest strict majority whose every pair scores at
+least 0.70, breaking ties by the weakest pair. Keep exact source ranges.
+A split between two incompatible pairs yields no sample. Enrollment
+requires five seconds of real speech and human confirmation.
+
+With explicit opt-in, ECAPA may return a separate match-only suggestion
+at cohesion 0.50 to below 0.70. Indra's Net still applies its own contact
+similarity threshold. Preserve the legacy loopback response unless the
+caller requests per-window encoding. Upgrade Python before Swift.

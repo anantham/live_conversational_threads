@@ -87,3 +87,21 @@ def test_ecapa_refuses_malformed_model_output(shape, value, monkeypatch):
     result = client().post(ROUTE, content=PCM, headers=HEADERS)
     assert result.status_code == 503
     assert result.json() == {'error': 'voice_encoder_unavailable'}
+
+
+def test_window_contract_keeps_independent_vectors_and_refuses_bad_framing(monkeypatch):
+    import torch
+
+    class Encoder:
+        def encode_batch(self, clips):
+            assert tuple(clips.shape) == (3, 80000)
+            return torch.eye(192)[:3] * 3
+
+    monkeypatch.setattr(server, '_get_ecapa', lambda: Encoder())
+    headers = {**HEADERS, 'X-Voice-Window-Frames': '80000'}
+    response = client().post(ROUTE, content=PCM * 3, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {'model_id': 'ecapa-tdnn-192', 'windows': torch.eye(192)[:3].tolist()}
+    for size, data in [('80000', PCM), ('40000', PCM * 3), ('80000', PCM * 3 + b'x'), ('39999', PCM), ('nan', PCM)]:
+        response = client().post(ROUTE, content=data, headers={**HEADERS, 'X-Voice-Window-Frames': size})
+        assert response.status_code == 400

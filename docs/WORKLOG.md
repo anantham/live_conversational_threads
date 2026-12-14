@@ -1,3 +1,21 @@
+## 2026-12-14 22:00 IST · ADR-058 independent voice qualification on M5
+
+Codex owns the service integration on `release/m5-voice-review` from
+`d1d44ae5`. High risk because this changes biometric evidence selection.
+The Sortformer restrictions and model configuration from #342 remain in force.
+
+- SoloVoiceSamples and VoiceEmbeddingClient evaluate each model separately.
+  main.swift returns accepted frame intervals. Lower-cohesion ECAPA evidence
+  is available only on explicit request and in a separate matching field.
+  The Python route still supports the previous aggregate response.
+- The release build, standalone qualification checks, all 14 Python route
+  tests and the Standard, Short turns and Sortformer profile scripts passed
+  on scratch listeners. Controls covered missing and inconsistent vectors,
+  mixed voices, overlap, retry, stale slices and browser and proxy refusal.
+- Next require independent review and CI at the PR revision. Preserve the
+  running listener configuration, stage the Python route before the Swift
+  executable and verify installed voice evidence and live profiles.
+
 ## 2026-12-12 21:21 IST — Restore TalkMap live Sortformer support on M5
 
 Codex owns integration on fix/sortformer-m5-release, based on a81f3864.

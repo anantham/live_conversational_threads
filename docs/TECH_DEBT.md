@@ -1,5 +1,11 @@
 # TECH_DEBT
 
+## 2026-12-12 · FluidAudio response assembly
+
+The long service main.swift mixes HTTP transport and voice response assembly.
+Keep window selection in SoloVoiceSamples.swift. Extract the optional model
+response and timeout handling when adding another encoder.
+
 ## 2026-11-29 — From the `bcba7a5d` merge and its review fixes
 
 - `lct_app/sites/openRouter.js`: `generate()` is one function of about 370 lines (input checks, the budget reservation, admission, the provider loop, streaming, reconciliation). The budget steps were added in place. Candidates to split out: admission with its reservation, the provider loop, and shaping the result.
