@@ -343,7 +343,26 @@ actor TranscriptionService {
 
 // MARK: - Diarizer service (warm, persistent)
 
+enum LiveDiarizationProfile: String, CaseIterable {
+    case standard
+    case shortTurns = "short_turns"
+    case sortformer
+
+    var minimumSegmentSeconds: Float? {
+        switch self {
+        case .standard: 1.0
+        case .shortTurns: 0.35
+        case .sortformer: nil
+        }
+    }
+}
+
 actor DiarizerService {
+    private struct TrackingKey: Hashable {
+        let session: String
+        let profile: LiveDiarizationProfile
+    }
+
     struct Output {
         let result: DiarizationResult
         let embeddings: [String: [Float]]
@@ -357,17 +376,27 @@ actor DiarizerService {
         let lastUsed: ContinuousClock.Instant
     }
 
-    private let manager: DiarizerManager
+    private let standardDiarizer: DiarizerManager
+    private let shortTurnDiarizer: DiarizerManager
     private let emptySpeakers: SpeakerManager
     private let emptyLiveSpeakers: SpeakerManager
     private let sessionLimit = 16
     private let idleLimit: Duration = .seconds(300)
-    private var sessions: [String: Session] = [:]
+    private var sessions: [TrackingKey: Session] = [:]
 
-    init(manager: DiarizerManager) {
-        self.manager = manager
-        self.emptySpeakers = manager.speakerManager
-        var liveSpeakers = manager.speakerManager
+    init(models: DiarizerModels) {
+        let standard = DiarizerManager()
+        standard.initialize(models: models)
+        standardDiarizer = standard
+
+        let short = DiarizerManager(config: .init(minSpeechDuration: 0.35))
+        short.initialize(models: models)
+        shortTurnDiarizer = short
+
+        // Both live profiles use the same one-second gate for creating a new speaker.
+        // Replacing the short-turn manager's tracker also preserves all clustering defaults.
+        emptySpeakers = standard.speakerManager
+        var liveSpeakers = standard.speakerManager
         // The SDK defaults allow a cosine distance of 0.84. That joined dissimilar
         // voices across live windows, where the same speaker rarely spans the whole upload.
         liveSpeakers.speakerThreshold = 0.55
@@ -386,7 +415,8 @@ actor DiarizerService {
 
     /// Reuse the loaded models while giving each recording its own speaker state.
     func diarize(
-        samples: [Float], sessionId: String?, includeEmbeddings: Bool, includeVoiceSamples: Bool, includeVoicePCM: Bool
+        samples: [Float], sessionId: String?, profile: LiveDiarizationProfile,
+        includeEmbeddings: Bool, includeVoiceSamples: Bool, includeVoicePCM: Bool
     ) throws
         -> Output
     {
@@ -397,20 +427,21 @@ actor DiarizerService {
         // speakers of every recording in progress. With every tracker taken the upload is diarized
         // untracked and the reply says so (`_session_tracked: false`); the live client then labels that
         // slice's speakers on their own, as it does for any untracked reply.
-        var sessionId = sessionId
-        if let id = sessionId, sessions[id] == nil, sessions.count >= sessionLimit {
+        var key = sessionId.map { TrackingKey(session: $0, profile: profile) }
+        if let candidate = key, sessions[candidate] == nil, sessions.count >= sessionLimit {
             log("diarize: all \(sessionLimit) speaker trackers are taken; this upload is diarized untracked")
-            sessionId = nil
+            key = nil
         }
-        let prior = sessionId.flatMap { sessions[$0] }
-        manager.speakerManager = prior?.speakers ?? (sessionId == nil ? emptySpeakers : emptyLiveSpeakers)
+        let manager = profile == .shortTurns ? shortTurnDiarizer : standardDiarizer
+        let prior = key.flatMap { sessions[$0] }
+        manager.speakerManager = prior?.speakers ?? (key == nil ? emptySpeakers : emptyLiveSpeakers)
         defer { manager.speakerManager = emptySpeakers }
 
         let result = try manager.performCompleteDiarization(samples, sampleRate: 16000)
         var epoch: String?
-        if let sessionId {
+        if let key {
             let currentEpoch = prior?.epoch ?? UUID().uuidString
-            sessions[sessionId] = Session(
+            sessions[key] = Session(
                 epoch: currentEpoch, speakers: manager.speakerManager, lastUsed: .now
             )
             epoch = currentEpoch
@@ -441,26 +472,18 @@ actor DiarizerService {
 
 // MARK: - Service holders
 
-final class ServiceHolder: @unchecked Sendable {
+final class ServiceHolder<Service: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var _service: TranscriptionService?
-    var service: TranscriptionService? {
+    private var _service: Service?
+    var service: Service? {
         get { lock.lock(); defer { lock.unlock() }; return _service }
         set { lock.lock(); _service = newValue; lock.unlock() }
     }
 }
 
-final class DiarizerHolder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _service: DiarizerService?
-    var service: DiarizerService? {
-        get { lock.lock(); defer { lock.unlock() }; return _service }
-        set { lock.lock(); _service = newValue; lock.unlock() }
-    }
-}
-
-let holder = ServiceHolder()
-let diarizerHolder = DiarizerHolder()
+let holder = ServiceHolder<TranscriptionService>()
+let diarizerHolder = ServiceHolder<DiarizerService>()
+let sortformerHolder = ServiceHolder<SortformerLiveDiarizer>()
 
 // MARK: - Sync/async bridge helper
 
@@ -558,14 +581,31 @@ server.middleware.append { request in
     return .raw(204, "No Content", headers, nil)
 }
 
-server["/health"] = withCORS { _ in
+/// Sortformer can replay earlier activity from this stream. Keep it on the
+/// native loopback route even when Standard is available to other machines.
+func allowsSortformer(_ request: HttpRequest) -> Bool {
+    guard request.address == "127.0.0.1", let host = request.headers["host"]?.lowercased(),
+          host == "127.0.0.1:\(port)" || host == "localhost:\(port)" else { return false }
+    return !request.headers.keys.contains {
+        $0 == "origin" || $0 == "forwarded" || $0 == "x-real-ip"
+            || $0.hasPrefix("x-forwarded-") || $0.hasPrefix("sec-fetch-")
+    }
+}
+
+server["/health"] = withCORS { request in
     let ready = holder.service != nil
     let hasDiarizer = diarizerHolder.service != nil
+    let hasSortformer = allowsSortformer(request) && sortformerHolder.service != nil
+    var profiles: [LiveDiarizationProfile] = hasDiarizer ? [.standard, .shortTurns] : []
+    if hasSortformer { profiles.append(.sortformer) }
     let body: [String: Any] = [
         "status": ready ? "healthy" : "loading",
         "engine": engineName,
         "model": modelName,
-        "diarization": hasDiarizer ? "ready" : "unavailable",
+        "diarization": profiles.isEmpty ? "unavailable" : "ready",
+        "diarization_profiles": profiles.map(\.rawValue),
+        "diarization_only": true,
+        "sortformer_enrollment": hasSortformer && bindSetting == "127.0.0.1",
         // Whether a second server is configured for live-slice text, not whether it
         // is up: each transcription reply names the engine that produced its text.
         "live_text": liveTextClient != nil ? "configured" : "off",
@@ -577,10 +617,6 @@ server["/health"] = withCORS { _ in
 
 server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let reqStart = Date()
-
-    guard let service = holder.service else {
-        return jsonResponse(503, "Service Unavailable", ["error": "models still loading"])
-    }
 
     let parts = request.parseMultiPartFormData()
     guard let filePart = parts.first(where: { $0.name == "file" }), !filePart.body.isEmpty else {
@@ -599,6 +635,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let includeEmbeddings = parts.first(where: { $0.name == "include_embeddings" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.lowercased() == "true" } ?? false
+    let includeTokenTimings = parts.first(where: { $0.name == "include_token_timings" })
+        .flatMap { String(bytes: $0.body, encoding: .utf8) } == "true"
     let includeVoiceSamples = parts.first(where: { $0.name == "include_voice_samples" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) } == "true"
     let legacyVoiceModel = "wespeaker-256"
@@ -618,6 +656,85 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let liveSlice = parts.first(where: { $0.name == "live_slice" })
         .flatMap { String(bytes: $0.body, encoding: .utf8) }
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" } ?? false
+    let speakerOnlyFields = parts.filter { $0.name == "diarization_only" }
+    let diarizationOnly: Bool
+    if speakerOnlyFields.isEmpty {
+        diarizationOnly = false
+    } else {
+        guard speakerOnlyFields.count == 1,
+              let value = Bool(String(decoding: speakerOnlyFields[0].body, as: UTF8.self)) else {
+            return jsonResponse(400, "Bad Request", ["error": "diarization_only must be a single boolean"])
+        }
+        diarizationOnly = value
+    }
+    if diarizationOnly, !(diarizeRequested && liveSlice && sessionId != nil && !includeTokenTimings
+                         && !includeEmbeddings && !includeVoiceSamples) {
+        return jsonResponse(400, "Bad Request", [
+            "error": "diarization_only requires tracked live diarization without text timing or voice export",
+        ])
+    }
+    let service = diarizationOnly ? nil : holder.service
+    guard diarizationOnly || service != nil else {
+        return jsonResponse(503, "Service Unavailable", ["error": "models still loading"])
+    }
+    let requestedProfiles = parts.filter { $0.name == "diarization_profile" }
+    let profile: LiveDiarizationProfile
+    if requestedProfiles.isEmpty {
+        profile = .standard
+    } else {
+        guard requestedProfiles.count == 1,
+              let raw = String(bytes: requestedProfiles[0].body, encoding: .utf8),
+              let requested = LiveDiarizationProfile(rawValue: raw) else {
+            return jsonResponse(400, "Bad Request", ["error": "unsupported diarization profile"])
+        }
+        profile = requested
+    }
+    if profile == .shortTurns {
+        guard diarizeRequested, liveSlice, sessionId != nil, !includeVoiceSamples else {
+            return jsonResponse(400, "Bad Request", [
+                "error": "short_turns requires tracked live diarization without voice samples",
+            ])
+        }
+        guard diarizerHolder.service != nil else {
+            return jsonResponse(503, "Service Unavailable", ["error": "short_turns diarization is unavailable"])
+        }
+    }
+    if profile == .sortformer && !allowsSortformer(request) {
+        return jsonResponse(403, "Forbidden", ["error": "Sortformer requires a direct local request"])
+    }
+    let requestedEnrollment = parts.filter { $0.name == "sortformer_enrollment_pcm16" }
+    var enrollment: [Data] = []
+    if !requestedEnrollment.isEmpty {
+        guard profile == .sortformer, bindSetting == "127.0.0.1", request.headers["origin"] == nil,
+              requestedEnrollment.count == 1,
+              let clips = SortformerLiveDiarizer.parseEnrollment(requestedEnrollment[0].body) else {
+            return jsonResponse(400, "Bad Request", ["error": "Enrollment requires a loopback Sortformer service and up to four distinct PCM16 clips"])
+        }
+        enrollment = clips
+    }
+    let sortformerRequest: SortformerLiveDiarizer.Request?
+    if profile == .sortformer {
+        let indices = parts.filter { $0.name == "diarization_slice_index" }
+        let finals = parts.filter { $0.name == "diarization_final" }
+        guard diarizeRequested, liveSlice, let sessionId, !includeVoiceSamples, !includeEmbeddings,
+              indices.count == 1, let index = Int(String(decoding: indices[0].body, as: UTF8.self)),
+              (0...14_399).contains(index), finals.count == 1,
+              let final = Bool(String(decoding: finals[0].body, as: UTF8.self)) else {
+            return jsonResponse(400, "Bad Request", ["error": "Sortformer requires indexed live audio, a final flag and no embedding export"])
+        }
+        guard sortformerHolder.service != nil else {
+            return jsonResponse(503, "Service Unavailable", ["error": "Sortformer model is unavailable"])
+        }
+        guard enrollment.isEmpty || index == 0 else {
+            return jsonResponse(400, "Bad Request", ["error": "Sortformer enrollment belongs on the first slice"])
+        }
+        sortformerRequest = .init(session: sessionId, index: index, final: final, enrollment: enrollment)
+    } else {
+        sortformerRequest = nil
+        if diarizationOnly, diarizerHolder.service == nil {
+            return jsonResponse(503, "Service Unavailable", ["error": "speaker diarization is unavailable"])
+        }
+    }
     // Only the primary language code ("en" from "en-US") is forwarded to the
     // live-text server: whisper servers take bare codes, and anything else in the
     // field never reaches the request built for that server.
@@ -657,7 +774,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     // A live slice that goes to the second server is always converted, also when CoreAudio opened it: only the
     // WAV this server wrote is passed on, never the uploader's bytes. A file can be an MP3 to CoreAudio and a
     // script naming other files to ffmpeg, and that server runs ffmpeg without the restrictions used here.
-    let passesOn = liveSlice && liveTextClient != nil
+    let passesOn = !diarizationOnly && liveSlice && liveTextClient != nil
     var tmpURL = rawURL
     var passOnURL: URL? = nil
     var audio = try? AVAudioFile(forReading: rawURL)
@@ -703,29 +820,43 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     }
 
     // Run ASR, (optionally) diarization and (for live slices) the live-text
-    // request concurrently. Parakeet always runs: it costs ~0.15 s for a slice and
-    // is the fallback when the live-text server is busy, down or returns nothing.
+    // request concurrently. Text requests always run Parakeet as a fallback
+    // when the live-text server is busy, down or returns nothing.
     let asrBox = ResultBox<ASRResult>()
     let diarBox = ResultBox<DiarizerService.Output?>()
+    let sortformerBox = ResultBox<SortformerLiveDiarizer.Response>()
     let sem = DispatchSemaphore(value: 0)
     let sem2 = DispatchSemaphore(value: 0)
 
-    Task {
-        do {
-            let result = try await service.transcribe(url: tmpURL)
-            asrBox.set(.success(result))
-        } catch {
-            asrBox.set(.failure(error))
+    if let service {
+        Task {
+            defer { sem.signal() }
+            do {
+                let result = try await service.transcribe(url: tmpURL)
+                asrBox.set(.success(result))
+            } catch {
+                asrBox.set(.failure(error))
+            }
         }
-        sem.signal()
     }
 
-    if diarizeRequested, let diarService = diarizerHolder.service {
+    if let sortformerRequest, let sortformer = sortformerHolder.service {
+        Task {
+            defer { sem2.signal() }
+            if let samples = extractAudioSamples(from: tmpURL) {
+                do {
+                    sortformerBox.set(.success(try await sortformer.diarize(samples: samples, request: sortformerRequest)))
+                } catch {
+                    log("transcribe: Sortformer failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    } else if diarizeRequested, let diarService = diarizerHolder.service {
         Task {
             if let samples = extractAudioSamples(from: tmpURL) {
                 do {
                     let out = try await diarService.diarize(
-                        samples: samples, sessionId: sessionId, includeEmbeddings: includeEmbeddings,
+                        samples: samples, sessionId: sessionId, profile: profile, includeEmbeddings: includeEmbeddings,
                         includeVoiceSamples: includeVoiceSamples, includeVoicePCM: interoperableVoice
                     )
                     diarBox.set(.success(out))
@@ -756,7 +887,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         liveOutcome = client.transcribe(fileURL: passOnURL, language: languageCode)
     }
 
-    sem.wait()
+    if service != nil { sem.wait() }
     sem2.wait()
 
     let parakeetOutcome = asrBox.get()
@@ -775,6 +906,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let transcript: (text: String, pieces: [TimedPiece], engine: String, model: String)
     var textFallback: String? = nil
     switch liveOutcome {
+    case _ where diarizationOnly:
+        transcript = ("", [], "not_requested", "not_requested")
     case .success(let live)? where !live.text.isEmpty || (parakeet?.text.isEmpty ?? true):
         transcript = (live.text, live.pieces, live.engine, live.model)
         // The reply is still good, but the fallback engine is not: say so now, not
@@ -810,11 +943,21 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         var speakerEmbMap: [String: [Float]]? = nil
         var enrollmentSamples: [String: SoloVoiceSample] = [:]
         var trackingEpoch: String? = nil
+        var sortformerSlices: [[String: Any]]?
+        var sortformerEnrolledSlots: [String: Int]?
+        if case .success(let result)? = sortformerBox.get() {
+            sortformerSlices = result.completed.map(\.json)
+            trackingEpoch = result.epoch
+            sortformerEnrolledSlots = result.enrolledSlots
+        }
         if case .success(let d) = diarBox.get(), let pair = d {
             diarResult = pair.result
             speakerEmbMap = pair.embeddings
             enrollmentSamples = pair.voiceSamples
             trackingEpoch = pair.epoch
+        }
+        if diarizationOnly, diarResult == nil, sortformerSlices == nil {
+            return jsonResponse(500, "Internal Server Error", ["error": "speaker diarization did not return activity"])
         }
 
         let segmentDicts = buildSegmentDicts(segments, diarResult: diarResult)
@@ -868,7 +1011,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         }
 
         let elapsed = Date().timeIntervalSince(reqStart)
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "text": cleanText,
             "segments": segmentDicts,
             "language": NSNull(),
@@ -882,7 +1025,16 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "_engine": engineName,
             "_model": modelName,
             "_elapsed_seconds": elapsed,
-            "_diarized": diarResult != nil,
+            "_diarized": diarResult != nil || sortformerSlices != nil,
+            // Report the accepted profile even if execution failed. _diarized still certifies actual activity.
+            "_diarization_profile": diarizeRequested ? profile.rawValue as Any : NSNull(),
+            "_diarization_min_segment_seconds": (diarizeRequested ? profile.minimumSegmentSeconds : nil)
+                .map { Double($0) as Any } ?? NSNull(),
+            "_diarization_model": sortformerSlices != nil ? SortformerLiveDiarizer.modelID as Any : NSNull(),
+            "_sortformer_enrolled_slots": sortformerEnrolledSlots.map { $0 as Any } ?? NSNull(),
+            "_diarization_completed_slices": sortformerSlices.map { $0 as Any } ?? NSNull(),
+            "_diarization_slice_index": sortformerRequest.map { $0.index as Any } ?? NSNull(),
+            "_diarization_final": sortformerRequest.map { $0.final as Any } ?? NSNull(),
             "_session_tracked": trackingEpoch != nil,
             "_session_tracking_epoch": trackingEpoch.map { $0 as Any } ?? NSNull(),
             // Which engine produced `text` and `segments`. `_engine` stays this
@@ -891,6 +1043,16 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "_text_model": transcript.model,
             "_text_fallback": textFallback.map { $0 as Any } ?? NSNull(),
         ]
+        if includeTokenTimings {
+            let pieces = transcript.pieces
+            if pieces.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end >= $0.start }) {
+                body["_text_timed_pieces"] = pieces.map { piece in
+                    ["text": piece.token, "start": Double(piece.start), "end": Double(piece.end)] as [String: Any]
+                }
+            } else {
+                body["_text_timed_pieces"] = NSNull()
+            }
+        }
         log("transcribe: ok chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0) text=\(transcript.engine)")
         return jsonResponse(200, "OK", body)
     }
@@ -995,6 +1157,7 @@ func serve(_ socket: BoundedSocket) {
         return
     }
     let (params, handler) = server.dispatch(request)
+    request.address = try? socket.peername()
     request.params = params
     reply(handler(request), on: socket, requestUnread: false)
 }
@@ -1090,9 +1253,7 @@ Task {
     let t0 = Date()
     do {
         let models = try await DiarizerModels.download()
-        let manager = DiarizerManager()
-        manager.initialize(models: models)
-        let diarizer = DiarizerService(manager: manager)
+        let diarizer = DiarizerService(models: models)
         diarizerHolder.service = diarizer
         Task {
             while true {
@@ -1107,6 +1268,23 @@ Task {
     diarSem.signal()
 }
 diarSem.wait()
+
+// Optional local-only model. Load independently so startup and caption requests can proceed.
+if let path = environment["FLUIDAUDIO_STT_SORTFORMER_BUNDLE"], !path.isEmpty {
+    Task {
+        do {
+            let sortformer = try SortformerLiveDiarizer(bundle: URL(fileURLWithPath: path, isDirectory: true))
+            sortformerHolder.service = sortformer
+            log("Sortformer 2.1 ready")
+            while true {
+                try await Task.sleep(for: .seconds(60))
+                await sortformer.forgetIdleSessions()
+            }
+        } catch {
+            log("Sortformer unavailable: \(error.localizedDescription)")
+        }
+    }
+}
 
 // Step 2: Prevent ASR from auto-downloading missing model files.
 // Set AFTER diarizer so pyannote/wespeaker models can reach HuggingFace.

@@ -597,6 +597,11 @@ live-text work added its client as a separate file (`LiveTextClient.swift`, depe
 Suggested split: a library target (segments, speaker assignment, live-text client, text selection) plus a
 thin executable for the HTTP wiring, with an XCTest target for the library.
 
+The upload handler now combines voice-sample routing and live profiles.
+Extract request-field validation and the per-profile tracker policy when revisiting this
+route. Keep socket and upload handling behind the existing HTTP checks. The profile
+fixture now exercises routed requests on a disposable listener.
+
 `lct_app/src/pages/SitesTranscriptImport.jsx` combines local file intake, transcript preview and windowed generation state. If the import flow grows, extract `MultiWindowPipelinePanel` and its readiness and cancellation handling into a focused component. Window splitting already runs independently in `longTranscriptPipeline.js` (the old windowed pipeline was removed on 2026-11-27; generation runs through `glanceDetailPipeline.js`).
 
 ### 2026-11-29 — Landscape canvas

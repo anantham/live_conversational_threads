@@ -31,7 +31,12 @@ with optional speaker diarization (pyannote segmentation + WeSpeaker).
   | `diarize` | `true` adds speakers. |
   | `session_id` | With `diarize=true`: keep speaker numbers across the uploads of one recording (1–128 bytes; the app sends a random UUID per recording). |
   | `include_embeddings` | With `diarize=true`: return one voice vector per speaker. Ignored without `diarize=true`. |
+  | `include_token_timings` | `true` adds `_text_timed_pieces` with recognizer text pieces and upload-relative start/end times in seconds. |
   | `include_voice_samples` | With `diarize=true`: ask for qualified, upload-local solo speech samples for human-confirmed voice identity. |
+
+  The timed pieces use the same recognizer as `text`. They may be subwords
+  and carry no speaker labels. An empty array means the recognizer supplied no
+  timings. The response uses `null` for invalid timing metadata.
 
   Other fields (`response_format`, `language`, `word_timestamps`, `model`, …)
   are accepted and ignored. An `Authorization` header is accepted and ignored.
@@ -89,6 +94,38 @@ with optional speaker diarization (pyannote segmentation + WeSpeaker).
   | 500 | The upload needs converting and ffmpeg is missing or could not start; or transcription failed. |
   | 503 | The models are still loading; or converting the upload took over 120 s and was stopped. |
 
+### Sortformer speaker activity on live slices
+
+A native client connecting directly to `127.0.0.1` or `localhost` on the service
+port can opt into anonymous Sortformer 2.1. Remote, browser and forwarded
+requests do not see this profile in health checks and receive HTTP 403 if
+they request it. Local processes are trusted. Do not configure a proxy that
+strips forwarding metadata and rewrites the host to the local address.
+Reference clips require an explicitly loopback-bound instance. They remain
+disabled on the shared service.
+
+Request the profile with
+`diarization_profile=sortformer`, `diarize=true`, `live_slice=true`, a
+`session_id`, a zero-based `diarization_slice_index` and an explicit
+`diarization_final=true` or `false`. Send six-second slices in order and
+set the final flag on the last one. The final upload can be shorter, or
+repeat the same audio at the most recent index to flush a recording that
+ended exactly on a boundary. A missing model returns HTTP 503 for this
+profile. The plain transcription route stays available while optional
+model loading runs in the background.
+
+Text continues through the service's configured recognition route. The
+Sortformer receipt identifies the model and returns `_diarization_completed_slices`, whose entries contain
+the original slice index, duration and relative speaker intervals.
+An empty list means no slice finished yet. A response may repeat recently
+completed slices, so clients should apply each completed source index
+once. A gap starts a new tracker epoch. Timestamped overlap is preserved.
+The profile rejects embedding and voice sample export.
+
+Run `scripts/check_sortformer_live.py` with a reviewed six-second PCM16
+fixture and a disposable loopback endpoint. Use `--unavailable` with an
+instance configured without the Sortformer bundle to check degraded operation.
+
 ## What an upload can be
 
 CoreAudio is tried first (WAV, MP3, M4A/AAC including Safari's fragmented MP4,
@@ -124,6 +161,7 @@ the server with a message naming it**; it never falls back to a default.
 | `FLUIDAUDIO_STT_BIND_ADDRESS` | unset = every interface | A dotted IPv4 address, for example `127.0.0.1`. Host names and IPv6 are refused. |
 | `FLUIDAUDIO_STT_MAX_UPLOAD_MB` | `512` | Largest request body, 1–4096 MiB. The body is held in memory about three times over. |
 | `FLUIDAUDIO_STT_MAX_AUDIO_SECONDS` | `14400` (4 h) | Longest audio, 1–86400 s. Decoded samples are held in memory (about 230 MiB an hour, more than once). |
+| `FLUIDAUDIO_STT_SORTFORMER_BUNDLE` | unset | Absolute path to the optional compiled `Sortformer_v2.1.mlmodelc` fast bundle. The service loads it from disk and advertises `sortformer` in `/health` after validation. |
 | `LOCAL_STT_CORS_ORIGINS` | `*` | Which web pages may read replies; see below. |
 
 Fixed: 120 s to convert one upload; 64 KiB of request line and headers; 16
@@ -141,7 +179,7 @@ open without sending anything.
 No audio and no transcripts: an upload and its converted copy are deleted when
 the request ends. With `session_id` it keeps that recording's speaker state in
 memory (FluidAudio's voice vectors for each speaker) so numbers stay stable
-across slices. At most 16 recordings are tracked. A tracker is forgotten after
+across slices. Standard and Short turns share 16 tracking slots. A tracker is forgotten after
 5 minutes without an upload (checked once a minute) and on restart, and is
 never taken away to make room: with all 16 in use, a new `session_id` is
 diarized untracked and the reply says `_session_tracked: false`.
@@ -159,8 +197,10 @@ the app's browser page calls it through Tailscale Serve
 A caller can spend the Mac's compute, and can take all 16 speaker trackers so
 that new recordings run untracked. A caller that knows another recording's
 `session_id` can add speakers to that recording's tracker; it receives speaker
-numbers, never the stored vectors. A reply only ever describes the audio in
-the request it answers.
+numbers, never the stored vectors. Standard and Short turns return activity
+for the current upload. Local Sortformer uses a separate pool of 16 trackers
+and can repeat activity from the last three slices in a stream. Use a fresh
+random session ID for every recording. A full pool refuses new streams.
 
 ### Browser access (CORS)
 
@@ -206,11 +246,11 @@ uploads marked `live_slice=true` take their **text** from it. This server still 
 the diarization and speaker tracking, and assigns speakers to the other server's
 words by time.
 
-- Unset: off, and every upload is transcribed by Parakeet as before.
+- Unset: off, and text requests use Parakeet.
 - Set to something that is not an http(s) address: the server refuses to start.
 - The second server busy (503), down, slower than 15 s for the whole exchange,
   replying with something unreadable, or replying with no words where Parakeet
-  heard some: that slice uses Parakeet's text. Parakeet runs for every slice anyway.
+  heard some: that slice uses Parakeet's text. Parakeet runs for each text request.
 - After a reply that ran past the 15 s limit the second server is treated as
   wedged and not asked for 60 s, so a recording loses 15 s once rather than on
   every slice.
@@ -232,6 +272,15 @@ words by time.
 `python3 scripts/check_live_text.py` (after `swift build -c release`) checks all of
 the above through HTTP, with a stand-in second server and a scratch copy of the
 binary on free loopback ports. It does not touch the installed service.
+
+Native capture can send `diarization_only=true` when it already has a caption
+stream. Use `diarize=true`, `live_slice=true`, and a `session_id`, plus the
+usual indexed fields for Sortformer. The service runs the requested diarizer
+and returns speaker activity with empty `text` and `segments` and
+`_text_engine: "not_requested"`. Text timing and voice exports are incompatible
+with this request. This lets a diarizer process the exact final PCM tail even
+when it is shorter than Parakeet's minimum. `/health` advertises the request
+format in `diarization_only` and the loaded models in `diarization_profiles`.
 
 Measured 2026-11-29 on six synthetic recordings (467 s, 1,201 scripted words) cut
 into 6 s slices, 79 of which held at least 2 s of speech: Parakeet alone recovered
