@@ -1,3 +1,10 @@
+## 2026-12-12 · Voice enrollment controls
+
+The old installed M5 paired-audio fixture can produce only a suggestion with
+independent ECAPA qualification. This blocks using that single example as
+a positive gate for service replacement. Keep its legacy check and verify
+both accepted and refused public controls before upgrading.
+
 ## 2026-12-01 — Left open by the loopback default (branch `fix/selfhost-listen-on-this-computer`)
 
 - **`start_services.ps1` still binds the backend to `0.0.0.0` (OPEN).** Windows; its two servers are not changed here. Next: give it `scripts/listen_host.py` too, on a machine where it can be run.

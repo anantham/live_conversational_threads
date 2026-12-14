@@ -366,7 +366,7 @@ actor DiarizerService {
     struct Output {
         let result: DiarizationResult
         let embeddings: [String: [Float]]
-        let voiceSamples: [String: SoloVoiceSample]
+        let voiceSamples: [String: SoloVoiceInput]
         let epoch: String?
     }
 
@@ -941,7 +941,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 
         var diarResult: DiarizationResult? = nil
         var speakerEmbMap: [String: [Float]]? = nil
-        var enrollmentSamples: [String: SoloVoiceSample] = [:]
+        var enrollmentSamples: [String: SoloVoiceInput] = [:]
         var trackingEpoch: String? = nil
         var sortformerSlices: [[String: Any]]?
         var sortformerEnrolledSlots: [String: Int]?
@@ -997,17 +997,24 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
 
         let deadline = DispatchTime.now() + 3
         var voiceResponses: [String: [String: Any]] = [:]
-        for (speaker, sample) in enrollmentSamples.sorted(by: { $0.key < $1.key }) {
-            let vector: [Float]?
-            if interoperableVoice {
-                vector = sample.pcm.flatMap { voiceEmbeddingClient?.encode($0, deadline: deadline) }
-            } else {
-                vector = sample.embedding
-            }
-            if let vector { voiceResponses[speaker] = sample.response(using: vector) }
+        var suggestions: [String: [String: Any]] = [:]
+        let wantSuggestions = interoperableVoice && parts.contains {
+            $0.name == "include_voice_suggestions" && String(bytes: $0.body, encoding: .utf8) == "true"
         }
-        if interoperableVoice && voiceResponses.count < enrollmentSamples.count {
-            log("transcribe: ECAPA unavailable for some qualified voice samples — keeping transcription")
+        for (speaker, input) in enrollmentSamples.sorted(by: { $0.key < $1.key }) {
+            let vectors: [[Float]]?
+            if interoperableVoice {
+                vectors = input.pcm.flatMap { voiceEmbeddingClient?.encode($0, frames: input.frames, deadline: deadline) }
+                if vectors == nil { log("transcribe: ECAPA unavailable for solo speech — keeping transcription") }
+            } else {
+                vectors = input.vectors
+            }
+            let dimensions = interoperableVoice ? 192 : SpeakerManager.embeddingSize
+            if let sample = input.qualify(vectors, dimensions: dimensions) {
+                voiceResponses[speaker] = sample.response
+            } else if wantSuggestions, let hint = input.qualify(vectors, dimensions: dimensions, minimum: 0.50) {
+                suggestions[speaker] = hint.response
+            }
         }
 
         let elapsed = Date().timeIntervalSince(reqStart)
@@ -1017,6 +1024,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "language": NSNull(),
             "speakers": speakersValue,
             "speaker_embeddings": embeddingsValue,
+            "speaker_voice_suggestions": suggestions.isEmpty ? NSNull() : [
+                "model_id": voiceSampleModel, "speakers": suggestions,
+            ] as [String: Any],
             "speaker_voice_samples": voiceResponses.isEmpty ? NSNull() : [
                 "model_id": voiceSampleModel, "speakers": voiceResponses,
             ] as [String: Any],

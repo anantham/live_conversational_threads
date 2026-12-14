@@ -1,28 +1,66 @@
 import Foundation
 import FluidAudio
 
-struct SoloVoiceSample {
-    let embedding: [Float]
-    let soloSeconds: Double
-    let cohesion: Float
+/// One batch contains disjoint pieces of one local speaker in one upload.
+/// The ECAPA route carries raw PCM only to the loopback encoder.
+struct SoloVoiceInput {
+    let ranges: [[Range<Int>]]
+    let frames: Int
     let pcm: Data?
+    let vectors: [[Float]]?
 
-    func response(using vector: [Float]) -> [String: Any] {
-        ["embedding": vector.map(Double.init), "solo_seconds": soloSeconds, "cohesion": Double(cohesion)]
+    func qualify(_ encoded: [[Float]]?, dimensions: Int, minimum: Float = 0.70) -> SoloVoiceSample? {
+        guard let encoded, encoded.count == ranges.count, (2...4).contains(encoded.count),
+              encoded.allSatisfy({ $0.count == dimensions }) else { return nil }
+        let units = encoded.compactMap(normalVoiceVector)
+        guard units.count == encoded.count else { return nil }
+        var pairs = [[Float]](repeating: [Float](repeating: 1, count: units.count), count: units.count)
+        for i in units.indices {
+            for j in 0..<i {
+                pairs[i][j] = min(1, zip(units[i], units[j]).reduce(Float(0)) { $0 + $1.0 * $1.1 })
+            }
+        }
+        // With at most four independent windows there are only 15 subsets.
+        // Never let two voices tied 2:2 produce an identity.
+        var best: [Int] = []
+        var cohesion: Float = -1
+        for mask in 1..<(1 << units.count) {
+            let selected = units.indices.filter { mask & (1 << $0) != 0 }
+            guard selected.count * 2 > units.count, selected.count >= best.count else { continue }
+            var weakest: Float = 1
+            for i in selected {
+                for j in selected where j < i { weakest = min(weakest, pairs[i][j]) }
+            }
+            guard weakest >= minimum, selected.count > best.count || weakest > cohesion else { continue }
+            best = selected
+            cohesion = weakest
+        }
+        guard best.count >= 2 else { return nil }
+        let sum = (0..<dimensions).map { column in best.reduce(Float(0)) { $0 + units[$1][column] } }
+        guard let vector = normalVoiceVector(sum) else { return nil }
+        return SoloVoiceSample(embedding: vector, cohesion: cohesion,
+                               spans: best.flatMap { ranges[$0] })
     }
 }
 
-/// Independent 2.5 s extracts from recognized, non-overlapping speech.
-/// Use only a small representative set per speaker, even on long imports.
+struct SoloVoiceSample {
+    let embedding: [Float]
+    let cohesion: Float
+    let spans: [Range<Int>]
+    var soloSeconds: Double { Double(spans.reduce(0) { $0 + $1.count }) / 16_000 }
+    var response: [String: Any] {
+        ["embedding": embedding.map(Double.init), "solo_seconds": soloSeconds, "cohesion": Double(cohesion),
+         "source_frames": spans.map { [$0.lowerBound, $0.upperBound] }]
+    }
+}
+
+/// Preserve whole 2.5 s windows for short turns. Longer evidence supports
+/// independent 5 s encodings. Both paths count only actual solo frames.
 func soloVoiceSamples(
-    audio: [Float],
-    segments: [TimedSpeakerSegment],
-    includePCM: Bool,
+    audio: [Float], segments: [TimedSpeakerSegment], includePCM: Bool,
     extract: (ArraySlice<Float>) throws -> [Float]
-) -> [String: SoloVoiceSample] {
+) -> [String: SoloVoiceInput] {
     let sampleRate = 16_000
-    let window = 40_000
-    let cohortFloor: Float = 0.7
     var events: [(offset: Int, speaker: String, delta: Int)] = []
     func sampleOffset(_ seconds: Float) -> Int {
         Int(min(Double(audio.count), max(0, Double(seconds) * Double(sampleRate))))
@@ -52,39 +90,41 @@ func soloVoiceSamples(
         previous = event.offset
     }
 
-    var result: [String: SoloVoiceSample] = [:]
-    let orderedSpeakers = intervals.keys.sorted {
-        intervals[$0]![0].lowerBound < intervals[$1]![0].lowerBound
-    }
-    for speaker in orderedSpeakers.prefix(12) {
-        let windows = (intervals[speaker] ?? []).flatMap { interval in
-            stride(from: interval.lowerBound, through: interval.upperBound - window, by: window)
-                .map { $0..<($0 + window) }
-        }
-        guard windows.count >= 2 else { continue }
-        let count = min(4, windows.count)
-        let selected = (0..<count).map { windows[$0 * (windows.count - 1) / (count - 1)] }
-        let vectors = selected.compactMap { span -> [Float]? in
-            guard let embedding = try? extract(audio[span]), embedding.count == SpeakerManager.embeddingSize else { return nil }
-            return normalVoiceVector(embedding)
-        }
-        guard vectors.count == count else { continue }
-        var cohesion: Float = 1
-        for i in vectors.indices {
-            for j in 0..<i {
-                cohesion = min(cohesion, zip(vectors[i], vectors[j]).reduce(0) { $0 + $1.0 * $1.1 })
+    var result: [String: SoloVoiceInput] = [:]
+    let speakers = intervals.keys.sorted { intervals[$0]![0].lowerBound < intervals[$1]![0].lowerBound }
+    for speaker in speakers.prefix(12) {
+        let solo = intervals[speaker] ?? []
+        let total = solo.reduce(0) { $0 + $1.count }
+        guard total >= 80_000 else { continue }
+        let frames = total >= 160_000 ? 80_000 : 40_000
+        let count = min(4, total / frames)
+        // Spread the selected windows over the speaker's solo timeline. Translate
+        // back to original frames without manufacturing silence or repetition.
+        let starts = (0..<count).map { $0 * (total - frames) / (count - 1) }
+        let ranges = starts.map { start -> [Range<Int>] in
+            var offset = 0
+            var pieces: [Range<Int>] = []
+            for span in solo {
+                let low = max(0, start - offset)
+                let high = min(span.count, start + frames - offset)
+                if low < high { pieces.append((span.lowerBound + low)..<(span.lowerBound + high)) }
+                offset += span.count
+                if offset >= start + frames { break }
             }
+            return pieces
         }
-        guard cohesion >= cohortFloor else { continue }
-        let sum = (0..<SpeakerManager.embeddingSize).map { column in
-            vectors.reduce(Float(0)) { $0 + $1[column] }
+        if includePCM {
+            guard let data = pcm16(audio: audio, spans: ranges.flatMap({ $0 })) else { continue }
+            result[speaker] = SoloVoiceInput(ranges: ranges, frames: frames, pcm: data, vectors: nil)
+        } else {
+            let vectors = ranges.compactMap { pieces -> [Float]? in
+                let block = pieces.flatMap { audio[$0] }
+                guard block.count == frames, block.allSatisfy(\.isFinite) else { return nil }
+                return try? extract(block[...])
+            }
+            guard vectors.count == count else { continue }
+            result[speaker] = SoloVoiceInput(ranges: ranges, frames: frames, pcm: nil, vectors: vectors)
         }
-        guard let embedding = normalVoiceVector(sum) else { continue }
-        let pcm = includePCM ? pcm16(audio: audio, spans: selected) : nil
-        if includePCM && pcm == nil { continue }
-        result[speaker] = SoloVoiceSample(
-            embedding: embedding, soloSeconds: Double(count * window) / Double(sampleRate), cohesion: cohesion, pcm: pcm
-        )
     }
     return result
 }
