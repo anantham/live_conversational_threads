@@ -1,36 +1,46 @@
 // @vitest-environment jsdom
-// Test intent:
-// - When a recording finishes (`stage='stopped'`, `quiet=false`) and an M5 Bridge Bearer token is saved,
-//   probes the M5 bridge and syncs the `.threads` artifact (`POST /api/v1/sessions`) and audio
-//   (`PUT /api/v1/sessions/:id/audio`) non-blockingly.
-// - Never syncs quiet (already-saved `?local=`) recordings on open, and degrades gracefully when M5 is offline.
-
+// Test intent: tests/intent/recording-consent-once.md (Shared M5 Library export).
+import { Blob as NodeBlob } from 'node:buffer';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readWebmOpus } from '../services/cloud/webmOpusJoin.js';
+import { useM5SessionSync } from './useM5SessionSync.js';
 
 vi.hoisted(() => {
   vi.stubEnv('VITE_STT_EDGE_URL', 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions');
 });
 
-import { useM5SessionSync } from './useM5SessionSync.js';
-
 const BRIDGE = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
 const TOKEN = 'm5-sync-token';
+const runtime = (url = BRIDGE, token = TOKEN) => ({ preferences: { talkMapBridgeUrl: url }, keys: { talkmap_bridge: token } });
+const recording = { id: 'rec-sync-1', startedAt: Date.UTC(2026, 11, 16, 11) };
+const bundle = { format: 'lct.threads', format_version: 2, conversation_id: recording.id, utterances: [{ id: 'u-1', text: 'Hello' }], graph_data: [] };
+const audio = { complete: true, blob: new NodeBlob(['synthetic'], { type: 'audio/webm' }), mimeType: 'audio/webm' };
+const health = () => Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true });
+const saved = () => Response.json({ ok: true, id: recording.id }, { status: 201 });
 
 function Harness(props) {
-  const { syncStatus } = useM5SessionSync(props);
-  return <div data-state={syncStatus.state}>{syncStatus.message}</div>;
+  const { syncStatus, label, send } = useM5SessionSync(props);
+  return <>{label && <button onClick={send}>{label}</button>}<output>{syncStatus.message}</output></>;
 }
 
 let root, container;
+const render = (props = {}) => act(async () => root.render(<Harness stage="stopped" recording={recording} bundle={bundle} audio={audio} runtime={runtime()} {...props} />));
+const button = () => container.querySelector('button');
+const send = () => act(async () => button().click());
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  vi.stubGlobal('fetch', vi.fn());
+  vi.stubGlobal('Blob', NodeBlob);
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    if (init.method === 'GET') return health();
+    if (init.method === 'POST') return saved();
+    return Response.json({ ok: true, id: recording.id, bytes: init.body.size });
+  }));
 });
 
 afterEach(async () => {
@@ -40,46 +50,100 @@ afterEach(async () => {
 });
 
 describe('useM5SessionSync', () => {
-  it('syncs finished recording artifact + audio to M5 with Bearer auth and stays silent on quiet reopen', async () => {
-    const calls = [];
-    fetch.mockImplementation(async (url, init = {}) => {
-      calls.push({ url: String(url), method: init.method || 'GET', auth: init.headers?.Authorization });
-      if (url === `${BRIDGE}/health`) {
-        return Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true });
-      }
-      if (url === `${BRIDGE}/api/v1/sessions` && init.method === 'POST') {
-        return Response.json({ ok: true, id: 'rec-sync-1' }, { status: 201 });
-      }
-      if (url === `${BRIDGE}/api/v1/sessions/rec-sync-1/audio` && init.method === 'PUT') {
-        return Response.json({ ok: true });
-      }
-      return new Response('not found', { status: 404 });
-    });
-
-    const runtime = { preferences: { talkMapBridgeUrl: BRIDGE }, keys: { talkmap_bridge: TOKEN } };
-    const recording = { id: 'rec-sync-1', startedAt: Date.UTC(2026, 11, 16, 11, 0, 0) };
-    const bundle = { schema_version: 2, conversation_id: 'rec-sync-1', utterances: [{ id: 'u-1', text: 'Hello' }], graph_data: [] };
-    const audio = { blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' }), mimeType: 'audio/webm' };
-
-    // Quiet reopen must not sync
-    await act(async () => root.render(<Harness recording={recording} stage="stopped" quiet bundle={bundle} audio={audio} runtime={runtime} />));
-    expect(calls).toEqual([]);
-
-    // Active stop triggers sync of .threads + audio
-    await act(async () => root.render(<Harness recording={recording} stage="stopped" quiet={false} bundle={bundle} audio={audio} runtime={runtime} />));
-    expect(calls).toEqual([
-      { url: `${BRIDGE}/health`, method: 'GET', auth: `Bearer ${TOKEN}` },
-      { url: `${BRIDGE}/api/v1/sessions`, method: 'POST', auth: `Bearer ${TOKEN}` },
-      { url: `${BRIDGE}/api/v1/sessions/rec-sync-1/audio`, method: 'PUT', auth: `Bearer ${TOKEN}` },
-    ]);
-    expect(container.textContent).toContain('Synced to M5 Library');
+  it('offers no transfer while recording, on quiet reopen, with stale content or without an explicit trusted destination and token', async () => {
+    for (const props of [
+      { stage: 'recording' }, { stage: 'paused' }, { quiet: true }, { bundle: { ...bundle, conversation_id: 'other' } },
+      { runtime: runtime('https://evil.example') }, { runtime: runtime('') }, { runtime: runtime(BRIDGE, '  ') },
+    ]) {
+      await render(props);
+      expect(button()).toBeNull();
+    }
+    expect(fetch.mock.calls).toEqual([]);
   });
 
-  it('degrades gracefully when M5 is offline', async () => {
-    fetch.mockRejectedValue(new TypeError('offline'));
-    const runtime = { preferences: { talkMapBridgeUrl: BRIDGE }, keys: { talkmap_bridge: TOKEN } };
-    const recording = { id: 'rec-offline-1', startedAt: Date.UTC(2026, 11, 16, 11, 0, 0) };
-    await act(async () => root.render(<Harness recording={recording} stage="stopped" quiet={false} bundle={null} audio={null} runtime={runtime} />));
-    expect(container.textContent).toContain('M5 offline');
+  it('sends one snapshot to the displayed origin without redirect or later automatic updates', async () => {
+    await render({ runtime: runtime(` ${BRIDGE}/ `) });
+    expect(fetch.mock.calls).toEqual([]);
+    expect(button().textContent).toContain(`transcript and map to the shared M5 Library at ${BRIDGE}`);
+    await act(async () => { button().click(); button().click(); });
+    await render({ bundle: { ...bundle, graph_data: [{ id: 'later' }] } });
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method, init.headers.Authorization, init.redirect])).toEqual([
+      [`${BRIDGE}/health`, 'GET', `Bearer ${TOKEN}`, 'error'],
+      [`${BRIDGE}/api/v1/sessions`, 'POST', `Bearer ${TOKEN}`, 'error'],
+      [`${BRIDGE}/api/v1/sessions/${recording.id}/audio`, 'PUT', `Bearer ${TOKEN}`, 'error'],
+    ]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ ...bundle, id: recording.id });
+    expect(fetch.mock.calls[2][1].body).toBe(audio.blob);
+    expect(container.textContent).toContain('Sent to the shared M5 Library');
+    await render({ recording: { ...recording, id: 'next' }, bundle: null });
+    expect(container.textContent).not.toContain('Sent to');
+    expect(fetch.mock.calls).toHaveLength(3);
+  });
+
+  it.each(['change host', 'remove token', 'new recording'])('stops before sending content on %s during a probe', async change => {
+    let resolve;
+    fetch.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await render(); await send();
+    await render(change === 'new recording' ? { recording: { ...recording, id: 'next' }, bundle: null }
+      : { runtime: change === 'change host' ? runtime('https://another.tail4741ad.ts.net') : runtime(BRIDGE, '') });
+    await act(async () => resolve(health()));
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BRIDGE}/health`]);
+    expect(container.textContent).not.toContain('Sending');
+  });
+
+  it('does not fall back offline or retry without another explicit action', async () => {
+    fetch.mockRejectedValueOnce(new TypeError('offline'));
+    await render(); await send();
+    await render();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BRIDGE}/health`]);
+    expect(container.textContent).toContain('No recording was sent');
+    await send();
+    expect(container.textContent).toContain('Sent to the shared M5 Library');
+  });
+
+  it('does not attach audio to a different session', async () => {
+    fetch.mockResolvedValueOnce(health()).mockResolvedValueOnce(Response.json({ ok: true, id: 'other' }));
+    await render(); await send();
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
+    expect(container.textContent).toContain('A copy may already exist');
+  });
+
+  it('reports a partial remote copy if the audio receipt is short', async () => {
+    fetch.mockResolvedValueOnce(health()).mockResolvedValueOnce(saved())
+      .mockResolvedValueOnce(Response.json({ ok: true, id: recording.id, bytes: 1 }));
+    await render(); await send();
+    expect(container.textContent).toContain('did not confirm all the audio');
+    expect(fetch.mock.calls).toHaveLength(3);
+  });
+
+  // A single synthetic Opus packet per independently recorded WebM. Distinct markers
+  // make dropping the first part or duplicating the final part observable.
+  function part(marker) {
+    const element = (id, ...body) => [...id, 0x80 | body.length, ...body];
+    const track = element([0xae], 0xd7, 0x81, 1, 0x83, 0x81, 2, 0x86, 0x86, ...new TextEncoder().encode('A_OPUS'));
+    const bytes = [
+      ...element([0x1a, 0x45, 0xdf, 0xa3]),
+      ...element([0x18, 0x53, 0x80, 0x67],
+        ...element([0x16, 0x54, 0xae, 0x6b], ...track),
+        ...element([0x1f, 0x43, 0xb6, 0x75], 0xe7, 0x81, 0, ...element([0xa3], 0x81, 0, 0, 0x80, 0xff, 3, marker, marker))),
+    ];
+    return { ...audio, blob: new Blob([Uint8Array.from(bytes)], { type: 'audio/webm' }) };
+  }
+
+  it('uploads both WebM stretches in order as a single playable container', async () => {
+    const segments = [part(41), part(42)];
+    await render({ audio: { ...segments[1], segments } }); await send();
+    const sent = fetch.mock.calls[2][1].body;
+    const result = readWebmOpus(new Uint8Array(await sent.arrayBuffer()));
+    expect(result.cutShort).toBe(false);
+    expect(result.packets.map(packet => [packet.at, packet.data[2]])).toEqual([[0, 41], [60, 42]]);
+  });
+
+  it('refuses cut, incomplete and unsupported multipart audio before sending any content', async () => {
+    for (const first of [{ ...audio, blob: part(41).blob.slice(0, -1) }, { ...audio, complete: false }, { ...audio, mimeType: 'audio/mp4' }]) {
+      await render({ audio: { ...audio, segments: [first, part(42)] } }); await send();
+      expect(container.textContent).toContain('Nothing was sent');
+    }
+    expect(fetch.mock.calls).toEqual([]);
   });
 });

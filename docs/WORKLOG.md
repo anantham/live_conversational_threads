@@ -12348,3 +12348,14 @@ The owner replaced blanket independent review with three tiers in `AGENTS.md`, a
 - lct_app/src/services/serverless/sitesRelease.test.js lines 99–103 and 239–305 keep synthetic Git writes independent, preserve exact fixture bytes, and check symlink paths and file modes using native semantics. All 23 Mac release tests passed. Windows previously failed 5/23, then 1/23 with automatic line ending conversion disabled. Windows chmod reported 0666 for both modes.
 - lct_app/tests/intent/site-release-provenance.md records the platform contract. ISSUES.md records the stale shared Python packages and docs/TECH_DEBT.md records the next split points.
 - Both hosts passed the OpenAI egress test using the existing 2.16.0 pin in disposable directories. No shared Python packages or global Git settings changed. The bridge still needs independent review before merge.
+
+## 2026-12-17 00:19 IST · PR 344 recording export
+
+Codex owns fix/bridge-ci-isolation from 82853d92. High risk (recording consent).
+SitesNewConversation.jsx 620,873 and useM5SessionSync.js 1–91 replace automatic
+sync with a single named send in Files & export. talkMapLocalLiveSession.js
+146 confines authenticated probes to one origin. Adjacent tests and
+tests/intent/recording-consent-once.md cover both storage choices, cancellation,
+retries, complete remux or refusal, and partial receipts. 264/264 focused tests
+passed, worker built, lint had four existing hook warnings. Next gate is
+independent review, then real iPad acceptance separately. No deployment.

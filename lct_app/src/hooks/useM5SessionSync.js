@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { TALKMAP_BRIDGE_CREDENTIAL_ID } from '../services/cloud/sitesProviderPreferences.js';
+import { normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint.js';
+import { playableParts } from '../services/cloud/playableAudio.js';
+import { joinWebmOpus } from '../services/cloud/webmOpusJoin.js';
 import {
   probeTalkMapBridge,
   saveSessionToTalkMapBridge,
@@ -7,93 +10,82 @@ import {
 } from '../services/cloud/talkMapLocalLiveSession.js';
 
 function buildSyncPayload(recording, bundle) {
-  if (bundle && typeof bundle === 'object') {
-    return {
-      ...bundle,
-      conversation_id: bundle.conversation_id || recording.id,
-    };
-  }
-  const startedIso = new Date(recording.startedAt || Date.now()).toISOString();
+  // TalkMap keys upserts on id, not conversation_id. Retries must address the same session.
+  if (bundle) return { ...bundle, id: recording.id };
   return {
     id: recording.id,
-    title: `Recording ${new Date(recording.startedAt || Date.now()).toLocaleString()}`,
+    title: `Recording ${new Date(recording.startedAt).toLocaleString()}`,
     utterances: [],
     threads: [],
-    metadata: { startedAt: startedIso, source: 'lct_web' },
+    metadata: { started_at: new Date(recording.startedAt).toISOString(), source: 'lct_web' },
   };
 }
 
-/**
- * Non-blocking post-recording auto-sync to the user's M5 TalkMap Library when a Bridge Bearer token is saved.
- * Never blocks browser-local saving or throws into the recording lifecycle.
- */
+async function wholeAudio(audio, signal) {
+  // CloudConversationSession.blob is only the last stretch. Concatenating independent
+  // containers also loses playable audio, so require a clean remux before any POST.
+  const parts = playableParts(audio);
+  if (!parts) return null;
+  if (parts.length === 1) return parts[0].blob;
+  const joined = await joinWebmOpus(parts.map(part => part.blob), { keepGoing: () => !signal.aborted });
+  return joined.cutShort ? null : joined.blob;
+}
+
+const idle = { state: 'idle', message: '' };
+
+/** A one-time export. Credentials, recording consent and map consent never trigger it. */
 export function useM5SessionSync({ recording, stage, quiet = false, bundle, audio, runtime }) {
-  const [status, setStatus] = useState({ state: 'idle', message: '' }); // idle | syncing | synced | offline | error
-  const syncedRevision = useRef(new Map());
-  const audioUploadedIds = useRef(new Set());
-  const inFlight = useRef(false);
+  const [syncStatus, setStatus] = useState(idle);
+  const request = useRef(null);
+  const origin = normalizeTalkMapBridgeUrl(runtime?.preferences?.talkMapBridgeUrl);
+  const token = runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID]?.trim();
+  const id = recording?.id;
+  const eligible = Boolean(stage === 'stopped' && !quiet && id && audio && origin && token
+    && runtime.credentialsReady !== false && (!bundle || bundle.conversation_id === id));
 
-  const bridgeUrl = runtime?.preferences?.talkMapBridgeUrl || '';
-  const bridgeToken = runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID] || '';
-  const recordingId = recording?.id || '';
-  const bundleKey = bundle
-    ? `${bundle.conversation_id || recordingId}:${bundle.graph_data?.length || 0}:${bundle.utterances?.length || 0}`
-    : `${recordingId}:audio-only`;
+  // A replacement recording, credential or destination invalidates pending work, including
+  // the gap between saving the session and uploading its bytes.
+  useLayoutEffect(() => {
+    setStatus(idle);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [eligible, id, origin, token]);
 
-  const syncNow = useCallback(async ({ force = false } = {}) => {
-    if (!recordingId || !bridgeToken || inFlight.current) return;
-    const needsSession = force || syncedRevision.current.get(recordingId) !== bundleKey;
-    const hasAudio = Boolean(audio?.blob?.size > 0);
-    const needsAudio = hasAudio && (force || !audioUploadedIds.current.has(recordingId));
-    if (!needsSession && !needsAudio) return;
-
-    inFlight.current = true;
-    setStatus({ state: 'syncing', message: 'Syncing to M5 Library…' });
+  async function send() {
+    if (!eligible || request.current || syncStatus.state === 'sent') return;
+    const controller = new AbortController();
+    request.current = controller;
+    const options = { url: origin, token, signal: controller.signal };
+    setStatus({ state: 'sending', message: `Sending to ${origin}…` });
+    let failure = 'Could not prepare the complete recording. Nothing was sent. Download the separate parts instead.';
     try {
-      const probe = await probeTalkMapBridge({ url: bridgeUrl, token: bridgeToken });
-      if (!probe.ok || !probe.authenticated) {
-        setStatus({
-          state: 'offline',
-          message: probe.status === 'token_required'
-            ? 'Saved on this device · M5 Bridge token required for sync'
-            : 'Saved on this device · M5 offline (sync skipped)',
-        });
-        return;
-      }
-      let remoteId = recordingId;
-      if (needsSession) {
-        const payload = buildSyncPayload(recording, bundle);
-        const saved = await saveSessionToTalkMapBridge(payload, { url: probe.url, token: bridgeToken });
-        remoteId = saved?.id || recordingId;
-        syncedRevision.current.set(recordingId, bundleKey);
-      }
-      if (needsAudio) {
-        await uploadAudioToTalkMapBridge(remoteId, audio.blob, {
-          url: probe.url,
-          token: bridgeToken,
-          mimeType: audio.mimeType,
-        });
-        audioUploadedIds.current.add(recordingId);
-      }
-      setStatus({ state: 'synced', message: 'Synced to M5 Library' });
+      const blob = audio.complete && await wholeAudio(audio, controller.signal);
+      if (!blob?.size) throw new Error(failure);
+      if (controller.signal.aborted) return;
+      const payload = buildSyncPayload(recording, bundle);
+      failure = 'The M5 did not confirm the connection. Check Tailscale and the bridge token. No recording was sent.';
+      const probe = await probeTalkMapBridge({ ...options, fallbackToLocal: false });
+      if (controller.signal.aborted) return;
+      if (!probe.ok || !probe.authenticated || probe.url !== origin) throw new Error(failure);
+      failure = 'The M5 did not confirm the session. A copy may already exist. Check the shared library before trying again.';
+      const saved = await saveSessionToTalkMapBridge(payload, options);
+      if (controller.signal.aborted) return;
+      if (saved?.ok !== true || saved.id?.toLowerCase() !== id.toLowerCase()) throw new Error(failure);
+      failure = 'The M5 saved the session but did not confirm all the audio. Check the shared library before trying again.';
+      const receipt = await uploadAudioToTalkMapBridge(saved.id, blob, { ...options, mimeType: blob.type || audio.mimeType });
+      if (controller.signal.aborted) return;
+      if (receipt?.ok !== true || receipt.id !== saved.id || receipt.bytes !== blob.size) throw new Error(failure);
+      setStatus({ state: 'sent', message: `Sent to the shared M5 Library at ${origin}. Later changes stay here.` });
     } catch {
-      setStatus({ state: 'error', message: 'Saved on this device · M5 sync failed' });
+      if (!controller.signal.aborted) setStatus({ state: 'error', message: failure });
     } finally {
-      inFlight.current = false;
+      if (request.current === controller) request.current = null;
     }
-  }, [recordingId, recording, bundle, bundleKey, audio, bridgeUrl, bridgeToken]);
+  }
 
-  useEffect(() => {
-    if (!recordingId) {
-      setStatus({ state: 'idle', message: '' });
-      return;
-    }
-    if (stage !== 'stopped' || quiet || !bridgeToken) return;
-    void syncNow();
-  }, [recordingId, stage, quiet, bridgeToken, bundleKey, audio?.blob, syncNow]);
-
-  return {
-    syncStatus: status,
-    retrySync: () => void syncNow({ force: true }),
-  };
+  const contents = bundle ? 'audio, recording details, transcript and map' : 'audio and recording details';
+  const label = eligible ? `Send ${contents} to the shared M5 Library at ${origin}` : '';
+  return { syncStatus, label, send };
 }

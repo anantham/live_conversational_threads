@@ -617,11 +617,11 @@ export default function SitesNewConversation() {
     catch { return { error: 'The transcript file could not be prepared within its size or data limits. Your final text is still available to copy on this page.' }; }
   }, [ready, recording, transcript.finalTokens, complete]);
   useScreenWakeLock(activity?.stage === 'recording');
-  const { syncStatus: m5SyncStatus, retrySync: retryM5Sync } = useM5SessionSync({
+  const { syncStatus: m5SyncStatus, label: m5SendLabel, send: sendToM5 } = useM5SessionSync({
     recording,
     stage: activity?.stage,
     quiet: Boolean(activity?.quiet),
-    bundle: map || recordingArtifact?.bundle || null,
+    bundle: map,
     audio,
     runtime,
   });
@@ -793,7 +793,6 @@ export default function SitesNewConversation() {
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
-      {m5SyncStatus.state !== 'idle' && <p role="status" className="shrink-0 px-5 py-1 text-xs text-slate-500">{m5SyncStatus.message}{(m5SyncStatus.state === 'error' || m5SyncStatus.state === 'offline') && <>{' '}<button type="button" className="underline underline-offset-2" onClick={retryM5Sync}>Retry M5 sync</button></>}</p>}
       <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet
         audio={audio} playbackBlocked={active ? 'Pause or stop to listen: playing now would be recorded.' : ''} onShowInTranscript={showTranscript ? showInTranscript : null} />
       {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} locate={locate} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
@@ -871,6 +870,14 @@ export default function SitesNewConversation() {
           {!audio && !recordingArtifact && <p className="pt-12 text-sm text-slate-600">Your audio, transcript and map will be available here. Pause or stop to save audio.</p>}
           <RecordingAudioFiles retention={recording?.retention} audio={audio} recordingId={recording?.id} privateEnabled={privateSaving} busy={active || saving || generating} onPrivateSave={(file, subject) => void savePrivate(file, subject)} />
           <RecordingTranscriptFiles retention={recording?.retention} artifact={recordingArtifact} privateEnabled={privateSaving} saving={active || saving || generating} onPrivateSave={(file, subject) => void savePrivate(file, subject)} />
+          {m5SendLabel && <section aria-label="Shared M5 Library" className="mt-4 border-t border-slate-200 pt-4 text-sm">
+            {['idle', 'error'].includes(m5SyncStatus.state) && <>
+              <p className="text-slate-600">This sends a separate copy of this recording. Anyone with access to the library can open it.</p>
+              <button type="button" key={m5SendLabel} disabled={saving || generating} onClick={sendToM5}
+                className="mt-2 min-h-11 max-w-full break-words rounded-lg border border-slate-300 px-3 py-2 text-left font-medium hover:bg-slate-50 disabled:opacity-50">{m5SendLabel}</button>
+            </>}
+            <p role="status" className="mt-2 break-words">{m5SyncStatus.message}</p>
+          </section>}
         </div>
       </aside>
     </section>

@@ -199,3 +199,10 @@ describe('TalkMap M5 Tailscale bridge client', () => {
     expect(seen.find(item => item.method === 'PUT')?.contentType).toBe('audio/webm');
   });
 });
+
+it('never forwards a bridge token to a fallback listener on localhost', async () => {
+  const fetchImpl = vi.fn(async () => { throw new TypeError('offline'); });
+  const result = await probeTalkMapBridge({ hostname: 'localhost', url: DEFAULT_TALKMAP_BRIDGE_URL, token: TOKEN, fetchImpl });
+  expect(result.status).toBe('offline');
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([`${DEFAULT_TALKMAP_BRIDGE_URL}/health`]);
+});

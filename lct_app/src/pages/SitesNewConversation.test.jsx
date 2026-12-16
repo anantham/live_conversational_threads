@@ -1814,3 +1814,52 @@ describe('Sites recording page: browser Back and Forward', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Shared M5 Library export', () => {
+  const bridge = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
+  async function startLocal(retention) {
+    localStorage.setItem('lct.conversation_retention.v1', retention);
+    const runtime = sitesRuntime([]);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'synthetic-bridge';
+    const prior = fetch.getMockImplementation();
+    const calls = [];
+    let id;
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (!String(url).startsWith(bridge)) return prior(url, init);
+      calls.push([url, init]);
+      if (init.method === 'POST') id = JSON.parse(init.body).id.toUpperCase();
+      return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, id, bytes: init.body?.size });
+    });
+    await mountSites(runtime);
+    await chooseTranscription(false); await click('Start session');
+    expect(destination()).toContain('Audio stays in this browser.');
+    await consent(); await click('Start recording');
+    return calls;
+  }
+
+  it.each(['local', 'ephemeral'])('keeps %s audio here until a separate send to the named destination', async retention => {
+    const calls = await startLocal(retention);
+    await click('Stop recording');
+    await click('More options'); await click('Files & export');
+    expect(calls).toEqual([]);
+    await click(`Send audio and recording details to the shared M5 Library at ${bridge}`);
+    const id = JSON.parse(calls[1][1].body).id;
+    expect(calls.map(([url, init]) => [url, init.method])).toEqual([
+      [`${bridge}/health`, 'GET'],
+      [`${bridge}/api/v1/sessions`, 'POST'],
+      [`${bridge}/api/v1/sessions/${id.toUpperCase()}/audio`, 'PUT'],
+    ]);
+    expect(await readFile(calls[2][1].body)).toBe('synthetic audio');
+    expect(container.textContent).toContain('Sent to the shared M5 Library');
+  });
+
+  it('never sends just the last stretch after Resume if the parts cannot be joined', async () => {
+    const calls = await startLocal('local');
+    await click('Pause recording'); await click('Resume recording'); await click('Stop recording');
+    await click('More options'); await click('Files & export');
+    await click(`Send audio and recording details to the shared M5 Library at ${bridge}`);
+    expect(container.textContent).toContain('Nothing was sent');
+    expect(calls).toEqual([]);
+  });
+});

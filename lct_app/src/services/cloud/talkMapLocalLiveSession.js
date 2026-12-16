@@ -1,5 +1,5 @@
 // Test intent:
-// - Probes the hardened TalkMap M5 Tailscale bridge (and falls back seamlessly to http://127.0.0.1:8789
+// - Probes the hardened TalkMap M5 Tailscale bridge (and can fall back without a token to http://127.0.0.1:8789
 //   on local Mac localhost/127.0.0.1 browsers) with bounded timeouts and strict URL validation.
 // - Sends Authorization: Bearer <token> on /health and all /api/v1/* calls when a token is provided,
 //   reporting clear status: 'connected' (M5 Connected), 'token_required' (Token Required),
@@ -128,7 +128,7 @@ async function probeSingleOrigin(origin, { token = '', fetchImpl = globalThis.fe
 }
 
 /**
- * Probes the TalkMap M5 bridge (Tailscale HTTPS and, on local Mac browsers, local loopback fallback).
+ * Probes the TalkMap M5 bridge. Only token-free discovery may try a second origin.
  * Always resolves (never throws) so offline or mobile browsers fail fast and gracefully.
  */
 export async function probeTalkMapBridge({
@@ -143,7 +143,7 @@ export async function probeTalkMapBridge({
   if (typeof fetchImpl !== 'function') {
     return { ok: false, status: 'offline', authenticated: false, authRequired: false, url: '', message: 'M5 Offline / Tailscale Disconnected' };
   }
-  const candidates = resolveTalkMapBridgeCandidates({ url, hostname, fallbackToLocal });
+  const candidates = resolveTalkMapBridgeCandidates({ url, hostname, fallbackToLocal: fallbackToLocal && !token });
   if (!candidates.length) {
     return {
       ok: false,
