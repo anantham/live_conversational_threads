@@ -2,11 +2,14 @@ import { createRecordingTranscript } from './recordingTranscript.js';
 import { createRecordingThreads } from './recordingThreads.js';
 import { validateThreadsArtifact } from '../threadsArtifact.js';
 import { recordSitesCostEntry } from './sitesCostStore.js';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, normalizeTalkMapBridgeUrl } from '../tailnetEndpoint.js';
+import { generateM5OllamaMap, getM5OllamaStatus, runM5OllamaTask } from './m5OllamaClient.js';
 
 export const MAP_PROVIDERS = {
   openrouter: { option: 'OpenRouter', name: 'OpenRouter', recipient: 'OpenRouter and the selected model provider' },
   gemini: { option: 'Gemini · Google AI Studio', name: 'Gemini', recipient: 'Google Gemini through Google AI Studio' },
   anthropic: { option: 'Claude · Anthropic', name: 'Anthropic', recipient: 'Anthropic (Claude)' },
+  m5_ollama: { option: 'M5 Local Ollama · Tailscale', name: 'M5 Ollama', recipient: 'your M5 Mac (local Ollama over Tailscale)' },
 };
 const uncertain = 'No new map is available. The attempt may remain counted; check setup and allowance before retrying.';
 const generationFailures = {
@@ -259,13 +262,25 @@ export function configuredMapRoutes(runtime) {
       }));
   // A personal key is used only with the model its own row names. A row on "Site default" uses the site's
   // configuration for that step, as the Settings row says; it never borrows another row's model.
-  return chain.map(({ backend, model, provider }) => keys[backend] && model
-    ? { backend, key: keys[backend], model,
-      ...(backend === 'openrouter' && provider ? { provider } : {}) }
-    : { backend });
+  return chain.map(({ backend, model, provider }) => {
+    if (backend === 'm5_ollama') {
+      const bridgeUrl = normalizeTalkMapBridgeUrl(preferences.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL) || '';
+      const token = keys.talkmap_bridge || '';
+      return {
+        backend: 'm5_ollama',
+        ...(token ? { key: token } : {}),
+        ...(model ? { model } : {}),
+        ...(bridgeUrl ? { bridgeUrl } : {}),
+      };
+    }
+    return keys[backend] && model
+      ? { backend, key: keys[backend], model,
+        ...(backend === 'openrouter' && provider ? { provider } : {}) }
+      : { backend };
+  });
 }
 
-export async function getOrderedMapStatus(signal, routes) {
+async function getCloudOrderedMapStatus(signal, routes) {
   const response = await fetch('/api/cloud/map/status', { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal });
   if (!response.ok) throw unreadable();
   const value = await readJSON(response, signal, 8192);
@@ -275,23 +290,51 @@ export async function getOrderedMapStatus(signal, routes) {
   const ready = routes.filter(({ backend, key, model }) => key
     ? value.personal && model
     : value.providers[backend]?.enabled);
-  // Capacity is admission's own rule: an order that can reach the site key is paced like the site key, and only
-  // one made entirely of the visitor's own keys is paced as theirs. An older Site sends one answer for both.
   const capacity = ready.every(({ key }) => key) ? value.personal_available ?? value.available : value.available;
-  // The shared budget concerns only routes that use the site key,
-  // so a route on the visitor's own key stays usable when that budget is used up.
   const usable = ready.filter(({ key }) => key || value.shared_budget_available !== false);
   const models = routes.flatMap(({ backend, key, model, provider }) => {
     if (key && model) return [`${MAP_PROVIDERS[backend].name} · ${model}${provider ? ' · ' + provider : ''}`];
     const info = value.providers[backend];
     return info?.model ? [describeModelRoute(info)] : [];
   });
-  // The shared budget is the reason only when it leaves this order with no route to use. With a usable route
-  // on the visitor's own key, an unavailable order can only be short of capacity.
   const sharedBudget = !(value.shared_budget_available === false && ready.length > 0 && usable.length === 0);
-  // `personal` is the Site's own word that it accepts personal keys, for pages that point to one.
   return { enabled: Boolean(ready.length), available: Boolean(usable.length && capacity), audience: value.audience, models,
-    sharedBudget, personal: value.personal, limitReached: value.attempt_limit_reached };
+    sharedBudget, personal: value.personal, limitReached: value.attempt_limit_reached, _providers: value.providers };
+}
+
+export async function getOrderedMapStatus(signal, routes) {
+  const list = Array.isArray(routes) ? routes : [];
+  const m5Routes = list.filter(route => route.backend === 'm5_ollama');
+  const cloudRoutes = list.filter(route => route.backend !== 'm5_ollama');
+  if (!m5Routes.length) {
+    const cloud = await getCloudOrderedMapStatus(signal, list);
+    delete cloud._providers;
+    return cloud;
+  }
+  const [m5Status, cloudStatus] = await Promise.all([
+    getM5OllamaStatus(signal, m5Routes[0]),
+    cloudRoutes.length ? getCloudOrderedMapStatus(signal, cloudRoutes).catch(() => null) : Promise.resolve(null),
+  ]);
+  const models = list.flatMap(route => {
+    if (route.backend === 'm5_ollama') {
+      if (!m5Status.available) return [];
+      const chosen = route.model || m5Status.defaultModel || 'M5 default';
+      return [`${MAP_PROVIDERS.m5_ollama.name} · ${chosen}`];
+    }
+    if (!cloudStatus) return [];
+    if (route.key && route.model) return [`${MAP_PROVIDERS[route.backend].name} · ${route.model}${route.provider ? ' · ' + route.provider : ''}`];
+    const info = cloudStatus._providers?.[route.backend];
+    return info?.model ? [describeModelRoute(info)] : [];
+  });
+  return {
+    enabled: Boolean(m5Status.enabled || cloudStatus?.enabled),
+    available: Boolean(m5Status.available || cloudStatus?.available),
+    audience: cloudStatus?.audience ?? null,
+    models,
+    sharedBudget: m5Status.available ? true : (cloudStatus?.sharedBudget ?? true),
+    personal: cloudStatus?.personal ?? true,
+    limitReached: m5Status.available ? false : cloudStatus?.limitReached,
+  };
 }
 
 // Bounds one SSE event (in UTF-16 units, about its byte size for JSON) like a JSON reply body: the
@@ -360,6 +403,36 @@ async function readClientEventStream(response, signal, onEvent) {
  * topics and glossary from context.
  */
 export async function generateOrderedRecordingMap(source, signal, routes, guidance, context = {}) {
+  const list = Array.isArray(routes) ? routes : [];
+  if (!list.some(route => route.backend === 'm5_ollama')) {
+    return generateCloudOrderedRecordingMap(source, signal, list, guidance, context);
+  }
+  const segments = [];
+  for (const route of list) {
+    if (route.backend === 'm5_ollama') {
+      segments.push({ type: 'm5', route });
+    } else {
+      const prev = segments.at(-1);
+      if (prev?.type === 'cloud') prev.routes.push(route);
+      else segments.push({ type: 'cloud', routes: [route] });
+    }
+  }
+  let lastError = null;
+  for (const segment of segments) {
+    try {
+      if (segment.type === 'm5') {
+        return await generateM5OllamaMap(source, signal, segment.route, guidance, context);
+      }
+      return await generateCloudOrderedRecordingMap(source, signal, segment.routes, guidance, context);
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('No configured AI provider could generate the map.');
+}
+
+async function generateCloudOrderedRecordingMap(source, signal, routes, guidance, context = {}) {
   createRecordingTranscript(source);
   const ledgerConversationId = context.conversationId || source?.recordingId || '';
   const body = JSON.stringify({ source, routes, guidance, ...(context.task ? { task: context.task } : {}),
@@ -430,6 +503,10 @@ async function postTask(body, signal, limit) {
  * conversation, not the span) only files the call in the local cost ledger; it is never sent.
  */
 export async function auditRecordingMap(source, signal, route, nodes, { conversationId = '' } = {}) {
+  if (route?.backend === 'm5_ollama') {
+    const res = await runM5OllamaTask(source, signal, route, { task: 'audit', nodes, conversationId });
+    return { findings: res.audit?.findings || [], backend: res.backend, model: res.model, ...(res.usage ? { usage: res.usage } : {}), droppedRanges: 0, unknownNodes: 0, malformed: 0, attempts: res.attempts };
+  }
   createRecordingTranscript(source);
   const body = JSON.stringify({ source, routes: [route], task: 'audit', nodes });
   if (new TextEncoder().encode(body).byteLength > 512 * 1024) throw new Error('This audit request is too large. Audit fewer spans.');
@@ -452,6 +529,19 @@ export async function auditRecordingMap(source, signal, route, nodes, { conversa
  * to canonical utterance IDs and known map node IDs.
  */
 export async function extractEpistemicMap(source, signal, routes, nodes) {
+  if (Array.isArray(routes) && routes.some(r => r.backend === 'm5_ollama')) {
+    let lastErr = null;
+    for (const r of routes) {
+      try {
+        if (r.backend === 'm5_ollama') {
+          const res = await runM5OllamaTask(source, signal, r, { task: 'epistemic', nodes, conversationId: source?.recordingId || '' });
+          return { epistemic: res.epistemic, backend: res.backend, model: res.model, ...(res.usage ? { usage: res.usage } : {}), droppedRanges: 0, unknownNodes: 0, malformed: 0, attempts: res.attempts };
+        }
+        return await extractEpistemicMap(source, signal, [r], nodes);
+      } catch (err) { if (err?.name === 'AbortError' || signal?.aborted) throw err; lastErr = err; }
+    }
+    throw lastErr || new Error('Epistemic analysis failed.');
+  }
   createRecordingTranscript(source);
   const body = JSON.stringify({ source, routes, task: 'epistemic', nodes });
   if (new TextEncoder().encode(body).byteLength > 512 * 1024) throw new Error('This epistemic analysis request is too large.');
@@ -476,6 +566,20 @@ export async function extractEpistemicMap(source, signal, routes, nodes) {
  * cost ledger under the conversation the claim came from; it is never sent.
  */
 export async function verifyFactualClaim(claim, signal, routes, { conversationId = '' } = {}) {
+  if (Array.isArray(routes) && routes.some(r => r.backend === 'm5_ollama')) {
+    const placeholderSource = { recordingId: 'claim-check', startedAt: Date.now(), complete: true, finalTokens: [{ text: 'claim', speaker: 's' }] };
+    let lastErr = null;
+    for (const r of routes) {
+      try {
+        if (r.backend === 'm5_ollama') {
+          const res = await runM5OllamaTask(placeholderSource, signal, r, { task: 'fact_check', claim, conversationId });
+          return { factCheck: res.factCheck, backend: res.backend, model: res.model, ...(res.usage ? { usage: res.usage } : {}), attempts: res.attempts };
+        }
+        return await verifyFactualClaim(claim, signal, [r], { conversationId });
+      } catch (err) { if (err?.name === 'AbortError' || signal?.aborted) throw err; lastErr = err; }
+    }
+    throw lastErr || new Error('Fact check failed.');
+  }
   const placeholderSource = { recordingId: 'claim-check', startedAt: Date.now(), complete: true, finalTokens: [{ text: 'claim', speaker: 's' }] };
   const body = JSON.stringify({ source: placeholderSource, routes, task: 'fact_check', claim });
   const startedAt = Date.now();

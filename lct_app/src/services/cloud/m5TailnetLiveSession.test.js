@@ -1068,3 +1068,37 @@ describe('PCM capture and continuous archive', () => {
     expect(f.track.stop).toHaveBeenCalledOnce();
   });
 });
+
+describe('M5TailnetLiveSession Malayalam / Manglish via M5 TalkMap Bridge', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('probes /api/v1/stt/status with Bearer auth and fails closed on 401 or unready SraVaani', async () => {
+    vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
+    const bridgeSttUrl = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/stt/transcriptions?language=ml';
+    const seen = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      seen.push({ url: String(url), auth: init?.headers?.Authorization });
+      return new Response('Unauthorized', { status: 401 });
+    }));
+    const session = new M5TailnetLiveSession({ url: bridgeSttUrl, token: 'bad-token', language: 'ml' });
+    await expect(session.start()).rejects.toThrow(/M5 Bridge token is required/i);
+    expect(seen).toEqual([
+      { url: 'https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/stt/status', auth: 'Bearer bad-token' },
+    ]);
+  });
+
+  it('refuses an untrusted host in Malayalam bridge STT mode without calling fetch', async () => {
+    vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const session = new M5TailnetLiveSession({
+      url: 'https://attacker.tailEVIL.ts.net:5449/api/v1/stt/transcriptions?language=ml',
+      token: 'tok',
+      language: 'ml',
+    });
+    await expect(session.start()).rejects.toThrow(/configured tailnet/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

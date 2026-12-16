@@ -4,9 +4,10 @@ import { ArrowDown, ArrowUp, GripVertical, Trash2 } from 'lucide-react';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext';
 import { useTailnetDefault } from '../../hooks/useTailnetDefault';
 import ProviderKeyForm from './ProviderKeyForm';
+import M5BridgeSettingsCard from './M5BridgeSettingsCard';
 import { MAP_PROVIDERS } from '../../services/cloud/openRouterClient';
 import { ANTHROPIC_PRICING_URL, anthropicModelPriceLabel } from '../../services/cloud/anthropicModelPrices';
-import { MAP_PROVIDER_IDS, MAX_MAP_ROUTES, SPEECH_PROVIDERS, enableSpeechProvider, liveSpeechPlan, validModelId } from '../../services/cloud/sitesProviderPreferences';
+import { CLOUD_MAP_PROVIDER_IDS, MAP_PROVIDER_IDS, MAX_MAP_ROUTES, SPEECH_PROVIDERS, TALKMAP_BRIDGE_CREDENTIAL_ID, enableSpeechProvider, liveSpeechPlan, validModelId } from '../../services/cloud/sitesProviderPreferences';
 import { DEFAULT_M5_TAILNET_URL, probeM5TailnetEndpoint } from '../../services/cloud/m5TailnetFileSession';
 import { tailnetHealthUrl } from '../../services/cloud/tailnetReach';
 import { TAILNET_POLICY, normalizeTailnetUrl } from '../../services/tailnetEndpoint';
@@ -274,20 +275,21 @@ function SpeechOrder() {
 }
 
 function FallbackRow({
-  entry, index, total, onUpdate, onMove, onRemove,
+  entry, index, total, onUpdate, onMove, onRemove, m5OllamaModels = [], m5OllamaDefault = '',
   isDragging, isOver, onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd,
 }) {
   const { keys, catalogs } = useSitesRuntime();
   const [customMode, setCustomMode] = useState(false);
   const [customDraft, setCustomDraft] = useState('');
-  const options = modelsForProvider(entry.backend, catalogs);
-  const hasKey = Boolean(keys[entry.backend]);
+  const isM5Ollama = entry.backend === 'm5_ollama';
+  const options = isM5Ollama ? m5OllamaModels : modelsForProvider(entry.backend, catalogs);
+  const hasKey = isM5Ollama ? Boolean(keys[TALKMAP_BRIDGE_CREDENTIAL_ID]) : Boolean(keys[entry.backend]);
   const inList = !entry.model || options.some(item => item.id === entry.model);
   const rankLabel = index === 0 ? 'First choice' : `Fallback ${index}`;
 
   function handleProviderChange(nextBackend) {
-    const nextModels = modelsForProvider(nextBackend, catalogs);
-    const nextModel = keys[nextBackend] ? (nextModels[0]?.id || '') : '';
+    const nextModels = nextBackend === 'm5_ollama' ? m5OllamaModels : modelsForProvider(nextBackend, catalogs);
+    const nextModel = nextBackend === 'm5_ollama' ? '' : (keys[nextBackend] ? (nextModels[0]?.id || '') : '');
     setCustomMode(false);
     onUpdate(index, { backend: nextBackend, model: nextModel });
   }
@@ -340,7 +342,9 @@ function FallbackRow({
       <label className="grid gap-1 text-xs font-medium text-slate-600">Provider
         <select className={input} aria-label={`${rankLabel} provider`} value={entry.backend} onChange={event => handleProviderChange(event.target.value)}>
           {MAP_PROVIDER_IDS.map(id => <option key={id} value={id}>
-            {MAP_PROVIDERS[id].name}{keys[id] ? ' (Personal key)' : ' (Site)'}
+            {MAP_PROVIDERS[id].name}{id === 'm5_ollama'
+              ? (keys[TALKMAP_BRIDGE_CREDENTIAL_ID] ? ' (Tailscale)' : ' (Token required)')
+              : (keys[id] ? ' (Personal key)' : ' (Site)')}
           </option>)}
         </select>
       </label>
@@ -356,7 +360,7 @@ function FallbackRow({
         </div>
       </div> : <label className="grid gap-1 text-xs font-medium text-slate-600">Model
         <select className={input} aria-label={`${rankLabel} model`} value={entry.model || ''} onChange={event => handleModelSelect(event.target.value)}>
-          <option value="">Site default</option>
+          <option value="">{isM5Ollama ? (m5OllamaDefault ? `M5 default (${m5OllamaDefault})` : 'M5 default model') : 'Site default'}</option>
           {!inList && entry.model && <option value={entry.model}>{entry.model} (saved ID)</option>}
           {options.map(item => <option key={item.id} value={item.id}>{modelOptionLabel(entry.backend, item)}</option>)}
           <option value={CUSTOM_MODEL}>Custom model ID…</option>
@@ -368,8 +372,9 @@ function FallbackRow({
           onBlur={event => onUpdate(index, { ...entry, provider: event.target.value.trim() })} />
       </label>}
     </div>
-    {entry.model && !hasKey && <p className="pl-8 text-xs text-amber-800">Add a personal {MAP_PROVIDERS[entry.backend].name} key above to use a specific model; without one, this step uses Site configuration.</p>}
-    {!entry.model && hasKey && <p className="pl-8 text-xs text-amber-800">{options.length ? 'Select a model to use your personal key.' : 'Enter a custom model ID if your model is unavailable.'}</p>}
+    {isM5Ollama && !hasKey && <p className="pl-8 text-xs text-amber-800">Add your M5 Bridge token in the M5 Tailscale Bridge section above to use M5 Local Ollama over Tailscale.</p>}
+    {!isM5Ollama && entry.model && !hasKey && <p className="pl-8 text-xs text-amber-800">Add a personal {MAP_PROVIDERS[entry.backend].name} key above to use a specific model; without one, this step uses Site configuration.</p>}
+    {!isM5Ollama && !entry.model && hasKey && <p className="pl-8 text-xs text-amber-800">{options.length ? 'Select a model to use your personal key.' : 'Enter a custom model ID if your model is unavailable.'}</p>}
   </li>;
 }
 FallbackRow.propTypes = {
@@ -379,6 +384,8 @@ FallbackRow.propTypes = {
   onUpdate: PropTypes.func.isRequired,
   onMove: PropTypes.func.isRequired,
   onRemove: PropTypes.func.isRequired,
+  m5OllamaModels: PropTypes.array,
+  m5OllamaDefault: PropTypes.string,
   isDragging: PropTypes.bool,
   isOver: PropTypes.bool,
   onDragStart: PropTypes.func,
@@ -388,7 +395,7 @@ FallbackRow.propTypes = {
   onDragEnd: PropTypes.func,
 };
 
-function IntelligenceSettings() {
+function IntelligenceSettings({ m5OllamaModels = [], m5OllamaDefault = "" }) {
   const { preferences, save, keys, catalogs } = useSitesRuntime();
   const [dragIndex, setDragIndex] = useState(null);
   const dragIndexRef = useRef(null);
@@ -424,8 +431,9 @@ function IntelligenceSettings() {
     if (chain.length >= MAX_MAP_ROUTES) return;
     const used = new Set(chain.map(item => `${item.backend}|${item.model}`));
     const preferredOrder = [
-      ...MAP_PROVIDER_IDS.filter(id => keys[id]),
-      ...MAP_PROVIDER_IDS.filter(id => !keys[id]),
+      ...CLOUD_MAP_PROVIDER_IDS.filter(id => keys[id]),
+      ...CLOUD_MAP_PROVIDER_IDS.filter(id => !keys[id]),
+      'm5_ollama',
     ];
     for (const backend of preferredOrder) {
       if (keys[backend]) {
@@ -452,7 +460,7 @@ function IntelligenceSettings() {
     <div className="space-y-2">
       <h4 className="text-sm font-semibold text-slate-800">Provider accounts & keys</h4>
       <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white px-4">
-        {MAP_PROVIDER_IDS.map(id => {
+        {CLOUD_MAP_PROVIDER_IDS.map(id => {
           const { name } = MAP_PROVIDERS[id];
           return <li key={id} className="py-3">
             <ProviderKeyForm backend={id} name={name} summaryName />
@@ -481,6 +489,8 @@ function IntelligenceSettings() {
           onUpdate={updateEntry}
           onMove={moveEntry}
           onRemove={removeEntry}
+          m5OllamaModels={m5OllamaModels}
+          m5OllamaDefault={m5OllamaDefault}
           isDragging={dragIndex === index}
           isOver={overIndex === index && dragIndex !== null && dragIndex !== index}
           onDragStart={event => {
@@ -507,8 +517,15 @@ function IntelligenceSettings() {
   </section>;
 }
 
+IntelligenceSettings.propTypes = {
+  m5OllamaModels: PropTypes.array,
+  m5OllamaDefault: PropTypes.string,
+};
+
 export default function SitesProviderSettings() {
   const { storageError, credentialError, credentialsReady } = useSitesRuntime();
+  const [m5OllamaModels, setM5OllamaModels] = useState([]);
+  const [m5OllamaDefault, setM5OllamaDefault] = useState('');
   return <div className="max-w-3xl space-y-7">
     <header>
       <h2 className="text-xl font-semibold text-slate-900">Providers</h2>
@@ -516,12 +533,14 @@ export default function SitesProviderSettings() {
     </header>
     <nav aria-label="Provider categories" className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium text-slate-700">
       <a className="inline-flex min-h-11 items-center underline underline-offset-4" href="#speech-to-text">Speech-to-text</a>
+      <a className="inline-flex min-h-11 items-center underline underline-offset-4" href="#m5-bridge">M5 Tailscale Bridge</a>
       <a className="inline-flex min-h-11 items-center underline underline-offset-4" href="#intelligence">Intelligence</a>
     </nav>
     {!credentialsReady && <p role="status" className="text-sm text-slate-600">Loading saved provider keys…</p>}
     {credentialError && <p role="alert" className="text-sm text-rose-800">{credentialError}</p>}
     {storageError && <p role="alert" className="text-sm text-rose-800">{storageError}</p>}
     <SpeechOrder />
-    <IntelligenceSettings />
+    <M5BridgeSettingsCard onOllamaModels={(models, def) => { setM5OllamaModels(models); setM5OllamaDefault(def); }} />
+    <IntelligenceSettings m5OllamaModels={m5OllamaModels} m5OllamaDefault={m5OllamaDefault} />
   </div>;
 }

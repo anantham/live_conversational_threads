@@ -9,6 +9,9 @@ import { useTailnetDefault } from '../hooks/useTailnetDefault.js';
 import { useConfirmHistoryLeave } from '../hooks/useConfirmHistoryLeave.js';
 import { useStartFlowState } from '../hooks/useStartFlowState.js';
 import { useLiveChecksScheduler } from '../hooks/useLiveChecksScheduler.js';
+import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
+import { useM5SessionSync } from '../hooks/useM5SessionSync.js';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, buildTalkMapSttUrl } from '../services/tailnetEndpoint.js';
 import { readLocalConversation } from '../services/cloud/localConversationStore.js';
 import { claimRecording } from '../services/cloud/recordingOwnership.js';
 import { partsWithoutWords, savedRecording } from '../services/cloud/recordingResume.js';
@@ -21,7 +24,7 @@ import {
   startLiveRecordingSession,
 } from '../services/cloud/liveRecordingSessionFactory.js';
 import { privateRequest } from '../services/privateFiles.js';
-import { liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
+import { TALKMAP_BRIDGE_CREDENTIAL_ID, liveSpeechPlan } from '../services/cloud/sitesProviderPreferences.js';
 import { hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from '../services/cloud/recordingConsent.js';
 import { mapRecipientNames, mapRecipients, ownKeysOnly, readMapConsent, rememberMapConsent } from '../services/cloud/mapConsent.js';
 import { recordRecordingTiming } from '../services/cloud/recordingTiming.js';
@@ -125,6 +128,13 @@ export default function SitesNewConversation() {
   const [transcriptMinimized, setTranscriptMinimized] = useState(false), [transcriptFullscreen, setTranscriptFullscreen] = useState(false);
   const [speakerNames, setSpeakerNames] = useState({}), speakerNamesNow = useRef(speakerNames), mapNow = useRef(map);
   const voiceIdentity = useVoiceIdentity(recording?.id);
+  const [localSttLanguage, setLocalSttLanguage] = useState('');
+  const m5SttLanguage = runtime ? (runtime.preferences.m5SttLanguage || '') : localSttLanguage;
+  const setM5SttLanguage = useCallback(lang => {
+    const next = lang === 'ml' ? 'ml' : '';
+    if (runtime) runtime.save({ m5SttLanguage: next });
+    else setLocalSttLanguage(next);
+  }, [runtime]);
   const { reset: resetVoiceIdentity } = voiceIdentity;
   mapNow.current = map;
   const [mapSchedule, setMapSchedule] = useState(null), [mapNowRequest, setMapNowRequest] = useState(0);
@@ -303,10 +313,16 @@ export default function SitesNewConversation() {
     const voiceProvider = transcribe ? liveVoiceProvider : null;
     const sonioxFallback = transcribe && livePlan.sonioxFallback;
     const viaM5 = voiceProvider === 'm5_tailnet';
-    const m5Url = viaM5 ? runtime?.preferences.m5TailnetUrl || '' : '';
+    const useMalayalamBridge = viaM5 && m5SttLanguage === 'ml';
+    const bridgeBase = runtime?.preferences.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL;
+    const m5Url = !viaM5 ? '' : useMalayalamBridge
+      ? (buildTalkMapSttUrl(bridgeBase, { language: 'ml' }) || '')
+      : (runtime?.preferences.m5TailnetUrl || '');
     // The server's token travels with its address, so a token saved for another server cannot be sent here.
     const plan = { transcribe, voiceProvider, sonioxFallback, m5Url,
-      m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '', includeVoiceSamples: viaM5 && voiceIdentity.enabled };
+      m5Token: !viaM5 ? '' : useMalayalamBridge ? (runtime?.keys[TALKMAP_BRIDGE_CREDENTIAL_ID] || '') : (runtime?.keys.m5_tailnet || ''),
+      ...(useMalayalamBridge ? { sttLanguage: 'ml' } : {}),
+      includeVoiceSamples: viaM5 && !useMalayalamBridge && voiceIdentity.enabled };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
     const agreed = hasRecordingConsent(recipients);
@@ -600,6 +616,15 @@ export default function SitesNewConversation() {
     try { return { ...createRecordingTranscript(source), source }; }
     catch { return { error: 'The transcript file could not be prepared within its size or data limits. Your final text is still available to copy on this page.' }; }
   }, [ready, recording, transcript.finalTokens, complete]);
+  useScreenWakeLock(activity?.stage === 'recording');
+  const { syncStatus: m5SyncStatus, retrySync: retryM5Sync } = useM5SessionSync({
+    recording,
+    stage: activity?.stage,
+    quiet: Boolean(activity?.quiet),
+    bundle: map || recordingArtifact?.bundle || null,
+    audio,
+    runtime,
+  });
   const liveVoiceMetrics = useMemo(() => {
     const finalText = transcript.finalText || '';
     const words = finalText.trim() ? finalText.trim().split(/\s+/).length : 0;
@@ -768,6 +793,7 @@ export default function SitesNewConversation() {
       </div>
       {error && <p role="alert" className="shrink-0 bg-rose-50 px-5 py-2 text-xs text-rose-900">{error}</p>}
       {notice && <p role="status" className="shrink-0 px-5 py-2 text-xs">{notice}</p>}
+      {m5SyncStatus.state !== 'idle' && <p role="status" className="shrink-0 px-5 py-1 text-xs text-slate-500">{m5SyncStatus.message}{(m5SyncStatus.state === 'error' || m5SyncStatus.state === 'offline') && <>{' '}<button type="button" className="underline underline-offset-2" onClick={retryM5Sync}>Retry M5 sync</button></>}</p>}
       <LiveConversationGraph bundle={map} transcriptVisible={showTranscript && !transcriptMinimized} onConfigure={() => setPanel('map')} recording={Boolean(recording)} quiet
         audio={audio} playbackBlocked={active ? 'Pause or stop to listen: playing now would be recorded.' : ''} onShowInTranscript={showTranscript ? showInTranscript : null} />
       {showTranscript && <ConversationTranscriptPanel transcript={transcript} speakerNames={speakerNames} onRenameSpeaker={renameSpeaker} annotationBundle={map} annotationFlags={liveAnnotationFlags} thoughtPins={thoughtPins} locate={locate} status={activity?.stage === 'paused' ? 'Paused' : active ? 'Live' : 'Finished'} minimized={transcriptMinimized}
@@ -806,6 +832,24 @@ export default function SitesNewConversation() {
             <VoiceSampleConsent checked={voiceIdentity.enabled} onChange={voiceIdentity.setEnabled}
               disabled={restoring || filling || active || Boolean(pendingRecording) || askingStart || activity?.stage === 'paused'} />
           </div>}
+          {transcribe && liveVoiceProvider === 'm5_tailnet' && <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <label htmlFor="m5-stt-language" className="block text-xs font-medium text-slate-700">M5 live speech language</label>
+            <select
+              id="m5-stt-language"
+              value={m5SttLanguage}
+              disabled={restoring || filling || active || Boolean(pendingRecording) || askingStart || activity?.stage === 'paused'}
+              onChange={event => setM5SttLanguage(event.target.value)}
+              className="mt-1.5 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 disabled:opacity-50"
+            >
+              <option value="">English (FluidAudio)</option>
+              <option value="ml">Malayalam / Manglish (SraVaani via M5 Bridge)</option>
+            </select>
+            {m5SttLanguage === 'ml' && !runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID] && (
+              <p className="mt-1.5 text-[11px] text-amber-800">
+                Requires your M5 Bridge token in <Link className="underline underline-offset-2" to="/settings/runtime#m5-bridge">Settings</Link>.
+              </p>
+            )}
+          </div>}
           {runtime ? <Link to="/settings/runtime" className="mt-4 inline-flex min-h-11 items-center text-sm underline underline-offset-4">Manage transcription and intelligence providers</Link> : <>
             <label htmlFor="conversation-provider" className="mt-4 block text-sm">AI provider</label>
             <select id="conversation-provider" value={backend} disabled={generating} onChange={event => setBackend(event.target.value)}
@@ -841,7 +885,7 @@ export default function SitesNewConversation() {
           voiceMetrics={liveVoiceMetrics?.provider === shownVoiceProvider ? liveVoiceMetrics : null}
           mapMetrics={liveMapMetrics}
           personalVoice={Boolean(runtime?.keys.soniox || shownVoiceProvider === 'm5_tailnet')}
-          personalInference={Boolean(runtime?.keys[backend])}
+          personalInference={Boolean(runtime?.keys[backend] || (backend === 'm5_ollama' && runtime?.keys[TALKMAP_BRIDGE_CREDENTIAL_ID]))}
           mapOwnKeyRoutes={personalMapRoutes.length ? mapRoutes : null}
           micStream={micStream}
           onMicSilentChange={setMicSilent}

@@ -509,3 +509,56 @@ it('drops an M5 endpoint test result when another tab saves a different address,
   expect(field('Tailnet endpoint').value).toBe(other);
   expect(result()).toBeNull();
 });
+
+it('validates M5 Bridge URL, stores Bearer token encrypted outside localStorage, tests M5 status, and populates M5 Ollama models', async () => {
+  await mount();
+  const urlInput = field('M5 Bridge URL');
+  expect(urlInput).not.toBeUndefined();
+  const blur = async () => act(async () => { urlInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+
+  // Untrusted Funnel host rejected out loud
+  await type(urlInput, 'https://attacker-box.tailEVIL.ts.net:5449');
+  await blur();
+  expect(container.querySelector('#m5-bridge-url-error')?.textContent).toMatch(/Not saved/);
+  expect(readProviderPreferences().talkMapBridgeUrl).toBe('');
+
+  // Trusted tailnet host accepted
+  const bridge = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
+  await type(urlInput, ` ${bridge}/ `);
+  await blur();
+  expect(container.querySelector('#m5-bridge-url-error')).toBeNull();
+  expect(readProviderPreferences().talkMapBridgeUrl).toBe(bridge);
+
+  // Test without token -> Token Required
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, service: 'TalkMap', version: '0.4.0', authRequired: true, authenticated: false,
+  }));
+  await click(button('Test M5 connection'));
+  expect(container.textContent).toContain('Token Required');
+
+  // Save Bearer token into credential store (never localStorage)
+  const tokenInput = field('M5 Bridge token');
+  await type(tokenInput, 'm5-secret-bridge-token');
+  await click(button('Save token'));
+  expect(saved.entries.talkmap_bridge?.key).toBe('m5-secret-bridge-token');
+  expect(JSON.stringify(localStorage)).not.toContain('m5-secret-bridge-token');
+
+  // Test with token -> M5 Connected + Ollama models + SraVaani status
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, service: 'TalkMap', version: '0.4.0', authRequired: true, authenticated: true, defaultModel: 'qwen3:14b',
+  }));
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, defaultModel: 'qwen3:14b', models: ['qwen3:14b', 'llama3.3:70b'],
+  }));
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, engines: { fluidaudio: { ready: true }, sravaani: { ready: true, languages: ['ml', 'manglish'] } },
+  }));
+  await click(button('Test M5 connection'));
+  expect(container.textContent).toContain('M5 Connected');
+  expect(container.textContent).toContain('SraVaani (ml/manglish) ready');
+
+  // Select m5_ollama in Intelligence fallback order and see discovered models
+  await choose(providerSelect('First choice'), 'm5_ollama');
+  expect(options(modelSelect('First choice'))).toContain('qwen3:14b');
+  expect(options(modelSelect('First choice'))).toContain('llama3.3:70b');
+});

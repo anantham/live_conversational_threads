@@ -12322,3 +12322,21 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 ## 2026-12-12 — Review by risk
 
 The owner replaced blanket independent review with three tiers in `AGENTS.md`, also read through `CLAUDE.md`. Medium risk for written workflow guidance. Self-review checked that ordinary docs require applicable CI, routine fixes add author review, and consent, identity, delivery or unclear changes still require independent review. The example now specifies the repository's merge-commit method. No CI jobs, scripts, provider permissions or release permissions changed.
+
+## 2026-12-16 20:58 IST — Wire `threads.adityaarpitha.com` (`lct_app`) to hardened TalkMap M5 Tailscale bridge
+
+- **Risk tier:** **High** — touches recording destinations (Malayalam/Manglish SraVaani STT via M5 Bridge), Bearer token credential storage (`talkmap_bridge`), authentication headers, Shared M5 Library sync, and `m5_ollama` provider routing. Independent AI-family review is required before merging to `main`.
+- **Changes:**
+  - `lct_app/src/services/tailnetEndpoint.js`: Added strict `normalizeTalkMapBridgeUrl` / `isAllowedTalkMapBridgeUrl` (only `https://<machine>.<trusted-tailnet>.ts.net[:port]` or local `http://127.0.0.1:<port>`, failing closed on arbitrary/Funnel hosts, subpaths, credentials, queries) plus `normalizeBridgeSttUrl` / `buildTalkMapSttUrl` for allowlisted SraVaani Malayalam/Manglish query params.
+  - `lct_app/src/services/cloud/sitesProviderPreferences.js` & `sitesProviderCredentialStore.js`: Added `talkMapBridgeUrl`, `m5SttLanguage`, `m5_ollama` in `MAP_PROVIDER_IDS`, and encrypted device-local `talkmap_bridge` Bearer token storage.
+  - `lct_app/src/services/cloud/talkMapLocalLiveSession.js`: Implemented TalkMap M5 bridge client with Bearer auth, Tailscale + local Mac (`127.0.0.1:8789`) fallback probing (`M5 Connected`, `Token Required`, `M5 Offline / Tailscale Disconnected`), Shared M5 Library CRUD + audio blob/URL fetch + audio upload, LLM model listing, and STT status.
+  - `lct_app/src/services/cloud/m5OllamaClient.js`, `openRouterClient.js`, `mapConsent.js`, `ConversationServiceStatus.jsx`: Wired `m5_ollama` directly to `POST <bridgeUrl>/api/v1/llm/chat` with Bearer auth, origin-keyed map consent, `openRouterGeneration.js` schema validation, and guaranteed isolation so `m5_ollama` and its Bearer token are never forwarded to `/api/cloud/*`.
+  - `lct_app/src/services/cloud/m5TailnetLiveSession.js` & `liveRecordingSessionFactory.js`: Added optional Malayalam / Manglish (`language: 'ml'`) live STT targeting `<bridgeUrl>/api/v1/stt/transcriptions?language=ml` with Bearer auth and `/api/v1/stt/status` readiness check.
+  - `lct_app/src/components/settings/M5BridgeSettingsCard.jsx` & `SitesProviderSettings.jsx`: Added M5 Tailscale Bridge settings UI (URL, encrypted Bearer token, Test M5 connection, status badges, Ollama models & SraVaani readiness, `m5_ollama` fallback chain option).
+  - `lct_app/src/components/browse/RecordedConversations.jsx`: Added Shared M5 Library via Tailscale with badge, open with `.threads` + fetched audio `File` for iPad playback, inline Rename (`PATCH`), and Move to Trash (`DELETE`).
+  - `lct_app/src/hooks/useScreenWakeLock.js`, `useM5SessionSync.js`, & `lct_app/src/pages/SitesNewConversation.jsx`: Added Screen Wake Lock while recording (re-acquired on `visibilitychange`, released on pause/stop/unmount), non-blocking post-recording auto-sync to M5 Library, and M5 live speech language selector (English FluidAudio vs Malayalam/Manglish SraVaani).
+- **Verification:**
+  - All 16 touched/new/related Vitest suites: 16/16 passed (419/419 tests), including `tailnetEndpoint.test.js`, `talkMapLocalLiveSession.test.js`, `m5OllamaClient.test.js`, `m5TailnetLiveSession.test.js`, `useScreenWakeLock.test.jsx`, `useM5SessionSync.test.jsx`, `RecordedConversations.test.jsx`, `SitesRuntimeSettings.test.jsx`, `SitesTailnetDefault.test.jsx`, `recordingConsent.test.js`, `mapConsent.test.js`, `SitesNewConversation.mapConsent.test.jsx`, `SitesNewConversation.test.jsx`.
+  - Full `npm test`: 298/299 suites passed (4,231 tests; sole remaining failure is preexisting Windows-only `sitesRelease.test.js` symlink/git path check).
+  - ESLint on all 22 touched/new files: 0 errors.
+  - `npm run build` and `npm run build:sites-worker`: both succeeded cleanly.

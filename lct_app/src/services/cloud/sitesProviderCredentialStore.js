@@ -1,8 +1,8 @@
-import { MAP_PROVIDER_IDS, SPEECH_PROVIDERS, validModelId, validPersonalKey } from './sitesProviderPreferences.js';
+import { MAP_PROVIDER_IDS, SPEECH_PROVIDERS, TALKMAP_BRIDGE_CREDENTIAL_ID, validModelId, validPersonalKey } from './sitesProviderPreferences.js';
 
 const databaseName = 'lct.sites.provider-credentials';
 const storeName = 'providers';
-const providerIds = new Set([...MAP_PROVIDER_IDS, ...Object.keys(SPEECH_PROVIDERS)]);
+const providerIds = new Set([...MAP_PROVIDER_IDS, ...Object.keys(SPEECH_PROVIDERS), TALKMAP_BRIDGE_CREDENTIAL_ID]);
 const encode = new TextEncoder();
 const decode = new TextDecoder();
 const storageError = () => new Error('Saved provider keys are unavailable in this browser.');
