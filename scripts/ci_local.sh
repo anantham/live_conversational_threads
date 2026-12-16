@@ -145,13 +145,13 @@ elif [[ -t 0 ]] || ! collect_from_push_stdin; then
 fi
 
 sort -u "$CHANGED_FILE" -o "$CHANGED_FILE"
-sed -i '/^$/d' "$CHANGED_FILE"
-changed_total="$(wc -l <"$CHANGED_FILE" | tr -d ' ')"
+changed_total="$(awk 'NF { n++ } END { print n+0 }' "$CHANGED_FILE")"
 
 n_frontend=0; n_backend=0; n_observability=0; n_tooling=0; n_unclassified=0
 ex_frontend=""; ex_backend=""; ex_observability=""; ex_tooling=""; ex_unclassified=""
 while IFS= read -r path; do
   path="${path%$'\r'}"
+  [[ -z "$path" ]] && continue
   case "$path" in
     lct_app/*) n_frontend=$((n_frontend + 1)); : "${ex_frontend:=$path}" ;;
     lct_python_backend/*) n_backend=$((n_backend + 1)); : "${ex_backend:=$path}" ;;
@@ -209,6 +209,14 @@ if [[ "$PLAN_ONLY" == "1" ]]; then
   echo "[ci] plan only: no check was executed"
   exit 0
 fi
+
+# The hook runs at this worktree's root. Once scope is known, let Git discover
+# repositories from cwd again. Otherwise a test committing in a scratch clone
+# can update the pushing worktree through its inherited absolute GIT_DIR.
+repo_vars="$(git rev-parse --local-env-vars)"
+# Git prints one variable name per line. Intentionally split that list.
+# shellcheck disable=SC2086
+unset $repo_vars GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 
 # ---------------------------------------------------------------- helpers ---
 

@@ -617,3 +617,7 @@ fixture now exercises routed requests on a disposable listener.
 ### 2026-11-30 — Recording page
 
 `lct_app/src/pages/SitesNewConversation.jsx` is 885 lines (720 before pause and resume): setup checks, starting, resuming and finishing, live checks, pins, saving and the whole layout. The natural split is a `useRecordingController` hook for everything between a press and a session (`pressStart` to `begin`, `claim`, `taking`, `savedWork`), which is also where the hard rules are.
+
+## 2026-12-16 · Hook and release fixtures
+
+scripts/ci_local.sh handles both scope selection and execution. If check setup grows again, extract the tool discovery functions and keep the real-push contract in scripts/test_ci_local_gating.sh. The Git fixtures in sitesRelease.test.js could move together to a fixture module if another suite needs them. Keep their environment separate from releaseGuard's production Git environment.

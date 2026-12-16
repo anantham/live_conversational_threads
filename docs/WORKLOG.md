@@ -12340,3 +12340,11 @@ The owner replaced blanket independent review with three tiers in `AGENTS.md`, a
   - Full `npm test`: 298/299 suites passed (4,231 tests; sole remaining failure is preexisting Windows-only `sitesRelease.test.js` symlink/git path check).
   - ESLint on all 22 touched/new files: 0 errors.
   - `npm run build` and `npm run build:sites-worker`: both succeeded cleanly.
+
+## 2026-12-16 21:50 IST · Isolate pre-push Git and release fixtures
+
+- scripts/ci_local.sh lines 147–158 and 213–220 count paths portably and clear Git's local repository variables after deciding which checks apply. The scope and checks are unchanged.
+- scripts/test_ci_local_gating.sh lines 194–219 exercise a linked worktree pushing to a temporary bare repository. The new test failed before isolation (27/29 checks passed) and passed afterwards (29/29 on the Mac).
+- lct_app/src/services/serverless/sitesRelease.test.js lines 99–103 and 239–305 keep synthetic Git writes independent, preserve exact fixture bytes, and check symlink paths and file modes using native semantics. All 23 Mac release tests passed. Windows previously failed 5/23, then 1/23 with automatic line ending conversion disabled. Windows chmod reported 0666 for both modes.
+- lct_app/tests/intent/site-release-provenance.md records the platform contract. ISSUES.md records the stale shared Python packages and docs/TECH_DEBT.md records the next split points.
+- Both hosts passed the OpenAI egress test using the existing 2.16.0 pin in disposable directories. No shared Python packages or global Git settings changed. The bridge still needs independent review before merge.

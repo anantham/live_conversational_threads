@@ -3800,3 +3800,9 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** `SitesNewConversation.test.jsx` "confirms replacement after transcript-only failure…" presses Start before the conversation has been saved in this browser, and expects the question about unsaved audio. Under load the save wins and nothing is asked. It failed once in three full runs; on `main` `5adb8b65` it fails every time with a pause of 1.5 s before the press.
 - **Impact:** a red unit job that says nothing about the change under test.
 - **Next step:** hold the save open in that test (`fixture.write`), as its neighbours do.
+
+## 2026-12-16 · Linked worktree push and test environment
+
+A release fixture running from pre-push inherited the linked worktree's Git directory. Its synthetic commit moved the feature branch. The original tip was restored and verified. The regression test checks the child repository and remote tip without committing through a leaked directory.
+
+The Mac and Windows checkouts also had OpenAI 1.54.0 with HTTPX 0.28.1. Client construction fails before the egress test reaches its assertion. For an isolated check, use the version in lct_python_backend/requirements.txt (2.16.0). Keep shared runtime upgrades separate. The original dependency mismatch remains a blocker for checks in those unrefreshed environments.
