@@ -12373,3 +12373,14 @@ independent review, then real iPad acceptance separately. No deployment.
 Follow-up Grok review arrived: confirmed POST/PUT receipts could be lost after cancellation, and retries could display stale errors. The hook now stores valid receipts before checking cancellation, while cancellation still prevents continued uploads and view updates. Lost/invalid POST receipts deliberately remain fail-closed. Added deferred POST/PUT cancellation and audio-only retry tests, plus current probe-error coverage: 15/15 hook tests pass, final Worker build passes. High risk unchanged; substantive change requires fresh independent review.
 
 - Cancellation fix source: `99be1a69`; changed hook and hook tests also pass ESLint with zero warnings/errors. Fresh xAI/Grok `grok-4.6` review launched with no-memory, empty tools, web disabled and dontAsk in clean `safe-review`; packet contains only the final hook plus review instructions (6347 bytes, SHA256 `eb2883d02d8c132b379ce987a1f86fd8e83d558e4f56624e07937b2f551613cc`). Packet manually inspected and scanned; no credentials, personal data, runtime artifacts or unrelated sources. Output remains empty after about 100 seconds; stderr reports two hook-loading errors. Review session `97565`, output `../safe-review/receipt.out`, remains pending and does not certify the fix. No push/deploy.
+
+## 2026-12-17 01:33 IST · PR 344 local export gate
+
+The delayed independent xAI Grok 4.6 review of the scanned hook packet
+for 99be1a69053dde560940a02ee5d06c8a9acaed60 returned PASS. It confirms
+cancellation prevents subsequent sends, valid receipts survive cancellation,
+and an uncertain session write cannot be retried as a replacement. The packet
+and exclusions are recorded above. Five final Vitest files passed 269/269,
+including both storage choices on the page, receipt recovery and remux checks.
+This covers the consent repair only. It does not certify the full bridge PR,
+the physical tablet route, or production. The upstream draft remains 82853d92.
