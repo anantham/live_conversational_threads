@@ -116,6 +116,25 @@ describe('useM5SessionSync', () => {
     expect(fetch.mock.calls).toHaveLength(3);
   });
 
+  it('does not replace an exported map when retrying audio, even after credentials reload', async () => {
+    fetch.mockResolvedValueOnce(health()).mockResolvedValueOnce(saved()).mockRejectedValueOnce(new Error('offline'));
+    await render(); await send();
+    await render({ bundle: null, runtime: runtime(BRIDGE, '') });
+    await render({ bundle: null });
+    expect(button().textContent).toContain('Retry audio only');
+    await send();
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'PUT', 'GET', 'PUT']);
+    await render({ quiet: true }); await render(); await send();
+    expect(fetch.mock.calls).toHaveLength(5);
+  });
+
+  it('blocks another upsert after losing the session receipt', async () => {
+    fetch.mockResolvedValueOnce(health()).mockRejectedValueOnce(new Error('lost receipt'));
+    await render(); await send(); await render({ bundle: null }); await send();
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
+    expect(container.textContent).toContain('A copy may already exist');
+  });
+
   // A single synthetic Opus packet per independently recorded WebM. Distinct markers
   // make dropping the first part or duplicating the final part observable.
   function part(marker) {
