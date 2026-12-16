@@ -135,6 +135,41 @@ describe('useM5SessionSync', () => {
     expect(container.textContent).toContain('A copy may already exist');
   });
 
+  it.each(['POST', 'PUT'])('retains a confirmed %s receipt after cancellation', async method => {
+    let resolve;
+    fetch.mockImplementation(async (url, init) => {
+      if (init.method === 'GET') return health();
+      if (init.method === method) return new Promise(done => { resolve = () => done(method === 'POST' ? saved() : Response.json({ ok: true, id: recording.id, bytes: init.body.size })); });
+      return saved();
+    });
+    await render(); await send();
+    await render({ runtime: runtime(BRIDGE, '') });
+    await act(async () => resolve());
+    expect(container.textContent).not.toContain('Sent to');
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(method === 'POST' ? ['GET', 'POST'] : ['GET', 'POST', 'PUT']);
+    await render();
+    if (method === 'POST') {
+      expect(button().textContent).toContain('Retry audio only');
+      fetch.mockImplementation(async (url, init) => init.method === 'GET' ? health() : Response.json({ ok: true, id: recording.id, bytes: init.body.size }));
+      await send();
+      expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET', 'PUT']);
+    } else {
+      expect(container.textContent).toContain('Sent to');
+      await send();
+      expect(fetch.mock.calls).toHaveLength(3);
+    }
+  });
+
+  it('reports the current probe failure during an audio-only retry', async () => {
+    fetch.mockResolvedValueOnce(health()).mockResolvedValueOnce(saved()).mockRejectedValueOnce(new Error('offline'));
+    await render(); await send();
+    fetch.mockRejectedValueOnce(new Error('offline'));
+    await send();
+    expect(container.textContent).toContain('did not confirm the connection');
+    expect(button().textContent).toContain('Retry audio only');
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'PUT', 'GET']);
+  });
+
   // A single synthetic Opus packet per independently recorded WebM. Distinct markers
   // make dropping the first part or duplicating the final part observable.
   function part(marker) {

@@ -80,20 +80,25 @@ export function useM5SessionSync({ recording, stage, quiet = false, bundle, audi
         failure = 'The M5 did not confirm the session. A copy may already exist. Check the shared library.';
         exportsByKey.current.set(key, { state: 'uncertain', message: failure });
         const saved = await saveSessionToTalkMapBridge(payload, options);
-        if (controller.signal.aborted) return;
         if (saved?.ok !== true || saved.id?.toLowerCase() !== id.toLowerCase()) throw new Error(failure);
         remoteId = saved.id;
+        exportsByKey.current.set(key, { state: 'error', message: 'The M5 saved the session. Retry audio only to finish the export.', remoteId });
+        if (controller.signal.aborted) return;
       }
       failure = 'The M5 saved the session but did not confirm all the audio. Check the shared library before trying again.';
       exportsByKey.current.set(key, { state: 'error', message: failure, remoteId });
       const receipt = await uploadAudioToTalkMapBridge(remoteId, blob, { ...options, mimeType: blob.type || audio.mimeType });
-      if (controller.signal.aborted) return;
       if (receipt?.ok !== true || receipt.id !== remoteId || receipt.bytes !== blob.size) throw new Error(failure);
       const sent = { state: 'sent', message: `Sent to the shared M5 Library at ${origin}. Later changes stay here.` };
       exportsByKey.current.set(key, sent);
-      setStatus(sent);
+      if (!controller.signal.aborted) setStatus(sent);
     } catch {
-      if (!controller.signal.aborted) setStatus(exportsByKey.current.get(key) || { state: 'error', message: failure });
+      if (!controller.signal.aborted) {
+        const stored = exportsByKey.current.get(key);
+        const failed = stored?.state === 'uncertain' ? stored : { state: 'error', message: failure, ...(stored?.remoteId ? { remoteId: stored.remoteId } : {}) };
+        if (stored?.remoteId) exportsByKey.current.set(key, failed);
+        setStatus(failed);
+      }
     } finally {
       if (request.current === controller) request.current = null;
     }
