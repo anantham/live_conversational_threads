@@ -86,6 +86,12 @@ launchd's `KeepAlive` starts a fresh process. Rules and guards: `idle_recycle.py
 | `MLX_STT_RECYCLE_MAX_PER_HOUR` | `3` | cap across restarts; above it an ERROR is logged and the process stays |
 | `MLX_STT_RECYCLE_HISTORY_PATH` | `~/Library/Application Support/mlx-stt/recycle_history.json` | where that count is kept |
 
+An upload that stops sending would hold the recycle off forever, so uploads have deadlines
+(`upload_guard.py`): no body bytes for `MLX_STT_UPLOAD_IDLE_S` (default 120) or a body not complete
+after `MLX_STT_UPLOAD_MAX_S` (default 7200) gets `408` with `code: local_stt_upload_timeout` and the
+connection is closed; resend the file. A slow upload that keeps sending is not cut. Each finished upload
+logs its size, duration and longest gap between chunks. `0` turns a deadline off.
+
 A process whose footprint is above the threshold at startup logs an ERROR and never recycles. Only run it
 under a supervisor that restarts on exit; started by hand, a recycle simply stops it.
 

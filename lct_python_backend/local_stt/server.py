@@ -54,6 +54,7 @@ from starlette.concurrency import run_in_threadpool
 
 import memory_counters
 from idle_recycle import IdleRecycler
+from upload_guard import UploadDeadlineMiddleware
 from voice_interop import encode_scoped_voice
 
 DEFAULT_MODEL = os.getenv("LOCAL_STT_MODEL", "mlx-community/whisper-large-v3-turbo")
@@ -152,6 +153,9 @@ app.add_middleware(
     allow_methods=["POST", "OPTIONS"],
     allow_headers=["*"],
 )
+# Added before the access-log middleware below, so it runs inside it: a stalled
+# upload ends as a logged 408 and stops counting as open work (upload_guard.py).
+app.add_middleware(UploadDeadlineMiddleware)
 _state = {"ready": False, "requests": 0, "failures": 0, "saturated_rejections": 0}
 
 
@@ -172,6 +176,7 @@ recycler = IdleRecycler.from_env(
 async def _access_log(request: Request, call_next):
     # Keep normal request traces, but suppress successful fast watchdog noise.
     rid = uuid.uuid4().hex[:8]
+    request.state.rid = rid  # for the upload guard's log lines
     t0 = time.perf_counter()
     client = request.client.host if request.client else "?"
     health_probe = request.method == "GET" and request.url.path == "/health"
