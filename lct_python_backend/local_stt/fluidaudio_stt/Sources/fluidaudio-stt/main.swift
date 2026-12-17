@@ -335,11 +335,17 @@ actor TranscriptionService {
         self.manager = manager
     }
 
-    /// Also returns when the call got its turn: the actor runs one transcription at a time.
-    func transcribe(url: URL) async throws -> (result: ASRResult, began: Date) {
-        let began = Date()
+    private var running = 0
+
+    /// Also returns how many other transcriptions were already running when this one started.
+    /// Actors give up isolation at `await`, so calls overlap here and queue inside `AsrManager`;
+    /// the time of a call that started behind others includes that wait, which this count flags.
+    func transcribe(url: URL) async throws -> (result: ASRResult, othersRunning: Int) {
+        let others = running
+        running += 1
+        defer { running -= 1 }
         var state = try TdtDecoderState()
-        return (try await manager.transcribe(url, decoderState: &state), began)
+        return (try await manager.transcribe(url, decoderState: &state), others)
     }
 }
 
@@ -865,8 +871,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     // when the live-text server is busy, down or returns nothing.
     let asrBox = ResultBox<ASRResult>()
     let prepared = Date()
-    // Seconds the transcription waited for its turn, then ran.
-    let asrTiming = ResultBox<(wait: Double, run: Double)>()
+    // Seconds the transcription took (including any wait behind others) and how many were running.
+    let asrTiming = ResultBox<(seconds: Double, othersRunning: Int)>()
     let diarBox = ResultBox<DiarizerService.Output?>()
     let sortformerBox = ResultBox<SortformerLiveDiarizer.Response>()
     let sem = DispatchSemaphore(value: 0)
@@ -877,8 +883,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             defer { sem.signal() }
             do {
                 let asked = Date()
-                let (result, began) = try await service.transcribe(url: tmpURL)
-                asrTiming.set(.success((began.timeIntervalSince(asked), Date().timeIntervalSince(began))))
+                let (result, othersRunning) = try await service.transcribe(url: tmpURL)
+                asrTiming.set(.success((Date().timeIntervalSince(asked), othersRunning)))
                 asrBox.set(.success(result))
             } catch {
                 asrBox.set(.failure(error))
@@ -1109,7 +1115,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                 body["_text_timed_pieces"] = NSNull()
             }
         }
-        let asr = (try? asrTiming.get()?.get()).map { " asr_wait=\(seconds($0.wait))s asr=\(seconds($0.run))s" } ?? ""
+        let asr = (try? asrTiming.get()?.get()).map { " asr=\(seconds($0.seconds))s asr_behind=\($0.othersRunning)" } ?? " asr=- asr_behind=-"
         log("transcribe: ok req=\(requestID) prep=\(seconds(prepared.timeIntervalSince(reqStart)))s\(asr) chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0) text=\(transcript.engine)")
         return jsonResponse(200, "OK", body)
     }
