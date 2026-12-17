@@ -54,3 +54,12 @@ Refuse export before either write if the session JSON or the assembled
 audio exceeds the 64 MiB request completion threshold in SiteSyncService.
 Keep the original on the device and offer download. This check applies to
 the Site export flow and does not change the receiver.
+
+## 2026-12-18 clarification · Reopening and library selection
+
+Reopening a completed recording in this browser offers neither Send nor
+Retry audio only. The retry requires the original open recording page.
+If that page is gone, inspect the Mac copy and keep the local download.
+The browser does not persist a new record of who received the export.
+Browse stays on its selected origin even when a second local library is
+available and the selected bridge is offline or requires a token.

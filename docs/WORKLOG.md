@@ -12469,3 +12469,35 @@ Evidence for the same slice
   The sole failure was a denied loopback listen in publicDrive.test.js.
   With loopback allowed, all 15 tests in that file passed, including the
   redirect refusal. This was a focused rerun, not a second full run.
+
+## 2026-12-18 00:17 IST · #344 library selection and review
+
+High risk for credentials and shared-library writes. Codex owns the
+fix/344-bridge-routing checkout. The base candidate 984d0c5e passed all
+119 Chromium Site scenarios. A separate 820×1180 Chromium touch test with
+all requests intercepted showed an unauthenticated first probe, token
+recovery after reload, authorized status requests to the first host, no
+plaintext token in localStorage and no authorization to the next host.
+
+Grok 4.6 (reported grok-4.6-build, two hook loader warnings) requested
+changes on 984d0c5e vs 25210e07. The pseudonymized code and test packet
+was 206215 bytes, SHA-256
+6bca8908305def7e3d81de370eec72233fd0661a7b5015331c8753fff506520f.
+
+- Confirmed in two failing component cases that token-free localhost
+  Browse could substitute the loopback library for an offline or locked
+  remote. RecordedConversations now normalizes the selected destination,
+  disables fallback and checks the returned URL before listing entries.
+  All 27 library, bridge and export checks passed after correction.
+- The proposed repeat POST on reopening a finished recording did not
+  reproduce. SitesNewConversation restores it with quiet set, savedRecording
+  refuses to resume it, and useM5SessionSync excludes quiet pages. All
+  73 resume tests passed, including the new paired, stopped, no-map case.
+  Retry after leaving remains unavailable. No new receipt storage.
+- ESLint passed on all three changed files. The next checkpoint is
+  independent disposition of both findings. No publishing or live edits.
+- A merge simulation against #339 d3b2f922 produced six conflicts in the
+  Browse, new conversation and bridge modules and their tests.
+- On this Mac the 5449 Serve route pointed to 127.0.0.1:8789, which
+  refused connections. Remote health and both preflights returned 502.
+  This blocks live validation until TalkMap serves the bridge again.

@@ -3837,3 +3837,10 @@ The #339 desktop capture branch contains remote-slice diarization, voice
 samples, pause and resume, and local mixed WAV retrieval absent from the
 #344 capture stub. Preserve #339 separately. Integrate that work only with
 the new authenticated transport and explicit recording consent intact.
+
+## 2026-12-18 · Device check blocked by unavailable TalkMap listener
+
+The M5 Serve route for port 5449 was configured for local port 8789.
+Loopback refused connections and health and preflights returned HTTP 502.
+Recheck the running TalkMap build and Local Pull Bridge before attempting
+pairing. Do not infer CORS or credential behavior from a gateway failure.

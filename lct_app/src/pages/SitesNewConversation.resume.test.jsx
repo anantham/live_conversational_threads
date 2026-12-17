@@ -495,3 +495,16 @@ it('asks before resuming Malayalam to a new bridge and sends nothing on refusal'
   expect(host.querySelector('dialog').textContent).toContain('other.tail4741ad.ts.net:5449');
   expect(fixture.made).toEqual([]);
 });
+
+// A new mount has no export receipts. A saved, finished recording cannot issue another POST.
+it('keeps Send and Retry unavailable after opening complete local audio without a map, even when paired', async () => {
+  const bridge = 'https://box.tail4741ad.ts.net:5449';
+  fixture.saved = record({ stage: 'stopped' });
+  const value = runtime(['m5_tailnet'], { talkMapBridgeUrl: bridge });
+  value.keys = { talkmap_bridge: 'synthetic-bridge' };
+  await open(value);
+  expect(button('Start session')).toBeTruthy();
+  expect(button('Resume recording')).toBeUndefined();
+  expect(host.querySelector('section[aria-label="Shared M5 Library"]')).toBeNull();
+  expect(fetch.mock.calls.some(([url]) => String(url).startsWith(bridge))).toBe(false);
+});

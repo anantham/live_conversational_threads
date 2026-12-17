@@ -199,3 +199,21 @@ it('clears the old session and ignores an in-flight open when the bridge changes
   expect(fetch.mock.calls.some(([url]) => url.endsWith('/audio'))).toBe(false);
   expect(lastViewState).toBeNull();
 });
+
+// A reachable local app must never substitute its sessions for the selected library.
+it.each(['offline', 'locked'])('keeps an %s remote selection on localhost without credentials', async state => {
+  expect(location.hostname).toMatch(/^(localhost|127\.0\.0\.1)$/);
+  fetch.mockImplementation(async url => {
+    if (url === BRIDGE + '/health') {
+      if (state === 'offline') throw new TypeError('offline');
+      return Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: false });
+    }
+    if (url === 'http://127.0.0.1:8789/health') return Response.json({ ok: true, service: 'TalkMap', authRequired: false });
+    return Response.json({ sessions: [{ id: 'wrong', title: 'Wrong library' }] });
+  });
+  await renderWithRuntime({ preferences: { talkMapBridgeUrl: BRIDGE }, keys: {} });
+  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent.includes('Connect M5 Library')).click());
+  expect(container.textContent).not.toContain('Wrong library');
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([BRIDGE + '/health']);
+  expect(container.textContent).toContain(state === 'offline' ? 'M5 Offline' : 'Token Required');
+});

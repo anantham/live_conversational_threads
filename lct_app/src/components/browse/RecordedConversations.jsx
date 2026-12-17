@@ -12,6 +12,7 @@ import {
   probeTalkMapBridge,
   renameTalkMapSession,
 } from '../../services/cloud/talkMapLocalLiveSession.js';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, normalizeTalkMapBridgeUrl } from '../../services/tailnetEndpoint.js';
 import { validateThreadsArtifact } from '../../services/threadsArtifact.js';
 
 function formatDuration(seconds) {
@@ -59,7 +60,7 @@ function RecordingsForPairing() {
   const [renameDraft, setRenameDraft] = useState('');
   const [mutatingId, setMutatingId] = useState(null);
 
-  const configuredBridgeUrl = runtime?.preferences?.talkMapBridgeUrl || '';
+  const configuredBridgeUrl = normalizeTalkMapBridgeUrl(runtime?.preferences?.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL);
   const bridgeToken = runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID] || '';
   const credentialsReady = runtime ? runtime.credentialsReady !== false : true;
 
@@ -77,12 +78,13 @@ function RecordingsForPairing() {
     setM5Status('loading');
     setM5Notice('');
     try {
-      const probe = await probeTalkMapBridge({
-        url: configuredBridgeUrl, signal,
+      // Connect, list and mutate only the selected library, including from localhost.
+      const probe = configuredBridgeUrl && await probeTalkMapBridge({
+        url: configuredBridgeUrl, signal, fallbackToLocal: false,
         token: bridgeToken,
       });
       if (signal.aborted) return;
-      if (!probe.ok) {
+      if (!probe?.ok || probe.url !== configuredBridgeUrl) {
         setM5Status('offline');
         setM5Url('');
         setM5Sessions([]);
