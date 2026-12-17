@@ -21,7 +21,13 @@ Logging (AGENTS.md §9 — no silent failures): non-health requests are logged o
 receipt and completion/error; healthy, fast `/health` probes are suppressed while
 failures and slow probes remain visible. When launched as `python server.py`,
 logs go to LOCAL_STT_LOG_PATH (default ~/Library/Logs/mlx-stt.log), rotating at
-10 MiB with five backups. Set LOCAL_STT_DEBUG=1 for transcript previews + uvicorn debug. Run:
+10 MiB with five backups. Set LOCAL_STT_DEBUG=1 for transcript previews + uvicorn debug.
+
+Memory (TemporalCoordination ADR-105): GET /health reports `memory` (footprint,
+resident, MLX and torch-MPS allocator counters; memory_counters.py) and `recycle`.
+Every non-health request logs one `[rid] mem ...` line, before->after in MiB. When
+the server is idle and its footprint is above MLX_STT_RECYCLE_FOOTPRINT_GIB (6), it
+exits cleanly and launchd restarts it (idle_recycle.py; MLX_STT_RECYCLE=0 turns it off). Run:
     cd lct_python_backend/local_stt
     uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements.txt
     LOCAL_STT_PORT=5095 .venv/bin/python server.py
@@ -46,6 +52,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+import memory_counters
+from idle_recycle import IdleRecycler
 from voice_interop import encode_scoped_voice
 
 DEFAULT_MODEL = os.getenv("LOCAL_STT_MODEL", "mlx-community/whisper-large-v3-turbo")
@@ -147,6 +155,19 @@ app.add_middleware(
 _state = {"ready": False, "requests": 0, "failures": 0, "saturated_rejections": 0}
 
 
+def _footprint_bytes():
+    return memory_counters.read_process_memory().get("footprint_bytes")
+
+
+# Idle self-recycle (TemporalCoordination ADR-105 §3.1, rules in idle_recycle.py).
+# The middleware below keeps its open-request count; `_inflight` is checked too.
+recycler = IdleRecycler.from_env(
+    footprint_reader=lambda: _footprint_bytes(),
+    counters_reader=lambda: memory_counters.snapshot(),
+    extra_busy=lambda: _inflight["n"] > 0,
+)
+
+
 @app.middleware("http")
 async def _access_log(request: Request, call_next):
     # Keep normal request traces, but suppress successful fast watchdog noise.
@@ -154,13 +175,27 @@ async def _access_log(request: Request, call_next):
     t0 = time.perf_counter()
     client = request.client.host if request.client else "?"
     health_probe = request.method == "GET" and request.url.path == "/health"
-    if not health_probe:
+    if health_probe:
+        mem_before = None
+    else:
+        # Counted here, when the headers arrive, so an upload whose body is still
+        # being received is "in progress" for the idle-recycle drain rule.
+        recycler.request_started()
         log.info("[%s] --> %s %s from %s", rid, request.method, request.url.path, client)
+        memory_counters.reset_mlx_peak()
+        mem_before = memory_counters.snapshot()
     try:
         response = await call_next(request)
     except Exception:
         log.exception("[%s] !! unhandled error on %s %s", rid, request.method, request.url.path)
         raise
+    finally:
+        if mem_before is not None:
+            # After the handler's own cleanup (mx.clear_cache / mps.empty_cache), so
+            # a "before->after" that keeps growing is a leak, not cache.
+            log.info("[%s] mem %s %s", rid, request.url.path,
+                     memory_counters.format_request_line(mem_before, memory_counters.snapshot()))
+            recycler.request_finished()
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if not health_probe or response.status_code >= 400 or elapsed_ms >= HEALTH_SLOW_LOG_MS:
         level = logging.WARNING if health_probe and response.status_code >= 400 else logging.INFO
@@ -186,6 +221,10 @@ def health() -> dict:
         "busy": _inflight["n"] >= MAX_CONCURRENCY,
         "saturated_rejections": _state["saturated_rejections"],
         "diarization": "available" if _diar.get("ok") else (_diar.get("error") or "not loaded"),
+        # Bytes. ADR-105 §3.4: footprint (incl. swapped/compressed), resident, MLX and
+        # torch-MPS allocator counters. A part that cannot be read carries "error".
+        "memory": memory_counters.snapshot(),
+        "recycle": recycler.status(),
     }
 
 
@@ -844,11 +883,20 @@ if __name__ == "__main__":
         "engine=mlx-whisper model=%s debug=%s",
         host, PORT, PORT, DEFAULT_MODEL, DEBUG,
     )
-    uvicorn.run(
+    server = uvicorn.Server(uvicorn.Config(
         app,
         host=host,
         port=PORT,
         log_level="debug" if DEBUG else "info",
         access_log=False,
         log_config=None,
-    )
+    ))
+
+    def _graceful_exit() -> None:
+        # uvicorn stops accepting, lets open connections finish, then returns and
+        # the process exits 0; launchd (KeepAlive) starts a fresh one.
+        server.should_exit = True
+
+    recycler.exit_hook = _graceful_exit
+    recycler.check_at_startup()
+    server.run()
