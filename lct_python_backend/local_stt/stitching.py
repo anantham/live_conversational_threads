@@ -196,8 +196,9 @@ def resolve_labels(
     ``clusters`` is ``link_speakers``'s placement by voice; ``pairs_by_seam[i]`` are the
     overlap pairs between window i and i+1. Pairs whose sides were both placed by voice are
     counted as agreements or disagreements and change nothing. The other pairs place
-    speakers, strongest shared time first, repeated until nothing changes: an unplaced side
-    takes its partner's cluster, and two unplaced sides share a new one. The speakers still
+    speakers, strongest shared time first: an unplaced side takes its partner's cluster, two
+    unplaced sides share a new one, and such a new cluster is absorbed when a later pair ties
+    it to a voice cluster (two voice clusters are never merged). The speakers still
     unplaced are then clustered by voice among themselves (the same rule: never two of one
     window), so a quiet guest who speaks briefly in several windows stays one speaker; the
     rest get a cluster each. Returns (mapping, {"seam_pairs", "agreements",
@@ -216,24 +217,25 @@ def resolve_labels(
                 stats["agreements" if clusters[lk] == clusters[rk] else "disagreements"] += 1
             else:
                 edges.append((-sec, lk, rk))
+    # Strongest shared time first. A speaker joins its partner's group; a group with no voice
+    # cluster (started by two unplaced speakers) is absorbed into the other group. Two voice
+    # clusters are never merged here: that disagreement was already counted.
     edges.sort()
-    while True:
-        moved = True
-        while moved:  # spread placed clusters along the overlaps
-            moved = False
-            for _neg, lk, rk in edges:
-                if (lk in mapping) != (rk in mapping):
-                    placed, other = (lk, rk) if lk in mapping else (rk, lk)
-                    mapping[other] = mapping[placed]
-                    stats["placed_by_overlap"] += 1
-                    moved = True
-        # only when nothing else can move: the strongest pair of two unplaced speakers starts a cluster
-        fresh = next(((lk, rk) for _neg, lk, rk in edges if lk not in mapping and rk not in mapping), None)
-        if fresh is None:
-            break
-        mapping[fresh[0]] = mapping[fresh[1]] = next_id
-        next_id += 1
-        stats["placed_by_overlap"] += 2
+    voice = set(mapping.values())
+    for _neg, lk, rk in edges:
+        a, b = mapping.get(lk), mapping.get(rk)
+        if a is None and b is None:
+            mapping[lk] = mapping[rk] = next_id
+            next_id += 1
+            stats["placed_by_overlap"] += 2
+        elif a is None or b is None:
+            mapping[lk if a is None else rk] = b if a is None else a
+            stats["placed_by_overlap"] += 1
+        elif a != b and not (a in voice and b in voice):
+            keep, gone = (a, b) if a in voice else (b, a)
+            for key, cid in mapping.items():
+                if cid == gone:
+                    mapping[key] = keep
     left = [k for k in keys if k not in mapping and vectors is not None and k in vectors]
     if left:
         for members in _agglomerate(left, np.stack([_unit(vectors[k]) for k in left]), max_distance):

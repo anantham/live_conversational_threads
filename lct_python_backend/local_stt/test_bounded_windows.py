@@ -193,6 +193,10 @@ def test_overlap_placement_does_not_depend_on_pair_order():
     pairs = {0: [("A", "R", 5.0), ("B", "R", 3.0)]}
     got, stats = stitching.resolve_labels([(0, "A"), (0, "B"), (1, "R")], {(0, "B"): 1}, pairs)
     assert got[(0, "A")] == got[(1, "R")] == 1 and stats["unlinked"] == 0
+    # a long overlap between two unplaced speakers outranks their weak ties to two other voices
+    pairs = {0: [("A", "R", 10.0), ("A", "B", 1.0)], 1: [("R", "Q", 1.0)]}
+    got, _ = stitching.resolve_labels([(0, "A"), (1, "R"), (1, "B"), (2, "Q")], {(1, "B"): 1, (2, "Q"): 2}, pairs)
+    assert got[(0, "A")] == got[(1, "R")]
     # two unplaced partners with nothing placed share one new speaker
     got, _ = stitching.resolve_labels([(0, "A"), (1, "R"), (1, "Q")], {}, {0: [("A", "R", 5.0)]})
     assert got[(0, "A")] == got[(1, "R")] != got[(1, "Q")]
@@ -287,7 +291,10 @@ def test_a_window_word_before_its_start_stays_inside_its_window():
 
 def test_cuts_always_advance_even_when_tolerance_reaches_back_to_the_start():
     windows = windowing.plan_cut_windows(1000.0, 60, 60, 20, gaps=[(0.0, 0.4)])
-    assert all(b - a >= 30 for a, b in windows[:-1]) and len(windows) <= 34
+    assert [round(b - a, 1) for a, b in windows[:-1]] == [60.0] * len(windows[:-1])  # the target, not a sliver
+    # a silence that advances far enough is kept, one that barely advances is not
+    assert windowing.plan_cut_windows(200.0, 60, 60, 20, gaps=[(39.5, 40.5)])[0] == (0.0, 40.0)
+    assert windowing.plan_cut_windows(200.0, 60, 60, 20, gaps=[(19.5, 20.5)])[0] == (0.0, 60.0)
 
 
 def test_a_recording_that_is_one_window_is_one_vad_slice(monkeypatch, tmp_path):
@@ -312,6 +319,25 @@ def test_a_recording_that_is_one_window_is_one_vad_slice(monkeypatch, tmp_path):
         assert len(calls) == slices
 
 
+def test_a_decode_can_run_again_and_tightens_an_old_file(tmp_path):
+    path = tmp_path / "a.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(np.zeros(SR, np.int16).tobytes())
+    (tmp_path / "a.wav.s16le").write_bytes(b"old")
+    os.chmod(tmp_path / "a.wav.s16le", 0o644)
+    assert server._decode_samples(str(path), "s16le").size == SR
+    assert server._decode_samples(str(path), "s16le").size == SR
+    assert os.stat(tmp_path / "a.wav.s16le").st_mode & 0o777 == 0o600
+    os.unlink(tmp_path / "a.wav.f32le") if (tmp_path / "a.wav.f32le").exists() else None
+    os.symlink(tmp_path / "elsewhere", tmp_path / "a.wav.f32le")
+    with pytest.raises(server.DecoderUnavailable):
+        server._decode_samples(str(path), "f32le")
+    assert not (tmp_path / "elsewhere").exists()
+
+
 def test_the_decodes_are_owner_only(tmp_path):
     path = tmp_path / "a.wav"
     with wave.open(str(path), "wb") as w:
@@ -334,12 +360,14 @@ def _stand_in_ffmpeg(tmp_path, monkeypatch, script):
 
 def test_a_full_disk_is_this_servers_trouble_and_a_bad_file_is_still_the_files(tmp_path, monkeypatch):
     (tmp_path / "a.wav").write_bytes(b"RIFF....")
-    _stand_in_ffmpeg(tmp_path, monkeypatch, "echo 'av_interleaved_write_frame(): No space left on device' >&2; exit 1\n")
+    # 228 = -ENOSPC & 0xff: what ffmpeg 9.0.1 exits with when its output volume fills (measured)
+    _stand_in_ffmpeg(tmp_path, monkeypatch, "exit 228\n")
     with pytest.raises(server.DecoderUnavailable):
         server._decode_samples(str(tmp_path / "a.wav"), "s16le")
-    _stand_in_ffmpeg(tmp_path, monkeypatch, "echo 'Invalid data found' >&2; exit 1\n")
+    # a damaged upload that already wrote some samples, on a nearly full disk, is still damaged
+    _stand_in_ffmpeg(tmp_path, monkeypatch, 'for a; do out=$a; done; head -c 64000 /dev/zero > "${out#file:}"; exit 1\n')
     monkeypatch.setattr(server.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1024))
-    with pytest.raises(server.UndecodableUpload):  # a damaged upload on a tight disk is still damaged
+    with pytest.raises(server.UndecodableUpload):
         server._decode_samples(str(tmp_path / "a.wav"), "s16le")
     assert sorted(os.listdir(tmp_path)) == ["a.wav", "bin"]
 

@@ -29,6 +29,7 @@ logs go to LOCAL_STT_LOG_PATH (default ~/Library/Logs/mlx-stt.log), rotating at
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib
 import logging
 from logging.handlers import RotatingFileHandler
@@ -327,7 +328,11 @@ def _decode_samples(path: str, sample_format: str):
             budget = _decode_budget(os.path.getsize(path))
             # The decode is the whole recording: owner-only like the upload, and never through a
             # link planted at its name (ffmpeg's -y then truncates this file in place).
-            os.close(os.open(out_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+            fd = os.open(out_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fchmod(fd, 0o600)  # also tightens a file left by an older build
+            finally:
+                os.close(fd)
             decoded = subprocess.run(
                 ["ffmpeg", "-nostdin", "-y", "-v", "fatal",
                  "-protocol_whitelist", "file", "-format_whitelist", ",".join(UPLOAD_DEMUXERS), "-i", path,
@@ -347,9 +352,6 @@ def _decode_samples(path: str, sample_format: str):
     except BaseException:
         _unlink_quietly(out_path)
         raise
-
-
-DECODE_MIN_FREE_BYTES = 64 * 1024 * 1024
 
 
 def _decoded_path(path: str, sample_format: str) -> str:
@@ -376,11 +378,11 @@ def _check_decode(decoded, out_path: str) -> None:
     if decoded.returncode != 0:
         # The decoded samples now go to disk, so a full disk also ends ffmpeg early. That is
         # this server's trouble, not a fact about the file.
-        # Only when ffmpeg says so, or when it had written samples and the disk is now nearly
-        # full: a damaged upload on a tight disk is still a fact about the file.
-        free = shutil.disk_usage(os.path.dirname(out_path) or ".").free
-        wrote = os.path.exists(out_path) and os.path.getsize(out_path) > 0
-        if b"No space left on device" in (decoded.stderr or b"") or (wrote and free < DECODE_MIN_FREE_BYTES):
+        # ffmpeg ends with -ENOSPC & 0xff (228) when it cannot write the samples (measured with
+        # ffmpeg 9.0.1 on a 4 MB volume). That is this server's trouble; every other exit is
+        # still a fact about the file, whatever the free space.
+        if decoded.returncode == 256 - errno.ENOSPC:
+            free = shutil.disk_usage(os.path.dirname(out_path) or ".").free
             raise DecoderUnavailable(f"the decoded audio could not be stored ({free} bytes free)")
         raise UndecodableUpload(
             f"Failed to load audio: ffmpeg exit {decoded.returncode}; the upload could not be read as audio: it is "
