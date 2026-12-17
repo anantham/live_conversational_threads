@@ -1,3 +1,22 @@
+## 2026-12-18 01:40 IST · mlx-stt memory counters and idle self-recycle (ADR-105)
+
+Claude, branch `feat/mlx-stt-memory-recycle` from `16d0521d`. Owner approved
+TemporalCoordination ADR-105 (PR #648) on 2026-12-18 ("yes to all"). Medium risk:
+a local service restarting itself under launchd; no data, consent or deploy change.
+
+- New `lct_python_backend/local_stt/memory_counters.py` (kernel footprint via
+  `proc_pid_rusage` V4 through ctypes, MLX and torch-MPS counters; no new dependency)
+  and `idle_recycle.py` (drain, quiet window, threshold, loop guards, exit hook).
+- `server.py`: middleware counts open non-health requests from header arrival and
+  logs a `[rid] mem` line per request; `/health` gains `memory` and `recycle`;
+  `__main__` runs `uvicorn.Server` so a recycle is a graceful exit 0.
+- `test_memory_recycle.py`: 12 tests, each mutation of the rule fails exactly one.
+  Full local_stt suite 350 passed, 1 skipped in the deployed venv (Python 3.12.13).
+- Smoke on spare port 5197: footprint matched `footprint(1)`; startup guard fired
+  when the threshold was below the startup footprint; a forced recycle exited 0.
+- Not deployed. Open: a stalled upload holds the drain open indefinitely (ADR-105
+  §3.1 item 3, upload idle timeout), logged in ISSUES.md.
+
 ## 2026-12-14 22:00 IST · ADR-058 independent voice qualification on M5
 
 Codex owns the service integration on `release/m5-voice-review` from

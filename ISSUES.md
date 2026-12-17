@@ -1,3 +1,8 @@
+## 2026-12-18 · Left open by the mlx-stt idle recycle (branch `feat/mlx-stt-memory-recycle`)
+
+- **A stalled upload holds the recycle off forever (OPEN, small).** The drain counts a request from header arrival until its response, so an upload that stops sending keeps the process "busy" and it never recycles. Safe direction (no cut uploads), but the leak is then unbounded again. Next: an upload idle timeout like SraVaani's `SRAVAANI_UPLOAD_IDLE_SECONDS` (ADR-105 §3.1 item 3), with the bounded-windows work (LCT ADR PR #346).
+- **`server.py` is ~900 lines (OPEN, older).** The new code went into `memory_counters.py` and `idle_recycle.py`; the split in `docs/TECH_DEBT.md` still applies.
+
 ## 2026-12-12 · Voice enrollment controls
 
 The old installed M5 paired-audio fixture can produce only a suggestion with
