@@ -47,3 +47,10 @@ a failed join and audio-only retry. On a real tablet play the beginning and end
 of a paused and resumed sample. A safe refusal protects the recording but does
 not count as successful playback. See [test intent](../../tests/intent/recording-consent-once.md)
 and the [API contract](../TALKMAP_BRIDGE_API.md).
+
+## 2026-12-18 amendment · Body size
+
+Refuse export before either write if the session JSON or the assembled
+audio exceeds the 64 MiB request completion threshold in SiteSyncService.
+Keep the original on the device and offer download. This check applies to
+the Site export flow and does not change the receiver.

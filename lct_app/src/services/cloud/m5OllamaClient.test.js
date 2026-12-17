@@ -13,7 +13,7 @@ vi.hoisted(() => {
 });
 
 import { extractJsonText, generateM5OllamaMap, getM5OllamaStatus } from './m5OllamaClient.js';
-import { configuredMapRoutes, generateOrderedRecordingMap, getOrderedMapStatus } from './openRouterClient.js';
+import { configuredMapRoutes, extractEpistemicMap, verifyFactualClaim, generateOrderedRecordingMap, getOrderedMapStatus } from './openRouterClient.js';
 import { mapRecipientNames, mapRecipients, ownKeysOnly } from './mapConsent.js';
 import { MAP_PROVIDERS } from './openRouterClient.js';
 
@@ -121,7 +121,7 @@ describe('m5OllamaClient and ordered map routing', () => {
     const cloudBodies = [];
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       if (url === `${BRIDGE}/api/v1/llm/chat`) {
-        throw new TypeError('M5 offline');
+        return Response.json({ error: 'token refused' }, { status: 401 });
       }
       if (url === '/api/cloud/map/generate') {
         cloudBodies.push(init.body);
@@ -173,4 +173,32 @@ describe('m5OllamaClient and ordered map routing', () => {
     expect(mapRecipients(r1)).not.toEqual(mapRecipients(r2));
     expect(mapRecipientNames(r1, MAP_PROVIDERS)).toContain('adityas-macbook-pro.tail4741ad.ts.net:5449');
   });
+});
+
+describe('uncertain replies stop mixed route orders', () => {
+  const m5 = { backend: 'm5_ollama', bridgeUrl: BRIDGE, key: TOKEN };
+  const cloud = { backend: 'openrouter' };
+  it.each([
+    ['map', routes => generateOrderedRecordingMap(SAMPLE_SOURCE, undefined, routes, '')],
+    ['epistemic', routes => extractEpistemicMap(SAMPLE_SOURCE, undefined, routes, [])],
+    ['claim', routes => verifyFactualClaim('An example claim', undefined, routes)],
+  ])('never forwards a %s to another recipient after a lost response', async (_, generate) => {
+    for (const routes of [[m5, cloud], [cloud, m5]]) {
+      const visited = [];
+      vi.stubGlobal('fetch', async url => { visited.push(url); throw new TypeError('lost reply'); });
+      await expect(generate(routes)).rejects.toThrow();
+      expect(visited).toEqual([routes[0] === m5 ? BRIDGE + '/api/v1/llm/chat' : '/api/cloud/map/generate']);
+    }
+  });
+});
+
+it.each([401, 403, 404, 429, 500, 503])('uses only explicit Worker upstream refusals to switch recipients (%s)', async status => {
+  const routes = [{ backend: 'openrouter' }, { backend: 'm5_ollama', bridgeUrl: BRIDGE, key: TOKEN }];
+  const urls = [];
+  vi.stubGlobal('fetch', async url => {
+    urls.push(url);
+    return Response.json({ code: 'provider_refused', upstream_status: status }, { status: 502 });
+  });
+  await expect(generateOrderedRecordingMap(SAMPLE_SOURCE, undefined, routes, '')).rejects.toThrow();
+  expect(urls).toEqual(['/api/cloud/map/generate', ...([401, 403, 404, 429].includes(status) ? [BRIDGE + '/api/v1/llm/chat'] : [])]);
 });

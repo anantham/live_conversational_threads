@@ -179,3 +179,23 @@ describe('RecordedConversations Shared M5 Library', () => {
     expect(lastViewState?.audioFile?.type).toBe('audio/wav');
   });
 });
+
+// A new pairing must not inherit any controls or delayed audio from the old library.
+it('clears the old session and ignores an in-flight open when the bridge changes', async () => {
+  let deliver;
+  const pending = new Promise(resolve => { deliver = resolve; });
+  fetch.mockImplementation(async url => {
+    if (url === BRIDGE + '/health') return Response.json({ ok: true, service: 'TalkMap', authenticated: true });
+    if (url === BRIDGE + '/api/v1/sessions') return Response.json({ sessions: [{ id: 'm5-sess-1', title: 'Prior library', hasAudio: true }] });
+    if (url === BRIDGE + '/api/v1/sessions/m5-sess-1.threads') return pending;
+    throw new Error('Unexpected request');
+  });
+  await renderWithRuntime({ preferences: { talkMapBridgeUrl: BRIDGE }, keys: { talkmap_bridge: TOKEN } });
+  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent.includes('Prior library')).click());
+  expect(fetch.mock.calls.at(-1)[0]).toContain('m5-sess-1.threads');
+  await renderWithRuntime({ preferences: { talkMapBridgeUrl: 'http://127.0.0.1:8789' }, keys: {} });
+  expect(container.textContent).not.toContain('Prior library');
+  await act(async () => deliver(Response.json(VALID_THREADS)));
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/audio'))).toBe(false);
+  expect(lastViewState).toBeNull();
+});

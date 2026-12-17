@@ -77,3 +77,14 @@ describe('saved provider keys', () => {
     expect((await readSavedProviderCredentials()).entries).toEqual({});
   });
 });
+
+it('authenticates the saved bridge origin and refuses a missing or edited binding', async () => {
+  const origin = 'http://127.0.0.1:8789';
+  await writeSavedProviderKey('talkmap_bridge', KEY_A, origin);
+  expect((await readSavedProviderCredentials()).entries.talkmap_bridge).toMatchObject({ key: KEY_A, origin });
+  const entry = fakeDb.rows.get('talkmap_bridge');
+  for (const changed of [undefined, 'http://127.0.0.1:8790']) {
+    fakeDb.rows.set('talkmap_bridge', { ...entry, origin: changed });
+    expect(await readSavedProviderCredentials()).toEqual({ entries: {}, unreadable: true });
+  }
+});

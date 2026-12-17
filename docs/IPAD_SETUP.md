@@ -60,8 +60,8 @@ would suffice for a read-only lookup. Neither web path exists in this draft.
 3. In Safari on the authorized Site, open **Settings → M5 Tailscale Bridge**.
    Verify the displayed HTTPS host and port with the Mac owner. Use just
    the origin, without a path. The iPad’s loopback address points to the iPad.
-   Testing a different allowed address can send your saved token there. Choose
-   **Remove token** before changing or testing another address. Signing out of
+   The saved token is bound to one address and port. Re-enter it for older
+   pairings without this binding. Saving a new token replaces the old pairing. Signing out of
    the Site leaves the token in place. Paste the correct token into **M5 Bridge
    token**, select **Save token**, then **Test M5 connection**. Testing also
    saves the displayed address used by export.
@@ -84,9 +84,10 @@ would suffice for a read-only lookup. Neither web path exists in this draft.
   Malayalam / Manglish**. Verify words and the named destination. Recheck them
   after a reload before continuing with real material. For local map generation,
   choose only **M5 Ollama** in the map order. Speech fallback is a separate choice.
-  If your map order mixes M5 and cloud providers, any error other than
-  cancellation, including a lost reply, can send your words to the next approved
-  provider even if the previous provider already received them.
+  A mixed order can advance after an explicit access, model or rate-limit
+  refusal. A lost reply stops the sequence.
+- Downloads remain available if either the recording details or the complete
+  audio exceeds 64 MiB. The Site refuses that export before sharing either part.
 - On disposable samples only, verify rename and confirmed **Move to Trash** on
   the Mac. Check offline and reconnect behavior. Use **Remove token** on the
   iPad to forget the credential. To revoke a lost device, rotate the shared

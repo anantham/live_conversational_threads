@@ -14,7 +14,7 @@ import { readProviderPreferences } from '../../services/cloud/sitesProviderPrefe
 const saved = vi.hoisted(() => ({ entries: {}, sequence: 0 }));
 vi.mock('../../services/cloud/sitesProviderCredentialStore', () => ({
   async readSavedProviderCredentials() { return { entries: { ...saved.entries }, unreadable: false }; },
-  async writeSavedProviderKey(id, key) { saved.entries[id] = { key, revision: String(++saved.sequence), models: [], modelsFetchedAt: 0 }; },
+  async writeSavedProviderKey(id, key, origin) { saved.entries[id] = { key, origin, revision: String(++saved.sequence), models: [], modelsFetchedAt: 0 }; },
   async deleteSavedProviderKey(id) { delete saved.entries[id]; },
   async writeSavedProviderModels(id, revision, models) {
     if (saved.entries[id]?.revision !== revision) return false;
@@ -561,4 +561,24 @@ it('validates M5 Bridge URL, stores Bearer token encrypted outside localStorage,
   await choose(providerSelect('First choice'), 'm5_ollama');
   expect(options(modelSelect('First choice'))).toContain('qwen3:14b');
   expect(options(modelSelect('First choice'))).toContain('llama3.3:70b');
+});
+
+it('never forwards the previous token to a different valid bridge, including a draft address', async () => {
+  const first = 'https://one.tail4741ad.ts.net:5449';
+  const next = 'https://two.tail4741ad.ts.net:5449';
+  await mount();
+  const url = field('M5 Bridge URL');
+  await type(url, first);
+  await act(async () => url.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  await type(field('M5 Bridge token'), 'synthetic-fixture');
+  await click(button('Save token'));
+  expect(saved.entries.talkmap_bridge.key).toBe('synthetic-fixture');
+  fetch.mockResolvedValue(Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: false }));
+  await click(button('Test M5 connection'));
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBe('Bearer synthetic-fixture');
+  await type(url, next);
+  await click(button('Test M5 connection'));
+  expect(fetch.mock.calls.at(-1)[0]).toBe(next + '/health');
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBeUndefined();
+  expect(container.textContent).not.toContain('Saved in this browser');
 });

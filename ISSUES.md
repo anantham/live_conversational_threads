@@ -3826,3 +3826,14 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 A release fixture running from pre-push inherited the linked worktree's Git directory. Its synthetic commit moved the feature branch. The original tip was restored and verified. The regression test checks the child repository and remote tip without committing through a leaked directory.
 
 The Mac and Windows checkouts also had OpenAI 1.54.0 with HTTPX 0.28.1. Client construction fails before the egress test reaches its assertion. For an isolated check, use the version in lct_python_backend/requirements.txt (2.16.0). Keep shared runtime upgrades separate. The original dependency mismatch remains a blocker for checks in those unrefreshed environments.
+
+## 2026-12-18 · #344 release checks and #339 overlap
+
+The previously open destination, mixed order and paused language checks
+failed in seven synthetic tests on ff002c99. The local repair adds origin
+binding, refusal-only fallback, language persistence and a size guard.
+Device pairing, playback and reconnect still require acceptance.
+The #339 desktop capture branch contains remote-slice diarization, voice
+samples, pause and resume, and local mixed WAV retrieval absent from the
+#344 capture stub. Preserve #339 separately. Integrate that work only with
+the new authenticated transport and explicit recording consent intact.

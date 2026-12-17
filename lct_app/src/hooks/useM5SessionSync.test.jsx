@@ -201,3 +201,16 @@ describe('useM5SessionSync', () => {
     expect(fetch.mock.calls).toEqual([]);
   });
 });
+
+// Test intent: oversized audio must never create a partial session, including the exact boundary + one byte.
+it('checks the M5 request size before exporting even the transcript', async () => {
+  const full = new NodeBlob([new Uint8Array(64 * 1024 * 1024)], { type: 'audio/webm' });
+  await render({ audio: { ...audio, blob: new NodeBlob([full, 'x'], { type: full.type }) } });
+  await send();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(container.textContent).toContain('64 MiB');
+  await render({ audio: { ...audio, blob: full } });
+  await send();
+  expect(fetch.mock.calls.at(-1)[1].body.size).toBe(full.size);
+  expect(container.textContent).toContain('Sent to the shared M5 Library');
+});

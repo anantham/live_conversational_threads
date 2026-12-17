@@ -62,13 +62,13 @@ describe("Sites privacy disclosure", () => {
     expect(text).toContain("Files & export");
     expect(text).toContain("Anyone with library access");
     expect(text).toContain("Signing out of the Site leaves the token in place");
-    expect(text).toContain("Testing a different allowed address can send the saved token there");
+    expect(text).toContain("Testing a different address does not send that token");
     expect(text).toContain("Removing the token");
     expect(text).toContain("including a lost reply");
     expect(text).toContain("incomplete copy");
     expect(text).toContain("SraVaani");
     expect(text).toContain("M5 Ollama");
-    expect(text).toContain("even if the previous provider already received them");
+    expect(text).toContain("including a lost reply, stops the sequence");
   });
 
   it("routes a direct /privacy visit in Sites mode without a session provider", async () => {

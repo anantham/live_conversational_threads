@@ -12437,3 +12437,35 @@ permissions, sync behavior or Calendar access. See the Sites migration board
   and verified exact text parity after whitespace normalization. This is a
   placement change only. No blanket PASS claimed. Complete high-risk PR
   review remains required before merge.
+
+## 2026-12-18 00:03 IST · #344 recipient and credential checks
+
+Owner is Codex on fix/344-bridge-routing at ff002c99. High risk for
+credentials, consent and recipient selection. Test intent
+- An uncertain reply in either order must stop map, claim and epistemic
+  generation. Explicit provider refusals may advance to approved fallback.
+- An encrypted bridge token must authenticate its saved origin. No draft,
+  changed address or other tab may forward it elsewhere.
+- A paused Malayalam session must keep its language and ask before a new
+  destination, without storing any bearer token in the recording.
+
+Evidence for the same slice
+- On ff002c99 the four focused suites had 7 failures and 102 passes.
+  On the repair all 109 passed. The adjacent run passed 439 tests across
+  18 suites. The export suite subsequently passed all 16 tests including
+  one byte above the body threshold and the exact 64 MiB control.
+- sitesProviderCredentialStore and SitesRuntimeProvider bind AES-GCM to
+  origin, refuse unbound keys and keep bridge credentials out of cloud
+  provider checks. M5BridgeSettingsCard withholds tokens on draft changes.
+  RecordedConversations resets the library and cancels pending reads.
+- SitesNewConversation resolves the same Malayalam route for new and
+  saved recordings. openRouterClient limits mixed recipient changes to
+  explicit 401, 403, 404 and 429 provider refusals. useM5SessionSync guards
+  both request sizes before posting. See ADR-074, ADR-075 and ADR-076.
+- Vite and Sites Worker builds passed. ESLint reported zero errors and
+  four hook-dependency warnings in SitesNewConversation. No production
+  device acceptance, change to the hosted draft or permission expansion.
+- Full Vitest at this revision passed 4,267 of 4,268 tests in the sandbox.
+  The sole failure was a denied loopback listen in publicDrive.test.js.
+  With loopback allowed, all 15 tests in that file passed, including the
+  redirect refusal. This was a focused rerun, not a second full run.

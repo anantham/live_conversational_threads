@@ -301,6 +301,17 @@ export default function SitesNewConversation() {
     });
   }
 
+  function m5Destination(language) {
+    if (language !== 'ml') return { m5Url: runtime?.preferences.m5TailnetUrl || '', m5Token: runtime?.keys.m5_tailnet || '' };
+    const base = runtime?.preferences.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL;
+    const m5Url = buildTalkMapSttUrl(base, { language: 'ml' });
+    if (!m5Url) {
+      setError('Check the M5 bridge address in Settings before using Malayalam transcription.');
+      return null;
+    }
+    return { m5Url, m5Token: runtime?.keys[TALKMAP_BRIDGE_CREDENTIAL_ID] || '', sttLanguage: 'ml' };
+  }
+
   function requestRecording(transcribe) {
     if (restoring || !supported || ACTIVE.has(activity?.stage) || saving || generating || (transcribe && !live)) return;
     if ((audio || transcript.finalTokens.length) && !['saved', 'readonly'].includes(archive.status.state) && !window.confirm('Start another recording? Download or save the current audio and transcript first. Starting again replaces them in this tab.')) return;
@@ -313,16 +324,11 @@ export default function SitesNewConversation() {
     const voiceProvider = transcribe ? liveVoiceProvider : null;
     const sonioxFallback = transcribe && livePlan.sonioxFallback;
     const viaM5 = voiceProvider === 'm5_tailnet';
-    const useMalayalamBridge = viaM5 && m5SttLanguage === 'ml';
-    const bridgeBase = runtime?.preferences.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL;
-    const m5Url = !viaM5 ? '' : useMalayalamBridge
-      ? (buildTalkMapSttUrl(bridgeBase, { language: 'ml' }) || '')
-      : (runtime?.preferences.m5TailnetUrl || '');
-    // The server's token travels with its address, so a token saved for another server cannot be sent here.
-    const plan = { transcribe, voiceProvider, sonioxFallback, m5Url,
-      m5Token: !viaM5 ? '' : useMalayalamBridge ? (runtime?.keys[TALKMAP_BRIDGE_CREDENTIAL_ID] || '') : (runtime?.keys.m5_tailnet || ''),
-      ...(useMalayalamBridge ? { sttLanguage: 'ml' } : {}),
-      includeVoiceSamples: viaM5 && !useMalayalamBridge && voiceIdentity.enabled };
+    const destination = viaM5 ? m5Destination(m5SttLanguage) : { m5Url: '', m5Token: '' };
+    if (!destination) return;
+    const { m5Url } = destination;
+    const plan = { transcribe, voiceProvider, sonioxFallback, ...destination,
+      includeVoiceSamples: viaM5 && !destination.sttLanguage && voiceIdentity.enabled };
     const recipients = recordingRecipients(plan);
     // Asked once per destination in this browser (recordingConsent.js). Already agreed: start now.
     const agreed = hasRecordingConsent(recipients);
@@ -351,8 +357,11 @@ export default function SitesNewConversation() {
       if (window.confirm(`Finish without words for ${savedPause.pending.length === 1 ? 'one part' : `${savedPause.pending.length} parts`}? The speech server is not available now. The audio is kept.`)) void take(() => finishSaved(null));
       return;
     }
-    const viaM5 = provider === 'm5_tailnet', m5Url = viaM5 ? runtime?.preferences.m5TailnetUrl || '' : '';
-    const plan = { transcribe: true, voiceProvider: provider, m5Url, m5Token: viaM5 ? runtime?.keys.m5_tailnet || '' : '', sonioxFallback: false, action };
+    const viaM5 = provider === 'm5_tailnet';
+    const destination = viaM5 ? m5Destination(recording.sttLanguage) : { m5Url: '', m5Token: '' };
+    if (!destination) return;
+    const { m5Url } = destination;
+    const plan = { transcribe: true, voiceProvider: provider, ...destination, sonioxFallback: false, action };
     const agreed = savedPause.recipients || [];
     const covered = candidate => recordingRecipients(candidate).every(recipient => agreed.includes(recipient) || (recipient === 'soniox:fallback' && agreed.includes('soniox')));
     const withFallback = { ...plan, sonioxFallback: action === 'resume' && viaM5 && livePlan.sonioxFallback };
@@ -504,6 +513,7 @@ export default function SitesNewConversation() {
       resetLiveChecksRef.current?.();
       setThoughtPins([]); setLocate(null); setSavedPause(null); setElsewhere(false); mapAttempts.current = 0;
       const nextRecording = { id, startedAt: Date.now(), transcribe, retention: archive.preference, recipients: recordingRecipients(plan),
+        ...(plan.sttLanguage === 'ml' ? { sttLanguage: 'ml' } : {}),
         ...(mapOrder ? { mapAnswer: { recipientSet: JSON.stringify(mapOrder.recipients), yes: mapOrder.ownKeys && readMapConsent(mapOrder.recipients) === true } } : {}) };
       claim.current?.release(archive.flush());
       keeps.current = archive.preference === 'local';

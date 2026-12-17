@@ -74,8 +74,9 @@ Check ok, the exact returned ID and the number of bytes sent.
 ```
 
 The Mac maps MP4/M4A to m4a, WebM to webm, Ogg to ogg and other types to wav.
-The request reader uses a 64 MiB body completion threshold. Do not assume
-larger uploads are complete or get a clean refusal. Keep the local recording
+The request reader uses a 64 MiB body completion threshold. Browser export
+checks both request sizes before writing. Other clients must also guard
+against premature completion of larger uploads. Keep the local recording
 and check receipts and playback. A missing session receipt precludes a blind
 POST retry. A confirmed session permits an explicit audio-only retry.
 

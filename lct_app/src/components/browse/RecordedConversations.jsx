@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Laptop, Mic, Pencil, RefreshCw, Trash2, Volume2, X } from 'lucide-react';
 import { useSitesRuntime } from '../../contexts/SitesRuntimeContext.js';
@@ -29,7 +29,22 @@ function formatDate(value) {
 
 export default function RecordedConversations() {
   const runtime = useSitesRuntime();
+  // A library row and its controls belong only to the pairing that listed it.
+  const pairing = JSON.stringify([runtime?.preferences?.talkMapBridgeUrl,
+    runtime?.catalogRecords?.[TALKMAP_BRIDGE_CREDENTIAL_ID]?.revision,
+    Boolean(runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID])]);
+  return <RecordingsForPairing key={pairing} />;
+}
+
+function RecordingsForPairing() {
+  const runtime = useSitesRuntime();
   const navigate = useNavigate();
+  const lifetime = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
   const [records, setRecords] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -58,13 +73,15 @@ export default function RecordedConversations() {
   }, [retry]);
 
   const loadM5Library = useCallback(async () => {
+    const { signal } = lifetime.current;
     setM5Status('loading');
     setM5Notice('');
     try {
       const probe = await probeTalkMapBridge({
-        url: configuredBridgeUrl,
+        url: configuredBridgeUrl, signal,
         token: bridgeToken,
       });
+      if (signal.aborted) return;
       if (!probe.ok) {
         setM5Status('offline');
         setM5Url('');
@@ -77,7 +94,8 @@ export default function RecordedConversations() {
         setM5Sessions([]);
         return;
       }
-      const rows = await listTalkMapSessions({ url: probe.url, token: bridgeToken });
+      const rows = await listTalkMapSessions({ url: probe.url, token: bridgeToken, signal });
+      if (signal.aborted) return;
       setM5Url(probe.url);
       setM5Sessions(rows);
       setM5Status('connected');
@@ -106,17 +124,19 @@ export default function RecordedConversations() {
 
   async function openM5Session(session) {
     if (!m5Url || openingId) return;
+    const { signal } = lifetime.current;
     setOpeningId(session.id);
     setError('');
     setM5Notice('');
     try {
-      const raw = await fetchTalkMapThreadsArtifact(session.id, { url: m5Url, token: bridgeToken });
+      const raw = await fetchTalkMapThreadsArtifact(session.id, { url: m5Url, token: bridgeToken, signal });
+      if (signal.aborted) return;
       const threadsBundle = validateThreadsArtifact(raw);
       let audioFile = null;
       if (session.hasAudio) {
         try {
           const fetched = await fetchTalkMapSessionAudioBlob(session.id, {
-            url: m5Url,
+            url: m5Url, signal,
             token: bridgeToken,
             title: session.title || session.id,
           });
@@ -125,6 +145,7 @@ export default function RecordedConversations() {
           // Non-fatal: still open the transcript/map even if audio fetch fails.
         }
       }
+      if (signal.aborted) return;
       navigate('/view', {
         state: {
           threadsBundle,

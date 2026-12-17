@@ -47,6 +47,8 @@ export default function M5BridgeSettingsCard({ onOllamaModels }) {
 
   const savedUrl = preferences.talkMapBridgeUrl || '';
   const shownUrl = urlDraft ?? (savedUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL);
+  const savedOrigin = normalizeTalkMapBridgeUrl(savedUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL);
+  const draftMatches = savedOrigin && normalizeTalkMapBridgeUrl(shownUrl.trim() || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL) === savedOrigin;
   const savedToken = keys[TALKMAP_BRIDGE_CREDENTIAL_ID] || '';
 
   useEffect(() => {
@@ -54,10 +56,15 @@ export default function M5BridgeSettingsCard({ onOllamaModels }) {
     setProbe({ testing: false, result: null, llm: null, stt: null });
   }, [savedUrl, savedToken]);
 
+  useEffect(() => {
+    setTokenDraft('');
+    setTokenFeedback('');
+  }, [savedOrigin]);
+
   async function handleSaveToken(event) {
     event.preventDefault();
     const trimmed = tokenDraft.trim();
-    if (!validPersonalKey(trimmed) || tokenWorking) return;
+    if (!draftMatches || !validPersonalKey(trimmed) || tokenWorking) return;
     setTokenWorking(true);
     setTokenFeedback('');
     try {
@@ -100,9 +107,10 @@ export default function M5BridgeSettingsCard({ onOllamaModels }) {
     }
     const run = ++probeRun.current;
     setProbe({ testing: true, result: null, llm: null, stt: null });
+    const token = endpoint === savedOrigin ? savedToken : '';
     const result = await probeTalkMapBridge({
       url: endpoint,
-      token: savedToken,
+      token,
       fallbackToLocal: false,
     });
     if (run !== probeRun.current) return;
@@ -110,8 +118,8 @@ export default function M5BridgeSettingsCard({ onOllamaModels }) {
     let stt = null;
     if (result.ok && result.authenticated) {
       [llm, stt] = await Promise.all([
-        fetchTalkMapLlmModels({ url: result.url, token: savedToken }),
-        fetchTalkMapSttStatus({ url: result.url, token: savedToken }),
+        fetchTalkMapLlmModels({ url: result.url, token }),
+        fetchTalkMapSttStatus({ url: result.url, token }),
       ]);
       if (run !== probeRun.current) return;
       if (llm?.ok && Array.isArray(llm.models)) {
@@ -247,7 +255,7 @@ export default function M5BridgeSettingsCard({ onOllamaModels }) {
               <button
                 type="submit"
                 className={button}
-                disabled={!credentialsReady || tokenWorking || !validPersonalKey(tokenDraft.trim()) || tokenDraft.trim() === savedToken}
+                disabled={!draftMatches || !credentialsReady || tokenWorking || !validPersonalKey(tokenDraft.trim()) || tokenDraft.trim() === savedToken}
               >
                 Save token
               </button>

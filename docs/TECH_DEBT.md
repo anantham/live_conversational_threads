@@ -628,3 +628,12 @@ The Sites milestone board, issue list and work log retain long historical
 records. Preserve their links and chronology. If navigation becomes difficult,
 split completed periods into dated archives with a short current index. Keep
 duplicate ADR numbers disambiguated by filename, including both ADR-071 records.
+
+## 2026-12-18 · #344 routing
+
+SitesNewConversation.jsx (923 lines) mixes consent, saved sessions and
+recording control. Extract the saved and new recording destination plans
+together. openRouterClient.js (604 lines) should delegate provider sequencing
+for all tasks to a common implementation. RecordedConversations.jsx
+(397 lines) can split local rows from the paired library and its request
+lifetime. Keep explicit export independent from local storage and recording.

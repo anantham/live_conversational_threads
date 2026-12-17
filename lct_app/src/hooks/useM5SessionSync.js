@@ -31,6 +31,8 @@ async function wholeAudio(audio, signal) {
   return joined.cutShort ? null : joined.blob;
 }
 
+// TalkMap SiteSyncService considers a request complete at this many body bytes.
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const idle = { state: 'idle', message: '' };
 
 /** A one-time export. Credentials, recording consent and map consent never trigger it. */
@@ -70,13 +72,17 @@ export function useM5SessionSync({ recording, stage, quiet = false, bundle, audi
       if (!blob?.size) throw new Error(failure);
       if (controller.signal.aborted) return;
 
+      const payload = previous?.remoteId ? null : buildSyncPayload(recording, bundle);
+      if (blob.size > MAX_BODY_BYTES || (payload && new Blob([JSON.stringify(payload)]).size > MAX_BODY_BYTES)) {
+        failure = 'The audio or recording details exceed the M5 limit of 64 MiB per request. Nothing was sent. Download your files instead.';
+        throw new Error(failure);
+      }
       failure = 'The M5 did not confirm the connection. Check Tailscale and the bridge token. No recording was sent.';
       const probe = await probeTalkMapBridge({ ...options, fallbackToLocal: false });
       if (controller.signal.aborted) return;
       if (!probe.ok || !probe.authenticated || probe.url !== origin) throw new Error(failure);
       let remoteId = previous?.remoteId;
       if (!remoteId) {
-        const payload = buildSyncPayload(recording, bundle);
         failure = 'The M5 did not confirm the session. A copy may already exist. Check the shared library.';
         exportsByKey.current.set(key, { state: 'uncertain', message: failure });
         const saved = await saveSessionToTalkMapBridge(payload, options);

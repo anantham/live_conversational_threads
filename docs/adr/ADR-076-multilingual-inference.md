@@ -43,3 +43,11 @@ credential in [SitesNewConversation](../../lct_app/src/pages/SitesNewConversatio
 Do not assume the original language survives a reload. Verify destination,
 consent and actual transcription before relying on that path. See the
 [resume decision](2026-11-30-pause-on-leave-and-resume.md) and [iPad guide](../IPAD_SETUP.md).
+
+## 2026-12-18 amendment · Consent on retries
+
+Mixed map orders now advance only after explicit provider refusals with
+HTTP 401, 403, 404 or 429. A timeout, malformed response or lost reply
+stops the order. This applies to maps, epistemic extraction and claim checks.
+Save the Malayalam selection with a new recording. Resolve the current
+bridge on reopen, ask before a new destination, and never archive the token.

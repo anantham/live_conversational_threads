@@ -183,6 +183,7 @@ function failure(status, payload) {
   const error = new Error(code ? generationFailures[code] + detail + providerDiagnosticDetail(payload) : messages[status] || uncertain);
   error.status = status;
   if (code) error.code = code;
+  if (code === 'provider_refused') error.upstreamStatus = payload.upstream_status;
   // The Worker's own word that the call was not admitted, so no provider was asked (see isAdmissionRefusal).
   if (status === 429 && payload.code === 'attempt_limit') error.code = payload.code;
   // Lets the windowed pipeline split a window whose map was cut off at the output cap.
@@ -397,6 +398,13 @@ async function readClientEventStream(response, signal, onEvent) {
   return completedPayload;
 }
 
+// Same provider-switch rule as the Worker. A dropped response is not a refusal.
+function canAdvanceRecipient(error, signal) {
+  if (signal?.aborted || error?.code !== 'provider_refused') return false;
+  const status = error.status === 502 ? error.upstreamStatus : error.status;
+  return [401, 403, 404, 429].includes(status);
+}
+
 /**
  * context.conversationId files this call in the local cost ledger under its conversation when the source is
  * only part of one (a detail segment carries its own id). It is never sent: the body copies only task,
@@ -425,7 +433,7 @@ export async function generateOrderedRecordingMap(source, signal, routes, guidan
       }
       return await generateCloudOrderedRecordingMap(source, signal, segment.routes, guidance, context);
     } catch (err) {
-      if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      if (!canAdvanceRecipient(err, signal)) throw err;
       lastError = err;
     }
   }
@@ -538,7 +546,7 @@ export async function extractEpistemicMap(source, signal, routes, nodes) {
           return { epistemic: res.epistemic, backend: res.backend, model: res.model, ...(res.usage ? { usage: res.usage } : {}), droppedRanges: 0, unknownNodes: 0, malformed: 0, attempts: res.attempts };
         }
         return await extractEpistemicMap(source, signal, [r], nodes);
-      } catch (err) { if (err?.name === 'AbortError' || signal?.aborted) throw err; lastErr = err; }
+      } catch (err) { if (!canAdvanceRecipient(err, signal)) throw err; lastErr = err; }
     }
     throw lastErr || new Error('Epistemic analysis failed.');
   }
@@ -576,7 +584,7 @@ export async function verifyFactualClaim(claim, signal, routes, { conversationId
           return { factCheck: res.factCheck, backend: res.backend, model: res.model, ...(res.usage ? { usage: res.usage } : {}), attempts: res.attempts };
         }
         return await verifyFactualClaim(claim, signal, [r], { conversationId });
-      } catch (err) { if (err?.name === 'AbortError' || signal?.aborted) throw err; lastErr = err; }
+      } catch (err) { if (!canAdvanceRecipient(err, signal)) throw err; lastErr = err; }
     }
     throw lastErr || new Error('Fact check failed.');
   }

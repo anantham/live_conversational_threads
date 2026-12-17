@@ -44,3 +44,11 @@ Test a valid origin, wrong tailnet, disallowed preview, token refusal, network
 loss and credential removal. Before release review the shared token’s scope
 and behavior when the address changes. See the [contract](../TALKMAP_BRIDGE_API.md)
 and [tablet checklist](../IPAD_SETUP.md). No new permissions are granted by this record.
+
+## 2026-12-18 amendment · Bind tokens to their destination
+
+The original unbound slot above is superseded. Authenticate the normalized
+origin alongside the credential ID with AES-GCM. The runtime exposes the
+token only at that origin. Older unbound keys require explicit re-entry.
+The slot stores one pairing. Replacing it changes the active credential.
+Changing the address clears the old library view and pending reads.
