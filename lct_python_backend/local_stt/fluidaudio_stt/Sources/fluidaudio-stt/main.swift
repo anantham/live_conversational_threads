@@ -335,9 +335,11 @@ actor TranscriptionService {
         self.manager = manager
     }
 
-    func transcribe(url: URL) async throws -> ASRResult {
+    /// Also returns when the call got its turn: the actor runs one transcription at a time.
+    func transcribe(url: URL) async throws -> (result: ASRResult, began: Date) {
+        let began = Date()
         var state = try TdtDecoderState()
-        return try await manager.transcribe(url, decoderState: &state)
+        return (try await manager.transcribe(url, decoderState: &state), began)
     }
 }
 
@@ -494,6 +496,41 @@ final class ResultBox<T>: @unchecked Sendable {
     func get() -> Result<T, Error>? { lock.lock(); defer { lock.unlock() }; return value }
 }
 
+// MARK: - Request timing
+
+/// Requests in progress, and when the last one finished. Each transcription logs both, so a slow
+/// reply says whether it waited behind others, came after a long idle, or was slow on its own.
+final class RequestLoad: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inflight = 0
+    private var lastFinished: Date?
+
+    /// Requests now in progress including this one, and seconds since the previous one finished.
+    func begin() -> (inflight: Int, idleSeconds: Double?) {
+        lock.lock(); defer { lock.unlock() }
+        inflight += 1
+        return (inflight, lastFinished.map { Date().timeIntervalSince($0) })
+    }
+
+    func end() {
+        lock.lock(); defer { lock.unlock() }
+        inflight -= 1
+        lastFinished = Date()
+    }
+}
+
+let requestLoad = RequestLoad()
+
+/// The caller's X-Request-ID, for the log only: letters, digits, '-' and '_', at most 64.
+func loggableRequestID(_ header: String?) -> String {
+    guard let header, !header.isEmpty, header.count <= 64,
+          header.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" || $0 == "_" })
+    else { return "-" }
+    return header
+}
+
+func seconds(_ value: Double) -> String { String(format: "%.2f", value) }
+
 // MARK: - HTTP responses
 
 func jsonResponse(_ code: Int, _ reason: String, _ obj: Any) -> HttpResponse {
@@ -617,6 +654,9 @@ server["/health"] = withCORS { request in
 
 server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let reqStart = Date()
+    let requestID = loggableRequestID(request.headers["x-request-id"])
+    let load = requestLoad.begin()
+    defer { requestLoad.end() }
 
     let parts = request.parseMultiPartFormData()
     guard let filePart = parts.first(where: { $0.name == "file" }), !filePart.body.isEmpty else {
@@ -765,7 +805,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         log("transcribe: failed to write temp file: \(error)")
         return jsonResponse(500, "Internal Server Error", ["error": "failed to buffer upload"])
     }
-    log("transcribe: \(uploadName) bytes=\(filePart.body.count) diarize=\(diarizeRequested) live_slice=\(liveSlice) stored as \(rawURL.lastPathComponent)")
+    log("transcribe: \(uploadName) req=\(requestID) bytes=\(filePart.body.count) diarize=\(diarizeRequested) live_slice=\(liveSlice) "
+        + "inflight=\(load.inflight) idle=\(load.idleSeconds.map { seconds($0) + "s" } ?? "first") stored as \(rawURL.lastPathComponent)")
 
     // CoreAudio first; ffmpeg for what CoreAudio cannot open (WebM/Opus from Chrome's MediaRecorder) or opens
     // without finding samples (a FLAC written to a pipe, Opus in MP4). An upload neither can turn into audio is
@@ -823,6 +864,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     // request concurrently. Text requests always run Parakeet as a fallback
     // when the live-text server is busy, down or returns nothing.
     let asrBox = ResultBox<ASRResult>()
+    let prepared = Date()
+    // Seconds the transcription waited for its turn, then ran.
+    let asrTiming = ResultBox<(wait: Double, run: Double)>()
     let diarBox = ResultBox<DiarizerService.Output?>()
     let sortformerBox = ResultBox<SortformerLiveDiarizer.Response>()
     let sem = DispatchSemaphore(value: 0)
@@ -832,7 +876,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         Task {
             defer { sem.signal() }
             do {
-                let result = try await service.transcribe(url: tmpURL)
+                let asked = Date()
+                let (result, began) = try await service.transcribe(url: tmpURL)
+                asrTiming.set(.success((began.timeIntervalSince(asked), Date().timeIntervalSince(began))))
                 asrBox.set(.success(result))
             } catch {
                 asrBox.set(.failure(error))
@@ -1063,7 +1109,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                 body["_text_timed_pieces"] = NSNull()
             }
         }
-        log("transcribe: ok chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0) text=\(transcript.engine)")
+        let asr = (try? asrTiming.get()?.get()).map { " asr_wait=\(seconds($0.wait))s asr=\(seconds($0.run))s" } ?? ""
+        log("transcribe: ok req=\(requestID) prep=\(seconds(prepared.timeIntervalSince(reqStart)))s\(asr) chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0) text=\(transcript.engine)")
         return jsonResponse(200, "OK", body)
     }
 }
