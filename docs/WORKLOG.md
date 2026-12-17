@@ -1,3 +1,73 @@
+## 2026-12-18 04:30 IST · mlx-stt bounded windows: golden results (owner decision needed on DER)
+
+Claude (agent), `feat/mlx-stt-bounded-windows`. Golden harness `local_stt/golden/golden.py`, two synthetic `say`
+corpora in `tmp/golden/` (gitignored): conv60 = 59.6 min, 4 voices, 383 turns, 9,167 words; conv45 = 47.0 min,
+5 voices, 272 turns, 6,980 words. Old = `origin/main` server.py, new = this branch, each a fresh process on
+port 5199 with the deployed venv, one diarized word-timestamp request. DER uses Whisper segments with their
+speaker (collar 0.25 s); WER uses an anchored word alignment (same scorer for both).
+
+| corpus | WER old -> new | DER old -> new | speakers (ref) old -> new | peak footprint old -> new | wall old -> new |
+|---|---|---|---|---|---|
+| conv60 | 7.03 -> 7.16 % | 12.65 -> 18.09 % | (4) 6 -> 4 | 14.70 -> 8.82 GiB | 332 -> 277 s |
+| conv45 | 8.45 -> 9.00 % | 11.71 -> 11.37 % | (5) 9 -> 5 | 13.95 -> 9.07 GiB | 164 -> 166 s |
+| 5 min (one window) | identical | identical | identical | 9.26 -> 8.26 GiB | - |
+
+- Timestamp drift old vs new (matched words: 9,104 and 6,824): median |d| 0.004 s, p99 0.30 s, slope -0.0005 and
+  +0.004 s/h. Max 6.1/5.9 s comes from alignment artifacts; 2 of 9,104 matched words differ by more than 1 s.
+- First linking version (all local speakers clustered as equals) gave conv60 DER 27.3 % and 7 speakers. Diagnosis
+  with per-window dumps: a 15 s fragment closer to window 0's voice took that voice's slot, and the cannot-link
+  kept the real turns out (one voice, two speakers). Fixed by clustering speakers with >= 30 s first and attaching
+  fragments afterwards; offline that equals oracle linking (turn DER 9.50 % vs oracle 9.50 %).
+- The remaining conv60 gap is inside window 0: pyannote merged Samantha and Karen (587 s, 54/46 %) on 20 minutes
+  of audio, which it separated on the whole hour. 30-minute windows did not help (conv60 DER 20.9 %, conv45 10.8 %;
+  peak 10.1 / 11.7 GiB).
+- The torch MPS tripwire at 8 GiB failed diarization of 30-minute windows: torch counts MLX's Metal memory as
+  "other allocations" (3.05 + 4.89 GiB). Raised the default to 16 GiB.
+- Gate result: memory target met (peak flat at ~8.3-9.1 GiB from 5 to 60 min; old grows to 14.7). WER within
+  0.5 pp on conv60, +0.55 pp on conv45. DER within 2 pp on conv45, +5.4 pp on conv60. Needs an owner decision.
+- Tests: 369 passed, 1 skipped (local_stt). 13 of 13 mutants of the windowing/stitching logic killed.
+
+## 2026-12-18 01:40 IST · mlx-stt bounded windows: implementation plan
+
+Claude (agent) on `feat/mlx-stt-bounded-windows` from `16d0521d`. Implements
+`docs/adr/2026-12-18-mlx-stt-bounded-windows.md` (PR #346), approved by the owner on 2026-12-18 with 20-minute
+windows, an ~8 GiB extra peak per request, and cross-window speaker linking with the existing ECAPA voice
+embeddings. Risk: medium-high (transcription accuracy). A peer is adding memory counters and the idle recycle to
+the same server in `feat/mlx-stt-memory-recycle`; this branch stays inside the processing pipeline and does not
+touch `/health` or the per-request cache release.
+
+Whole-file copies today (`server.py` at `16d0521d`): `file.read()` (L650); VAD f32 decode + `torch` copy + `torch.cat`
+of speech (L357-360, L473, L492); Whisper s16 decode -> MLX f32 (L368) and mlx-whisper's whole-file log-mel;
+diarization f32 decode + `torch` copy and pyannote's whole-file clustering (L739-740); ECAPA s16 decode (L560).
+
+Hypotheses: H1 the per-request peak is dominated by those copies plus pyannote's whole-file clustering, so windows
+remove the length dependence (prediction: fresh-process peak footprint for 60 min drops and stops growing with
+length). H2 windows cost little Whisper quality because `condition_on_previous_text=False` (prediction: WER delta
+below 0.5 pp). H3 cross-window linking is the main accuracy risk (prediction: DER delta within 2 pp).
+
+Design:
+1. The upload is streamed to its temp file. `_decode_samples` runs ffmpeg once per format to a file next to it and
+   returns a read-only `numpy.memmap` (pages are file-backed and evictable). A request object decodes s16 and f32
+   lazily, at most once each, and the request's `finally` deletes them.
+2. VAD: silero over 10-min slices with 1 s overlap, regions merged by union; levels from chunked float64 RMS.
+3. Whisper: windows of 20 min (`MLX_STT_WINDOW_SECONDS`), each cut at the midpoint of the VAD silence gap nearest
+   the target within +-60 s, else at the quietest 100 ms frame in that range (no overlap, so no seam de-duplication;
+   a deviation from the ADR's 2 s overlap fallback). The language detected in window 1 is pinned for later windows,
+   as mlx-whisper does for a whole file. Timestamps and words are offset by the window start; ids renumbered.
+4. Diarization: pyannote per 20-min window with 30 s overlap. One ECAPA vector per (window, local speaker) from up
+   to 60 s of its longest exclusive turns, read from the s16 memmap. Average-linkage agglomerative clustering on
+   cosine distance with a cannot-link between speakers of the same window gives global labels. Turns are cut at the
+   overlap midpoint. Overlap co-occurrence is an independent check (disagreements counted and logged) and labels
+   speakers that have no vector. Labels are `SPEAKER_NN` by first appearance.
+5. Recordings up to window + 5 min (25 min) run as one window, which is today's path unchanged.
+6. Tripwires at startup: `mx.set_memory_limit`, `mx.set_cache_limit`, `torch.mps.set_per_process_memory_fraction`
+   (names verified in the installed mlx 0.31.2 / torch 2.12.0), env-configurable.
+7. Pure planning and stitching live in `local_stt/windowing.py` and `local_stt/stitching.py`.
+
+Correctness gate: `local_stt/golden/` synthesizes 60 min of multi-voice `say` speech into `tmp/` with known turns,
+runs the old (`origin/main`) and new server on a spare port with the deployed venv, and scores WER, DER, timestamp
+drift and fresh-process peak footprint.
+
 ## 2026-12-14 22:00 IST · ADR-058 independent voice qualification on M5
 
 Codex owns the service integration on `release/m5-voice-review` from
