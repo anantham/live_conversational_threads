@@ -12501,3 +12501,25 @@ was 206215 bytes, SHA-256
 - On this Mac the 5449 Serve route pointed to 127.0.0.1:8789, which
   refused connections. Remote health and both preflights returned 502.
   This blocks live validation until TalkMap serves the bridge again.
+
+## 2026-12-18 00:20 IST · #344 review and local acceptance
+
+Code head 45b72bb5f0c58f372e827c49b8b47e0230ca10e9. Grok 4.6 reported
+grok-4.6-build and APPROVED the scoped follow-up. Both prior findings
+closed. The CLI logged two hook loader warnings. The follow-up contained
+the code and test diff from 984d0c5e and relevant caller excerpts only.
+18969 bytes, SHA-256
+c792a8fffb3e043030fc5e5cd0e72ad56e0093996545a9777733c443fef7ae5d.
+
+The combined Vitest run passed 4271 of 4271 tests across 299 files with
+loopback allowed. The Site client and server build passed. The simulated
+Chromium tablet check on the rebuilt app included Browse and saw only the
+unauthenticated health probe to the selected locked bridge after switching
+hosts. The earlier 119-case Chromium run predates the library correction.
+No private recording, real token or physical iPad participated in these tests.
+
+Public draft #344 remains at ff002c99. Publication, hosted checks,
+restoring the Mac listener, Site release and device acceptance remain.
+Production reported 24eb1e72 during this check. The next device evidence
+is a healthy bridge, an accepted Site origin and a refused unrelated origin
+before testing playback with disposable audio.
