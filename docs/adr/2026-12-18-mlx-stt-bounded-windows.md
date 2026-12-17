@@ -1,7 +1,7 @@
 # mlx-stt processes long recordings in bounded windows
 
 - **Date:** 2026-12-18 (evidence from 2026-12-17)
-- **Status:** Proposed. Nothing is implemented. On 2026-12-17 the owner asked for this: "write an ADR so we
+- **Status:** Accepted on 2026-12-18 with the owner's parameters (see the amendment at the end). Originally: Proposed. Nothing is implemented. On 2026-12-17 the owner asked for this: "write an ADR so we
   can process long files in pieces so memory isn't hogged by large processes". The record is accepted when the
   owner approves it and its PR merges. The code change follows as its own PR with the tests below.
 - **Group:** integration / local speech
@@ -180,3 +180,17 @@ then Option G.
 2. Global speaker linking with ECAPA (the IndrasNet space, proposed), or pyannote's own WeSpeaker embeddings?
 3. Peak target: 8 GiB transient (proposed, fits ADR A's budget). Tighter or looser?
 4. Should the golden corpus (synthetic + AMI) live in this repo as generated fixtures, or be generated in CI?
+
+## Amendment 2026-12-18: accepted with the owner's parameters
+
+On 2026-12-18 the owner approved this decision ("yes to all") and answered the open questions:
+
+1. Window length: **20 minutes** (`MLX_STT_WINDOW_SECONDS=1200`).
+2. Speakers are linked across windows with the **existing ECAPA voice embeddings** (the IndrasNet space), not
+   pyannote's WeSpeaker vectors.
+3. Peak target: **about 8 GiB extra per request** above the steady state.
+4. The golden corpus is generated on demand into the gitignored `tmp/` (synthetic `say` speech), not stored.
+
+The implementation is a separate PR (`feat/mlx-stt-bounded-windows`). Its golden results, including any quality
+gate it misses, are recorded in that PR and in `docs/WORKLOG.md`; a missed gate goes back to the owner rather
+than changing this record silently.
