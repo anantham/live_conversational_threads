@@ -78,3 +78,4 @@ Last updated: 2026-09-01 (stable per-user runtime data in ADR-068)
 | [2026-11-30](2026-11-30-file-imports-without-soniox.md) | Imported audio files never go to Soniox, and may be up to 4 hours long | 2026-11-30 | Proposed |
 | [2026-11-30](2026-11-30-pause-on-leave-and-resume.md) | Leaving a recording pauses it, and the same address resumes it | 2026-11-30 | Proposed |
 | [2026-12-01](2026-12-01-reopen-keeps-edited-copy.md) | Opening a map again never replaces an edited copy without asking | 2026-12-01 | Proposed |
+| [2026-12-18](2026-12-18-mlx-stt-bounded-windows.md) | mlx-stt processes long recordings in bounded windows | 2026-12-18 | Accepted |
