@@ -79,7 +79,8 @@ def plan_cut_windows(
             cut = float(fallback(lo, hi))
         else:
             cut = target
-        cut = min(max(cut, start + 1.0), total_s)  # always progress
+        # always progress by at least half a window, whatever the tolerance
+        cut = min(max(cut, start + max(1.0, target_s / 2.0)), total_s)
         windows.append((start, cut))
         start = cut
     windows.append((start, total_s))

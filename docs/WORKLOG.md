@@ -1,3 +1,14 @@
+## 2026-12-18 05:40 IST · mlx-stt bounded windows: independent review fixes
+
+Grok (xAI, read-only, packet = code/tests/docs diff only) returned REQUEST CHANGES with 9 findings; all fixed:
+overlap placement is order-independent and leftover fragments are clustered among themselves (a quiet guest
+stays one speaker); short-turn speakers get vectors from joined turns and a missing duration counts as 0;
+regular turns are used when exclusive speech is empty; ffmpeg ENOSPC vs damaged file are told apart without a
+free-space guess; spans are clamped; one window returns mlx-whisper's own dict and later windows clamp times;
+recordings up to 25 min are one VAD slice; decode files are created 0600 with O_EXCL|O_NOFOLLOW; window cuts
+advance at least half a window. 12 new tests, all failing on the reviewed code; 16 of 16 mutants killed.
+Golden rerun after the fixes: unchanged quality (conv60 DER 18.09 %, conv45 11.37 %), 5-min clip identical to old.
+
 ## 2026-12-18 04:30 IST · mlx-stt bounded windows: golden results (owner decision needed on DER)
 
 Claude (agent), `feat/mlx-stt-bounded-windows`. Golden harness `local_stt/golden/golden.py`, two synthetic `say`

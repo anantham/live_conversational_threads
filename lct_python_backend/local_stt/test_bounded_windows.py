@@ -169,9 +169,33 @@ def test_a_fragment_does_not_keep_a_voice_out_of_its_own_cluster():
 def test_a_fragment_far_from_every_voice_stays_its_own_speaker():
     rng = np.random.default_rng(6)
     a, b = rng.standard_normal(192), rng.standard_normal(192)
-    got = stitching.link_speakers({(0, "A"): a, (1, "A2"): a, (1, "tiny"): b},
-                                  0.6, {(0, "A"): 100.0, (1, "A2"): 90.0, (1, "tiny"): 3.0}, min_major_s=30.0)
+    vectors = {(0, "A"): a, (1, "A2"): a, (1, "tiny"): b}
+    placed = stitching.link_speakers(vectors, 0.6, {(0, "A"): 100.0, (1, "A2"): 90.0, (1, "tiny"): 3.0}, min_major_s=30.0)
+    assert (1, "tiny") not in placed
+    got, _ = stitching.resolve_labels(vectors, placed, {}, vectors, 0.6)
     assert got[(0, "A")] == got[(1, "A2")] != got[(1, "tiny")]
+
+
+def test_a_quiet_guest_in_every_window_stays_one_speaker():
+    # Under 30 s per window and far from the host: still one speaker across three windows.
+    rng = np.random.default_rng(8)
+    host, guest = rng.standard_normal(192), rng.standard_normal(192)
+    vectors = {(w, k): (host if k == "H" else guest) + 0.05 * rng.standard_normal(192) for w in range(3) for k in "HG"}
+    durations = {k: (500.0 if k[1] == "H" else 12.0) for k in vectors}
+    placed = stitching.link_speakers(vectors, 0.6, durations, min_major_s=30.0)
+    got, _ = stitching.resolve_labels(vectors, placed, {}, vectors, 0.6)
+    assert len({got[(w, "G")] for w in range(3)}) == 1 and got[(0, "G")] != got[(0, "H")]
+
+
+def test_overlap_placement_does_not_depend_on_pair_order():
+    # A and R have no vector; B is placed. Overlap: A-R (listed first) and B-R. Before the fix
+    # A-R was skipped (both unplaced), then B placed R, and A ended up a speaker of its own.
+    pairs = {0: [("A", "R", 5.0), ("B", "R", 3.0)]}
+    got, stats = stitching.resolve_labels([(0, "A"), (0, "B"), (1, "R")], {(0, "B"): 1}, pairs)
+    assert got[(0, "A")] == got[(1, "R")] == 1 and stats["unlinked"] == 0
+    # two unplaced partners with nothing placed share one new speaker
+    got, _ = stitching.resolve_labels([(0, "A"), (1, "R"), (1, "Q")], {}, {0: [("A", "R", 5.0)]})
+    assert got[(0, "A")] == got[(1, "R")] != got[(1, "Q")]
 
 
 def test_a_speaker_absent_from_the_overlap_is_still_linked_by_voice():
@@ -208,6 +232,116 @@ def test_segments_take_the_speaker_they_overlap_most():
     segs, labels = stitching.assign_speakers([{"start": 9.0, "end": 12.0}, {"start": 20, "end": 21}],
                                              [(0.0, 10.0, "S0"), (10.0, 15.0, "S1")])
     assert [s["speaker"] for s in segs] == ["S1", None] and labels == ["S0", "S1"]
+
+
+def _ramp_embed(clip):
+    return np.array([1.0, float(np.mean(clip)), float(clip.size)])
+
+
+def test_a_speaker_of_short_turns_still_gets_a_voice():
+    samples = (np.ones(60 * SR) * 1000).astype(np.int16)
+    turns = [(float(t), t + 0.8, "fast") for t in range(0, 20, 2)]
+    got = long_audio.speaker_vectors(0, turns, samples, lambda c: [1.0, float(c.size)])
+    assert (0, "fast") in got
+    assert long_audio.speaker_vectors(0, [(0.0, 0.5, "tiny")], samples, lambda c: [1.0]) == {}
+
+
+def test_a_turn_starting_just_before_zero_reads_the_start_of_the_recording():
+    samples = np.concatenate([np.full(12 * SR, 1000, np.int16), np.full(48 * SR, -1000, np.int16)])
+    seen = []
+    long_audio.speaker_vectors(0, [(-0.001, 12.0, "A")], samples, lambda c: seen.append(c) or [1.0, 0.0])
+    assert len(seen) == 1 and seen[0].size == 12 * SR and np.all(seen[0] > 0)
+
+
+def test_exclusive_speech_missing_falls_back_to_the_regular_turns():
+    samples_s16 = np.full(400 * SR, 1000, np.int16)
+    samples_f32 = samples_s16.astype(np.float32) / 32768.0
+
+    def run(window):
+        regular = _Annotation([(0.0, 60.0, "A"), (60.0, 100.0, "B")])
+        return types.SimpleNamespace(speaker_diarization=regular, exclusive_speaker_diarization=_Annotation([]))
+
+    embedded = []
+    turns, speakers, info = long_audio.diarize_windows(
+        run, samples_f32, samples_s16, lambda c: embedded.append(c.size) or [1.0, 0.0], [(0.0, 215.0), (200.0, 400.0)], 0.6)
+    assert embedded, "no voice vector was made"
+    assert info["unlinked"] == 0
+
+
+def test_one_window_returns_whispers_own_answer():
+    raw = {"text": " Hello there.", "language": "en", "segments": [{"start": -0.02, "end": 1.0, "text": " Hello"}],
+           "extra": 1}
+    got = long_audio.transcribe_windows(lambda a, **k: raw, lambda s: s, np.zeros(10 * SR, np.int16), [(0.0, 10.0)], {})
+    assert got is raw
+
+
+def test_a_window_word_before_its_start_stays_inside_its_window():
+    second = {"text": "x", "segments": [{"start": -0.2, "end": 1.0, "text": "x",
+                                         "words": [{"word": "x", "start": -0.2, "end": 0.4}]},
+                                        {"start": 9.0, "end": 10.7, "text": "y"}]}
+    clamped = stitching.clamp_times(second, 10.0)
+    out = stitching.stitch_transcripts([(0.0, {"text": "a", "segments": []}), (100.0, clamped)])
+    assert out["segments"][0]["start"] == 100.0 and out["segments"][0]["words"][0]["start"] == 100.0
+    assert out["segments"][1]["end"] == 110.0
+
+
+def test_cuts_always_advance_even_when_tolerance_reaches_back_to_the_start():
+    windows = windowing.plan_cut_windows(1000.0, 60, 60, 20, gaps=[(0.0, 0.4)])
+    assert all(b - a >= 30 for a, b in windows[:-1]) and len(windows) <= 34
+
+
+def test_a_recording_that_is_one_window_is_one_vad_slice(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setitem(sys.modules, "silero_vad", types.SimpleNamespace(
+        get_speech_timestamps=lambda wav, *a, **k: calls.append(wav.numel()) or [{"start": 0, "end": 8000}]))
+    monkeypatch.setattr(server, "_get_vad", lambda: object())
+    monkeypatch.setattr(server, "WINDOW_SECONDS", 60.0)
+    monkeypatch.setattr(server, "WINDOW_TAIL_SECONDS", 20.0)
+    monkeypatch.setattr(server, "VAD_SLICE_SECONDS", 30.0)
+    for seconds, slices in ((75, 1), (100, 4)):
+        path = tmp_path / f"{seconds}.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SR)
+            w.writeframes(np.full(seconds * SR, 500, np.int16).tobytes())
+        audio = server._UploadAudio(str(path))
+        calls.clear()
+        server._vad_analyze(audio)
+        audio.remove_decodes()
+        assert len(calls) == slices
+
+
+def test_the_decodes_are_owner_only(tmp_path):
+    path = tmp_path / "a.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(np.zeros(SR, np.int16).tobytes())
+    for fmt in ("s16le", "f32le"):
+        server._decode_samples(str(path), fmt)
+        assert os.stat(f"{path}.{fmt}").st_mode & 0o777 == 0o600
+
+
+def _stand_in_ffmpeg(tmp_path, monkeypatch, script):
+    folder = tmp_path / "bin"
+    folder.mkdir(exist_ok=True)
+    (folder / "ffmpeg").write_text("#!/bin/sh\n" + script)
+    (folder / "ffmpeg").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+
+
+def test_a_full_disk_is_this_servers_trouble_and_a_bad_file_is_still_the_files(tmp_path, monkeypatch):
+    (tmp_path / "a.wav").write_bytes(b"RIFF....")
+    _stand_in_ffmpeg(tmp_path, monkeypatch, "echo 'av_interleaved_write_frame(): No space left on device' >&2; exit 1\n")
+    with pytest.raises(server.DecoderUnavailable):
+        server._decode_samples(str(tmp_path / "a.wav"), "s16le")
+    _stand_in_ffmpeg(tmp_path, monkeypatch, "echo 'Invalid data found' >&2; exit 1\n")
+    monkeypatch.setattr(server.shutil, "disk_usage", lambda _p: types.SimpleNamespace(free=1024))
+    with pytest.raises(server.UndecodableUpload):  # a damaged upload on a tight disk is still damaged
+        server._decode_samples(str(tmp_path / "a.wav"), "s16le")
+    assert sorted(os.listdir(tmp_path)) == ["a.wav", "bin"]
 
 
 # --- 4. through the endpoint ---------------------------------------------------------------

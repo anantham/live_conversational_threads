@@ -325,6 +325,9 @@ def _decode_samples(path: str, sample_format: str):
     try:
         try:
             budget = _decode_budget(os.path.getsize(path))
+            # The decode is the whole recording: owner-only like the upload, and never through a
+            # link planted at its name (ffmpeg's -y then truncates this file in place).
+            os.close(os.open(out_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
             decoded = subprocess.run(
                 ["ffmpeg", "-nostdin", "-y", "-v", "fatal",
                  "-protocol_whitelist", "file", "-format_whitelist", ",".join(UPLOAD_DEMUXERS), "-i", path,
@@ -373,8 +376,11 @@ def _check_decode(decoded, out_path: str) -> None:
     if decoded.returncode != 0:
         # The decoded samples now go to disk, so a full disk also ends ffmpeg early. That is
         # this server's trouble, not a fact about the file.
+        # Only when ffmpeg says so, or when it had written samples and the disk is now nearly
+        # full: a damaged upload on a tight disk is still a fact about the file.
         free = shutil.disk_usage(os.path.dirname(out_path) or ".").free
-        if free < DECODE_MIN_FREE_BYTES:
+        wrote = os.path.exists(out_path) and os.path.getsize(out_path) > 0
+        if b"No space left on device" in (decoded.stderr or b"") or (wrote and free < DECODE_MIN_FREE_BYTES):
             raise DecoderUnavailable(f"the decoded audio could not be stored ({free} bytes free)")
         raise UndecodableUpload(
             f"Failed to load audio: ffmpeg exit {decoded.returncode}; the upload could not be read as audio: it is "
@@ -525,10 +531,14 @@ def _vad_analyze(audio: "_UploadAudio"):
         samples = audio.f32()
         if samples.size == 0:
             raise ValueError("FFmpeg decoded no audio samples for VAD")
+        total_s = samples.size / SAMPLE_RATE
+        # A recording that is one window for the models is one slice for the gate too:
+        # silero starts cold on every slice, and short recordings must hear what they always did.
+        slice_s = VAD_SLICE_SECONDS if total_s > WINDOW_SECONDS + WINDOW_TAIL_SECONDS else total_s + 1.0
         return long_audio.vad_analysis(
             samples,
             lambda window: get_speech_timestamps(torch.from_numpy(window), m, sampling_rate=SAMPLE_RATE),
-            VAD_SLICE_SECONDS, VAD_SLICE_OVERLAP_SECONDS,
+            slice_s, VAD_SLICE_OVERLAP_SECONDS,
         )
     except Exception as e:
         log.warning("VAD check failed (%s) — not gating", e)

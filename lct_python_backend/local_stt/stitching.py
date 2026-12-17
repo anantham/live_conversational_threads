@@ -27,6 +27,26 @@ def _shift(value, offset: float):
     return None if value is None else float(value) + offset
 
 
+def clamp_times(result: dict, duration_s: float) -> dict:
+    """A window's Whisper result with segment and word times kept inside [0, duration_s].
+
+    A small negative start or an end past the window would otherwise land on top of the
+    neighbouring window once offset."""
+    def clamp(v):
+        return None if v is None else min(max(float(v), 0.0), duration_s)
+
+    out = dict(result or {})
+    segments = []
+    for seg in out.get("segments") or []:
+        seg = dict(seg)
+        seg["start"], seg["end"] = clamp(seg.get("start")), clamp(seg.get("end"))
+        if seg.get("words") is not None:
+            seg["words"] = [{**w, "start": clamp(w.get("start")), "end": clamp(w.get("end"))} for w in seg["words"]]
+        segments.append(seg)
+    out["segments"] = segments
+    return out
+
+
 def stitch_transcripts(window_results: Sequence[tuple[float, dict]]) -> dict:
     """[(window start in seconds, mlx-whisper result)] -> {text, segments, language}.
 
@@ -102,14 +122,16 @@ def _agglomerate(keys: list, units: np.ndarray, max_distance: float) -> list[lis
 
 def link_speakers(vectors: dict[LocalKey, Sequence[float]], max_distance: float,
                   durations: dict[LocalKey, float] | None = None, min_major_s: float = 0.0) -> dict[LocalKey, int]:
-    """Cluster local speakers into global ones -> {local key: cluster id}.
+    """Place local speakers in global clusters by voice -> {local key: cluster id}.
 
-    Major speakers (at least ``min_major_s`` of speech in their window) are clustered first:
-    average linkage on cosine distance (1 - cosine similarity), merging the closest pair of
-    clusters while that distance is at most ``max_distance`` and the two share no window
-    (pyannote already told two speakers of one window apart). Minor speakers, usually
-    fragments pyannote split off a voice, then join the nearest cluster centroid within
-    ``max_distance``, even one from their own window, else stay alone.
+    Major speakers (at least ``min_major_s`` of speech in their window; a key without a
+    duration counts as 0 s) are clustered first: average linkage on cosine distance
+    (1 - cosine similarity), merging the closest pair of clusters while that distance is at
+    most ``max_distance`` and the two share no window (pyannote already told two speakers of
+    one window apart). Minor speakers, usually fragments pyannote split off a voice, then
+    join the nearest cluster centroid within ``max_distance``, even one from their own
+    window. A minor speaker far from every cluster is left out of the result, for
+    ``resolve_labels`` to place by overlap or to cluster with the other leftovers.
 
     Order matters: clustered together, a fragment that sits close to a voice in another
     window takes that window's place in the cluster and keeps the voice's real turns there
@@ -119,18 +141,15 @@ def link_speakers(vectors: dict[LocalKey, Sequence[float]], max_distance: float,
     if not vectors:
         return {}
     durations = durations or {}
-    major = sorted(k for k in vectors if durations.get(k, float("inf")) >= min_major_s) or sorted(vectors)
+    major = sorted(k for k in vectors if durations.get(k, 0.0) >= min_major_s) or sorted(vectors)
     units = {k: _unit(vectors[k]) for k in vectors}
     clusters = _agglomerate(major, np.stack([units[k] for k in major]), max_distance)
     out = {major[i]: cid for cid, members in enumerate(clusters) for i in members}
     centroids = {cid: _unit(np.mean([units[major[i]] for i in members], axis=0)) for cid, members in enumerate(clusters)}
-    next_id = len(clusters)
     for key in sorted(set(vectors) - set(out)):
         cid, d = min(((c, 1.0 - float(units[key] @ v)) for c, v in centroids.items()), key=lambda cd: cd[1])
         if d <= max_distance:
             out[key] = cid
-        else:
-            out[key], next_id = next_id, next_id + 1
     return out
 
 
@@ -169,30 +188,59 @@ def resolve_labels(
     local_keys: Iterable[LocalKey],
     clusters: dict[LocalKey, int],
     pairs_by_seam: dict[int, list[tuple[str, str, float]]],
+    vectors: dict[LocalKey, Sequence[float]] | None = None,
+    max_distance: float = 0.0,
 ) -> tuple[dict[LocalKey, int], dict]:
-    """Global cluster for every local speaker, plus how the overlaps agree with the vectors.
+    """Global cluster for every local speaker, plus how the overlaps agree with the voices.
 
-    ``pairs_by_seam[i]`` are the overlap pairs between window i and i+1. A local speaker
-    without a vector takes its overlap partner's cluster when that partner has one, else a
-    cluster of its own. Returns (mapping, {"seam_pairs", "agreements", "disagreements",
-    "placed_by_overlap", "unlinked"}).
+    ``clusters`` is ``link_speakers``'s placement by voice; ``pairs_by_seam[i]`` are the
+    overlap pairs between window i and i+1. Pairs whose sides were both placed by voice are
+    counted as agreements or disagreements and change nothing. The other pairs place
+    speakers, strongest shared time first, repeated until nothing changes: an unplaced side
+    takes its partner's cluster, and two unplaced sides share a new one. The speakers still
+    unplaced are then clustered by voice among themselves (the same rule: never two of one
+    window), so a quiet guest who speaks briefly in several windows stays one speaker; the
+    rest get a cluster each. Returns (mapping, {"seam_pairs", "agreements",
+    "disagreements", "placed_by_overlap", "unlinked"}).
     """
+    keys = sorted(set(local_keys) | set(clusters))
     mapping = dict(clusters)
     next_id = max(mapping.values(), default=-1) + 1
     stats = {"seam_pairs": 0, "agreements": 0, "disagreements": 0, "placed_by_overlap": 0, "unlinked": 0}
+    edges = []
     for seam in sorted(pairs_by_seam):
-        for left, right, _sec in pairs_by_seam[seam]:
+        for left, right, sec in pairs_by_seam[seam]:
             lk, rk = (seam, left), (seam + 1, right)
             stats["seam_pairs"] += 1
-            if lk in mapping and rk in mapping:
-                stats["agreements" if mapping[lk] == mapping[rk] else "disagreements"] += 1
-            elif lk in mapping:
-                mapping[rk] = mapping[lk]
-                stats["placed_by_overlap"] += 1
-            elif rk in mapping:
-                mapping[lk] = mapping[rk]
-                stats["placed_by_overlap"] += 1
-    for key in sorted(set(local_keys)):
+            if lk in clusters and rk in clusters:
+                stats["agreements" if clusters[lk] == clusters[rk] else "disagreements"] += 1
+            else:
+                edges.append((-sec, lk, rk))
+    edges.sort()
+    while True:
+        moved = True
+        while moved:  # spread placed clusters along the overlaps
+            moved = False
+            for _neg, lk, rk in edges:
+                if (lk in mapping) != (rk in mapping):
+                    placed, other = (lk, rk) if lk in mapping else (rk, lk)
+                    mapping[other] = mapping[placed]
+                    stats["placed_by_overlap"] += 1
+                    moved = True
+        # only when nothing else can move: the strongest pair of two unplaced speakers starts a cluster
+        fresh = next(((lk, rk) for _neg, lk, rk in edges if lk not in mapping and rk not in mapping), None)
+        if fresh is None:
+            break
+        mapping[fresh[0]] = mapping[fresh[1]] = next_id
+        next_id += 1
+        stats["placed_by_overlap"] += 2
+    left = [k for k in keys if k not in mapping and vectors is not None and k in vectors]
+    if left:
+        for members in _agglomerate(left, np.stack([_unit(vectors[k]) for k in left]), max_distance):
+            for i in members:
+                mapping[left[i]] = next_id
+            next_id += 1
+    for key in keys:
         if key not in mapping:
             mapping[key] = next_id
             next_id += 1

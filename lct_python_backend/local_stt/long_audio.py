@@ -24,8 +24,14 @@ SAMPLE_RATE = 16000
 
 
 def _span(samples, start_s: float, end_s: float) -> np.ndarray:
-    """A writable copy of one window of a (memory-mapped) 1-D array."""
-    return np.array(samples[int(start_s * SAMPLE_RATE):int(end_s * SAMPLE_RATE)])
+    """A writable copy of one window of a (memory-mapped) 1-D array, clamped to the recording.
+
+    Model times can be slightly negative (-0.001 s); unclamped, that is a numpy index from
+    the end of the recording."""
+    n = len(samples)
+    lo = min(max(0, int(round(start_s * SAMPLE_RATE))), n)
+    hi = min(max(lo, int(round(end_s * SAMPLE_RATE))), n)
+    return np.array(samples[lo:hi])
 
 
 # --- VAD -----------------------------------------------------------------------------
@@ -74,6 +80,8 @@ def transcribe_windows(transcribe: Callable, to_audio: Callable, samples_s16, pl
     asked for, the one detected in the first window is used for the rest, as mlx-whisper
     does over a whole file.
     """
+    if len(plan) == 1:  # the whole-file path: mlx-whisper's own answer, untouched
+        return transcribe(to_audio(_span(samples_s16, *plan[0])), **kwargs)
     options, results = dict(kwargs), []
     for index, (start_s, end_s) in enumerate(plan):
         t0 = time.perf_counter()
@@ -83,7 +91,7 @@ def transcribe_windows(transcribe: Callable, to_audio: Callable, samples_s16, pl
                      start_s, end_s, len(result.get("segments") or []), time.perf_counter() - t0)
         if "language" not in options and result.get("language"):
             options["language"] = result["language"]
-        results.append((start_s, result))
+        results.append((start_s, stitching.clamp_times(result, end_s - start_s)))
     return stitching.stitch_transcripts(results)
 
 
@@ -91,28 +99,43 @@ def transcribe_windows(transcribe: Callable, to_audio: Callable, samples_s16, pl
 
 def speaker_vectors(window_index: int, turns, samples_s16, embed: Callable[[np.ndarray], Sequence[float]],
                     max_total_s: float = 60.0, max_clip_s: float = 15.0, min_clip_s: float = 1.0) -> dict:
-    """One unit voice vector per local speaker: the mean of its longest turns' embeddings.
+    """One unit voice vector per local speaker: the mean of embeddings of its longest speech.
 
     ``turns`` are absolute (start, end, label), preferably exclusive (no overlapped speech).
-    Up to ``max_total_s`` of a speaker's longest turns of at least ``min_clip_s`` are used,
-    each cut to ``max_clip_s``. A speaker with no such turn gets no vector.
+    Turns are taken longest first, up to ``max_total_s`` in all. A turn of at least
+    ``min_clip_s`` is one clip (cut to ``max_clip_s``); shorter ones are joined end to end
+    into clips of at least ``min_clip_s``, so a speaker of rapid short turns still gets a
+    vector. A speaker with less than ``min_clip_s`` of speech gets none.
     """
     by_label: dict[str, list] = {}
     for s, e, k in turns:
-        by_label.setdefault(k, []).append((e - s, s, e))
+        if e > s:
+            by_label.setdefault(k, []).append((e - s, s, e))
     vectors = {}
     for label, spans in by_label.items():
-        used, units = 0.0, []
-        for length, s, e in sorted(spans, reverse=True):
-            if length < min_clip_s or used >= max_total_s:
-                break
-            e = min(e, s + max_clip_s)
-            clip = _span(samples_s16, s, e).astype(np.float32) / 32768.0
-            v = np.asarray(embed(clip), dtype=np.float64).reshape(-1)
+        used, units, pending, pending_s = 0.0, [], [], 0.0
+
+        def add(clip):
+            v = np.asarray(embed(clip.astype(np.float32) / 32768.0), dtype=np.float64).reshape(-1)
             n = np.linalg.norm(v)
             if n > 0:
                 units.append(v / n)
-                used += e - s
+
+        for length, s, e in sorted(spans, reverse=True):
+            if used >= max_total_s:
+                break
+            piece = _span(samples_s16, s, min(e, s + max_clip_s))
+            if piece.size == 0:
+                continue
+            used += piece.size / SAMPLE_RATE
+            if piece.size >= min_clip_s * SAMPLE_RATE:
+                add(piece)
+                continue
+            pending.append(piece)
+            pending_s += piece.size / SAMPLE_RATE
+            if pending_s >= min_clip_s:
+                add(np.concatenate(pending))
+                pending, pending_s = [], 0.0
         if units:
             vectors[(window_index, label)] = np.mean(units, axis=0)
     return vectors
@@ -139,9 +162,13 @@ def diarize_windows(run: Callable[[np.ndarray], object], samples_f32, samples_s1
         local = [(s + start_s, e + start_s, k) for s, e, k in stitching.turns_of(output)]
         exclusive = getattr(output, "exclusive_speaker_diarization", None)
         chosen = ([(t.start + start_s, t.end + start_s, k) for t, _, k in exclusive.itertracks(yield_label=True)]
-                  if exclusive is not None else local)
+                  if exclusive is not None else [])
         window_turns.append(local)
-        vectors.update(speaker_vectors(index, chosen, samples_s16, embed))
+        found = speaker_vectors(index, chosen, samples_s16, embed)
+        missing = {k for *_, k in local} - {k for _i, k in found}
+        if missing:  # no exclusive speech long enough (all of it overlapped): use the regular turns
+            found.update(speaker_vectors(index, [t for t in local if t[2] in missing], samples_s16, embed))
+        vectors.update(found)
         log.info("[%s] diarize window %d/%d %.1f-%.1fs: %d speaker(s), %d turn(s) in %.1fs", request_id, index + 1,
                  len(windows), start_s, end_s, len({k for *_, k in local}), len(local), time.perf_counter() - t0)
 
@@ -153,7 +180,7 @@ def diarize_windows(run: Callable[[np.ndarray], object], samples_f32, samples_s1
     pairs = {i: stitching.overlap_pairs(window_turns[i], window_turns[i + 1], windows[i + 1][0], windows[i][1])
              for i in range(len(windows) - 1)}
     keys = [(i, k) for i, turns in enumerate(window_turns) for *_, k in turns]
-    mapping, stats = stitching.resolve_labels(keys, clusters, pairs)
+    mapping, stats = stitching.resolve_labels(keys, clusters, pairs, vectors, max_distance)
     turns = stitching.label_by_first_appearance(stitching.stitch_turns(windows, window_turns, mapping))
     speakers = sorted({t[2] for t in turns})
     info = {"windows": len(windows), "local_speakers": len(set(keys)), "max_distance": max_distance,
