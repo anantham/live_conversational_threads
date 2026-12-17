@@ -621,3 +621,10 @@ fixture now exercises routed requests on a disposable listener.
 ## 2026-12-16 · Hook and release fixtures
 
 scripts/ci_local.sh handles both scope selection and execution. If check setup grows again, extract the tool discovery functions and keep the real-push contract in scripts/test_ci_local_gating.sh. The Git fixtures in sitesRelease.test.js could move together to a fixture module if another suite needs them. Keep their environment separate from releaseGuard's production Git environment.
+
+## 2026-12-17 · Finding Sites decisions
+
+The Sites milestone board, issue list and work log retain long historical
+records. Preserve their links and chronology. If navigation becomes difficult,
+split completed periods into dated archives with a short current index. Keep
+duplicate ADR numbers disambiguated by filename, including both ADR-071 records.

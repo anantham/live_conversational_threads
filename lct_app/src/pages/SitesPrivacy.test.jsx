@@ -44,7 +44,7 @@ describe("Sites privacy disclosure", () => {
     await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
     expect(container.textContent).toContain("OpenRouter receives the audio and passes it on to Google, which runs the Gemini 2.5 Flash model");
     expect(container.textContent).toContain("not a promise of zero retention");
-    expect(container.textContent).toContain("Updated 30 November 2026");
+    expect(container.textContent).toContain("Updated 17 December 2026");
     expect(container.textContent).toContain("An imported audio file is never sent to Soniox.");
   });
 
@@ -52,6 +52,23 @@ describe("Sites privacy disclosure", () => {
     await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
     expect(container.textContent).toContain("check whether the operator’s own speech server answers your browser");
     expect(container.textContent).toContain("The check contains no audio, text, key or cookie");
+  });
+
+  it("distinguishes bridge access and processing from sharing a recording", async () => {
+    await act(async () => root.render(<MemoryRouter><SitesPrivacy /></MemoryRouter>));
+    const text = container.textContent;
+    expect(text).toContain("Browse can load the library list automatically");
+    expect(text).toContain("Stopping a recording does not send a copy to the library");
+    expect(text).toContain("Files & export");
+    expect(text).toContain("Anyone with library access");
+    expect(text).toContain("Signing out of the Site leaves the token in place");
+    expect(text).toContain("Testing a different allowed address can send the saved token there");
+    expect(text).toContain("Removing the token");
+    expect(text).toContain("including a lost reply");
+    expect(text).toContain("incomplete copy");
+    expect(text).toContain("SraVaani");
+    expect(text).toContain("M5 Ollama");
+    expect(text).toContain("even if the previous provider already received them");
   });
 
   it("routes a direct /privacy visit in Sites mode without a session provider", async () => {

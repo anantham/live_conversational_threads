@@ -12384,3 +12384,56 @@ and exclusions are recorded above. Five final Vitest files passed 269/269,
 including both storage choices on the page, receipt recovery and remux checks.
 This covers the consent repair only. It does not certify the full bridge PR,
 the physical tablet route, or production. The upstream draft remains 82853d92.
+
+## 2026-12-17 10:22 IST · PR #344 documentation and privacy
+
+Root integrates from draft head 5c898856 on docs/344-bridge-guides in
+`/private/tmp/lct-344-docs-5c898856`. High risk because readers rely on the
+disclosure to decide who receives recordings and text. No change to routing,
+permissions, sync behavior or Calendar access. See the Sites migration board
+(lines 1–13) for scope and the remaining release gates.
+
+- ADR-074 (1–46), ADR-075 (1–49) and ADR-076 (1–45) document the proposed
+  bridge boundary, explicit export and mixed-provider behavior. INDEX.md
+  (1–118) includes all 84 decisions exactly once, with both 071 files preserved.
+  IPAD_SETUP.md (1–108) and TALKMAP_BRIDGE_API.md (1–118) cover setup,
+  recovery and synthetic HTTP examples. Checked against local TalkMap 078f2f5,
+  including router and library code identical to ef16422. Calendar instructions
+  also checked against TemporalCoordination f5abf9c1. No live meeting used.
+- ISSUES.md (1–20) records the web Calendar request and outstanding review
+  of mixed fallback, saved Malayalam resume, host changes and large uploads.
+  TECH_DEBT.md (625–630) records the historical log navigation issue. These
+  release concerns do not block describing the draft accurately.
+- SitesPrivacy.jsx (14,36–47) explains shared reads, explicit sends, access
+  after removing a token, processing and fallback. SitesPrivacy.test.jsx
+  (47–66) and tests/intent/sites-privacy-disclosure.md in lct_app describe
+  and test these distinctions. The previous page failed both new expectations.
+  Ten focused suites passed 303/303, changed JSX lint and Sites Worker build
+  passed. Documentation checks verified 114 local links and six JSON examples.
+- Combined CI first hit sandbox loopback and /dev/fd restrictions plus an old
+  shared telemetry installation missing pkg_resources. The isolated loopback
+  test passed 15/15. With the existing disposable pinned OpenAI 2.16.0 and
+  OpenTelemetry 1.41.1/0.62b1 packages and disposable runtime roots, all six
+  scripts/ci_local.sh checks passed. Vitest 4253/4253 in 299 files, backend
+  2183 passed and 6 skipped, observability contracts 19 passed and 6 skipped.
+  Promtool used the standard no-sibling stub. No shared packages changed.
+- Review against 5c898856 plus the documentation delta. Gemini quota exhausted.
+  Grok 4.6 reviewed the three proposed ADRs, both guides, changed disclosure
+  excerpts and applicable privacy test and intent excerpts. Packet 26117 bytes,
+  SHA256 `384a40a2489b7bb1e71ab2e1d1c1379822eb6b9c04355340f3aeada1bc1af6a2`.
+  All three findings confirmed in source. Clarified mixed map fallback on lost
+  replies, token transmission when testing another address and token survival
+  across Site sign-out. Updated the iPad guide and assertions. Final privacy
+  and access tests passed 44/44, changed JSX lint and both builds passed.
+  The combined run above predates these wording corrections.
+- Follow-up covers only those corrected privacy, guide and test excerpts,
+  3003 bytes, SHA256 `7b2c1b0a106a9d2aeca4732647957d92f73cb8746273b5a9826fc04b29252a9d`.
+  Both Grok packets were inspected and scanned, excluding credentials,
+  participant data, private logs, transcripts and unrelated files. Fresh
+  sessions with memory, web and tools disabled reported two hook-loading
+  errors. Neither packet certifies the bridge implementation or deployment.
+- Grok 4.6 follow-up reported one remaining omission in the tablet excerpt.
+  Reused the reviewed privacy sentence verbatim beside the iPad map choice
+  and verified exact text parity after whitespace normalization. This is a
+  placement change only. No blanket PASS claimed. Complete high-risk PR
+  review remains required before merge.

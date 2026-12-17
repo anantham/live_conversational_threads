@@ -1,3 +1,23 @@
+## 2026-12-17 · Draft #344 release checks and Calendar request
+
+- **Review before release.** Mixed M5/cloud map orders in
+  `openRouterClient.js` advance on a non-abort failure even after an uncertain
+  response. Exercise a lost reply with synthetic text, verify destinations
+  and reconcile this with the cloud-only stopping rule before release.
+- **Review before release.** The saved-pause plan in `SitesNewConversation.jsx`
+  rebuilds the ordinary M5 endpoint without the Malayalam selection. Test
+  reload and resume with synthetic speech and reconfirm the recipient.
+- **Review before release.** A saved token can accompany a changed allowed
+  address. Verify intended host binding and rotation. TalkMap’s HTTP reader
+  also has a 64 MiB completion threshold. Test larger synthetic audio on an
+  isolated receiver and verify complete playback or clear refusal.
+- **Feature request, separate from #344.** Offer an opt-in Calendar title when
+  a scheduled event overlaps web recording, including starts before the event.
+  Compare start-time matches with full recording overlap. Prefer a minimal
+  authorized title and time lookup, require selection for collisions, preserve
+  manual names and keep attendees, descriptions and model context separate.
+  No account linking or new disclosure is authorized by this note.
+
 ## 2026-12-12 · Voice enrollment controls
 
 The old installed M5 paired-audio fixture can produce only a suggestion with
