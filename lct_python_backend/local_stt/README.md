@@ -63,7 +63,18 @@ at the remote whisper orchestrator. Same menu, different choice.
 - There is no limit on length. One decode may take 120 s plus 10 s per MB, at most 30 minutes. Beyond that
   the transcription gets a retryable 500 (`DecoderUnavailable: …`); if only an optional step runs out of
   time, the reply is a 200 with the error in `diarization` or `embeddings`, or with the speech gate skipped.
+- Long recordings are processed in bounded windows (`docs/adr/2026-12-18-mlx-stt-bounded-windows.md`):
+  the audio is decoded once to temporary files on disk (about 0.35 GB per hour of audio), Whisper runs on
+  20-minute windows cut in silence, and diarization on 20-minute windows with 30 s overlap whose speakers are
+  linked by ECAPA voice vectors. Up to 25 minutes is one window, as before. Timestamps are absolute and the
+  reply has the same fields; a windowed diarization adds `diarization.windowing` (window count and how the
+  overlaps agreed with the voice linking). Tuning: `MLX_STT_WINDOW_SECONDS` (1200),
+  `MLX_STT_SPEAKER_LINK_MAX_DISTANCE`, and the startup tripwires `MLX_STT_MLX_MEMORY_LIMIT_GIB` (8),
+  `MLX_STT_MLX_CACHE_LIMIT_GIB` (1), `MLX_STT_TORCH_MPS_LIMIT_GIB` (16, and it includes MLX's memory; 0 leaves a limit unset).
 - `GET /health` → `{status, engine, model, backend}`.
+
+Install `windowing.py`, `stitching.py`, `long_audio.py` and `voice_interop.py` beside `server.py`; the
+server imports them. `golden/golden.py` compares two server builds on synthetic long recordings.
 
 ## Scope
 
