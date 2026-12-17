@@ -1,3 +1,17 @@
+## 2026-12-18 01:50 IST · mlx-stt upload deadlines (same branch, PR #347)
+
+Stalled Asus uploads kept mlx-stt "busy", so the recycle could never fire.
+- Evidence: 32 ESTABLISHED sockets on the M5's :5095 from the Asus, all with an empty
+  receive queue, while the Asus held 2 (`Get-NetTCPConnection`, read-only over SSH),
+  from IndrasNet processes started 00:54-00:55. So about 30 were half-open: the client
+  was gone and its reset never reached the M5. The log's 400s (53, the longest 64.6 h)
+  are FastAPI's "error parsing the body" when the kernel finally drops one.
+- New `upload_guard.py` (ASGI middleware inside the access log): 408 after 120 s with
+  no body bytes or 7,200 s in total, connection closed. Defaults from the log: the
+  slowest successful upload phase took 2,227 s, the largest upload was 263 MB.
+- `test_upload_guard.py`: 5 tests; each of 5 mutations fails at least one. Full suite
+  355 passed, 1 skipped. Real-uvicorn smoke on :5197: 408 after 2.0 s, socket closed.
+
 ## 2026-12-18 01:40 IST · mlx-stt memory counters and idle self-recycle (ADR-105)
 
 Claude, branch `feat/mlx-stt-memory-recycle` from `16d0521d`. Owner approved
