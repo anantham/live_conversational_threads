@@ -12322,3 +12322,14 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 ## 2026-12-12 — Review by risk
 
 The owner replaced blanket independent review with three tiers in `AGENTS.md`, also read through `CLAUDE.md`. Medium risk for written workflow guidance. Self-review checked that ordinary docs require applicable CI, routine fixes add author review, and consent, identity, delivery or unclear changes still require independent review. The example now specifies the repository's merge-commit method. No CI jobs, scripts, provider permissions or release permissions changed.
+
+## 2026-12-17 23:25 IST · Voice source for manual suggestions
+
+High risk because the label travels with biometric evidence. Threads
+feat/voice-capture-context from 25210e07, separate from the bridge PR.
+VoiceIdentityPanel.jsx lines 22–25, 82–87 and 105–140 pass optional
+metadata only on check or save. VoiceIdentityPanel.test.jsx exercises
+explicit choice, stale selection clearing and matching enrollment payload.
+All 393 tests in 12 selected suites passed. ESLint and the web build passed.
+See the ADR-058 amendment and Indra’s Net ADR-104 worklog for integration
+and review. No publication, automatic naming or production writes.

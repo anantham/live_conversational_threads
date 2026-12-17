@@ -13,13 +13,14 @@ const origin = `https://test-machine.${TAILNET_POLICY.tailnet}`;
 const sample = { model_id: 'ecapa-tdnn-192', embedding: [1, ...Array(191).fill(0)], solo_seconds: 5, cohesion: 0.8 };
 const transcript = { finalTokens: [{ speaker: 'tracker-1:2', text: 'A sample turn' }] };
 
-function Harness() {
+function Harness({ recordingId = "test-conversation" }) {
   const [speakerNames, setNames] = useState({});
-  return <VoiceIdentityPanel recordingId="test-conversation" speakerNames={speakerNames}
+  return <VoiceIdentityPanel recordingId={recordingId} speakerNames={speakerNames}
     transcript={transcript} samples={{ 'tracker-1:2': sample }}
     onRename={(speaker, name) => setNames({ [speaker]: name })} />;
 }
 
+Harness.propTypes = { recordingId: PropTypes.string };
 let host, root;
 async function mount(component = <Harness />) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -112,4 +113,39 @@ it('does not show old or late voice samples when another recording reuses a spea
   expect(host.textContent).toBe('');
   await act(async () => collect('opened-recording', [{ ...sample, speaker: '1' }]));
   expect(host.textContent).toBe('1');
+});
+
+// Test intent
+// - Explicit source selection alone never sends a sample or a recording ID.
+// - A change invalidates prior suggestions and consent. Match and save agree.
+it('binds the chosen voice source to a single recording and speaker', async () => {
+  const id = 'a577a531-e427-4df1-a3a0-40c24b28925f';
+  const matches = [{ contact_id: 'fixture', display_name: 'Fixture' }];
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ matches }))
+    .mockResolvedValueOnce(Response.json({ matches }))
+    .mockResolvedValueOnce(Response.json({ sample_id: 'sample', display_name: 'Fixture' }));
+  vi.stubGlobal('fetch', fetchMock);
+  await mount(<Harness recordingId={id} />);
+  await input('url', origin);
+  await input('password', token);
+  const choose = async value => {
+    const select = host.querySelector('select[aria-label="Voice source"]');
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+  await choose('room_mic');
+  expect(fetchMock).not.toHaveBeenCalled();
+  await click(button(/Check voice matches/));
+  await click(button(/Use Fixture/));
+  await choose('phone_recorder');
+  expect(button(/Use Fixture|Save voice for Fixture/)).toBeUndefined();
+  await click(button(/Check voice matches/));
+  await click(button(/Use Fixture/));
+  await click(button(/Save voice for Fixture/));
+  const bodies = fetchMock.mock.calls.map(([, request]) => JSON.parse(request.body));
+  expect(bodies[0].capture.context).toBe('room_mic');
+  expect(bodies[1].capture).toEqual({ recording_id: id, app: 'threads', context: 'phone_recorder' });
+  expect(bodies[2]).toMatchObject({ capture: bodies[1].capture, source_ref: id + ':tracker-1:2', confirmed: true });
 });

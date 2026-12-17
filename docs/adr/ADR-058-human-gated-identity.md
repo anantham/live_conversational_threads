@@ -70,3 +70,18 @@ With explicit opt-in, ECAPA may return a separate match-only suggestion
 at cohesion 0.50 to below 0.70. Indra's Net still applies its own contact
 similarity threshold. Preserve the legacy loopback response unless the
 caller requests per-window encoding. Upgrade Python before Swift.
+
+## 2026-12-17 · Optional voice source
+
+For each selected speaker in Voice profiles, the operator can label the
+capture path, including direct call audio, loudspeaker playback picked up
+by a mic, in-person speech and phone recordings. Changing source clears
+candidate and mismatch state. The default omits capture. Selecting a source
+makes no request. Checking or explicitly saving sends that source, app
+and recording UUID to the existing Indra’s Net endpoint. As before, saving
+includes the UUID in the source reference.
+
+Roll out the Indra’s Net ADR-104 request contract first. Clients never
+silently retry a rejected tagged save as an untagged save. The server
+controls the experimental hybrid scoring separately. No new automatic
+identity, calendar, model or device access is granted here.

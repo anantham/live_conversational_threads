@@ -19,6 +19,8 @@ VoiceSampleConsent.propTypes = { checked: PropTypes.bool, disabled: PropTypes.bo
 export default function VoiceIdentityPanel({ recordingId, samples, transcript, speakerNames, onRename }) {
   const namedSpeakers = new Set(transcript.finalTokens.map(token => token.speaker));
   const choices = [...namedSpeakers].filter(speaker => samples[speaker] || speakerNames[speaker]);
+  const [source, setSource] = useState('');
+  const capture = source ? { capture: { recording_id: recordingId, app: 'threads', context: source } } : {};
   const [selected, setSelected] = useState('');
   const speaker = choices.includes(selected) ? selected : choices[0];
   const [address, setAddress] = useState('');
@@ -78,7 +80,7 @@ export default function VoiceIdentityPanel({ recordingId, samples, transcript, s
     const { model_id, embedding, solo_seconds, cohesion } = vector;
     const contact = target.contact_id ? { contact_id: target.contact_id } : { new_contact: target.new_contact };
     void call('enroll', {
-      ...contact, model_id, embedding, solo_seconds, cohesion,
+      ...contact, ...capture, model_id, embedding, solo_seconds, cohesion,
       source_ref: sourceRef, confirmed: true, allow_mismatch: allowMismatch,
     }, result => {
       setSaved(previous => ({ ...previous, [speaker]: { id: result.sample_id, origin } }));
@@ -106,10 +108,23 @@ export default function VoiceIdentityPanel({ recordingId, samples, transcript, s
     <div className="mx-auto max-w-xl space-y-3 pb-4">
       <label className="block text-sm">Speaker
         <select className={field} value={speaker} disabled={busy}
-          onChange={event => { setSelected(event.target.value); clearSelection(); }}>
+          onChange={event => { setSelected(event.target.value); setSource(''); clearSelection(); }}>
           {choices.map(id => <option key={id} value={id}>{speakerTitle(speakerNames, id)}</option>)}
         </select>
       </label>
+      {vector && <label className="block text-sm">Voice source
+        <select aria-label="Voice source" className={field} value={source} disabled={busy}
+          onChange={event => { setSource(event.target.value); clearSelection(); }}>
+          <option value="">Don’t share source</option>
+          <option value="room_mic">In person · room microphone</option>
+          <option value="system_audio">Call · system audio</option>
+          <option value="speaker_playback">Call · loudspeaker picked up by mic</option>
+          <option value="phone_recorder">Phone recorder</option>
+          <option value="local_mic">Local microphone</option>
+          <option value="unknown">Unknown or mixed</option>
+        </select>
+        {source && <span>Checking or saving sends this source and recording ID to Indra’s Net.</span>}
+      </label>}
       <label className="block text-sm">Indra’s Net Tailnet address
         <input className={field} type="url" value={address} disabled={busy}
           onChange={event => { setAddress(event.target.value); clearSelection(); }} />
@@ -120,7 +135,7 @@ export default function VoiceIdentityPanel({ recordingId, samples, transcript, s
       </label>
       <div className="flex flex-wrap gap-2">
         {vector && <button className={button} type="button" disabled={!canCall}
-          onClick={() => void call('match', { model_id: vector.model_id, embedding: vector.embedding }, acceptContacts('matches'))}>Check voice matches</button>}
+          onClick={() => void call('match', { ...capture, model_id: vector.model_id, embedding: vector.embedding }, acceptContacts('matches'))}>Check voice matches</button>}
         {!existing && name && <button className={button} type="button" disabled={!canCall} onClick={findSaved}>Look up saved voice sample</button>}
         {vector && name && <button className={button} type="button" disabled={!canCall}
           onClick={() => void call('contacts', { query: name }, acceptContacts('contacts'))}>Find “{name}” in contacts</button>}
