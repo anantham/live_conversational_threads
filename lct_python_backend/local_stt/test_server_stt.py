@@ -264,7 +264,7 @@ async def test_speech_is_transcribed_with_the_anti_hallucination_options(monkeyp
 def test_diarization_failure_preserves_the_transcript(monkeypatch):
     """Test intent: optional speaker enrichment never turns usable STT into HTTP 500."""
     def fail_diarization(audio):
-        assert audio == {"waveform": "decoded", "sample_rate": 16000}
+        assert audio["sample_rate"] == 16000 and audio["waveform"].shape[0] == 1
         raise RuntimeError("decoder unavailable")
 
     monkeypatch.setitem(sys.modules, "mlx_whisper", types.SimpleNamespace(
@@ -276,7 +276,6 @@ def test_diarization_failure_preserves_the_transcript(monkeypatch):
     ))
     monkeypatch.setattr(server, "VAD_GATE", False)
     monkeypatch.setattr(server, "_get_diarizer", lambda: fail_diarization)
-    monkeypatch.setattr(server, "_decode_audio_for_model", lambda _path: {"waveform": "decoded", "sample_rate": 16000})
 
     response = asyncio.run(server.transcribe(
         UploadFile(filename="voice.wav", file=BytesIO(_wav_bytes())),
@@ -388,7 +387,7 @@ def served(request, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_get_diarizer", lambda: diarizer)
     monkeypatch.setattr(server, "_get_ecapa", lambda: Ecapa())
     served.uploads = uploads
-    served.decodes = 4 if server.VAD_GATE else 3  # with EVERYTHING asked for
+    served.decodes = 2  # with EVERYTHING asked for: s16 and f32, each once, whatever reads them
     return served
 
 
@@ -418,10 +417,7 @@ def test_neither_decode_follows_an_upload_to_another_file(tmp_path, kind, sample
 
     with pytest.raises(server.UndecodableUpload):
         server._decode_samples(str(upload), sample_format)
-    with pytest.raises(server.UndecodableUpload):
-        server._decode_audio_for_model(str(upload))
-    with pytest.raises(server.UndecodableUpload):
-        server._whisper_audio(str(upload))
+    assert sorted(os.listdir(tmp_path)) == ["private.mp3", "upload.m3u8"], "a failed decode left its output behind"
 
 
 def _mov_that_points_at(neighbour, tmp_path):
@@ -578,7 +574,8 @@ def test_whisper_gets_exactly_what_its_own_loader_gave_it(tmp_path):
     load_audio = pytest.importorskip("mlx_whisper.audio").load_audio
     path = tmp_path / "stereo.wav"
     path.write_bytes(_wav_bytes(1.0, channels=2, sr=44100))
-    assert np.array_equal(np.array(server._whisper_audio(str(path))), np.array(load_audio(str(path))))
+    assert np.array_equal(np.array(server._whisper_audio(server._decode_samples(str(path), "s16le"))),
+                          np.array(load_audio(str(path))))
 
 
 def test_the_samples_are_made_in_the_thread_that_transcribes(served, monkeypatch):
