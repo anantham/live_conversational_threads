@@ -1,3 +1,28 @@
+## 2026-12-19 00:50 IST · PR #344 independent Grok review & origin-fallback fix
+
+High risk (recording export destination, Bearer token origin binding, consent).
+- **Round 1 (xAI Grok CLI 1.0.112, `grok-4.6-build`, tool-free read-only):**
+  Reviewed `ede0182b..a61cd62c` (18 tracked runtime/CI files, 147,848 bytes,
+  SHA-256 `1083363abadf2050ded5707f35e22c4f52155192f1f751e60ed6fc8ffaf7a57f`;
+  exclusions: tests, docs, credentials, live data, operator identifiers; secret
+  scan clean; harness note: 2 turns because CLI offloaded large packet tail and
+  read remaining supplied lines). Verdict: **CHANGES_REQUESTED** — one material
+  defect: `useM5SessionSync.js:45` omitted `DEFAULT_TALKMAP_TAILNET_BRIDGE_URL`,
+  hiding the explicit Send button when a user saved a Bearer token without
+  editing the prefilled default URL. Three non-blocking uncertainties verified
+  safe in code (`BridgeLibraryStore.saveSessionAudio` returns `{ok, id, bytes}`,
+  `activity.quiet` applies only to reopened saved recordings, Malayalam Soniox
+  fallback requires explicit Start consent).
+- **Fix (`f484252d`):** Updated `lct_app/src/hooks/useM5SessionSync.js` (lines
+  3, 45) to resolve `talkMapBridgeUrl?.trim() || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL`
+  before `normalizeTalkMapBridgeUrl` (keeping untrusted URLs fail-closed), and
+  added regression coverage in `lct_app/src/hooks/useM5SessionSync.test.jsx`.
+  `eslint` clean; 10/10 focused Vitest suites (323/323 tests) passed.
+- **Round 2 (xAI Grok CLI 1.0.112, `grok-4.6-build`, 1 turn, tool-free read-only):**
+  Reviewed `a61cd62c..f484252d` (diff + full `useM5SessionSync.js`, 13,049 bytes,
+  SHA-256 `e2e086dbbba237504395bd366a2504331d49d0235088c205305a0dd0ee2c72c8`;
+  exclusions & secret scan clean). Verdict: **APPROVED**.
+
 ## 2026-12-18 01:50 IST · mlx-stt upload deadlines (same branch, PR #347)
 
 Stalled Asus uploads kept mlx-stt "busy", so the recycle could never fire.
