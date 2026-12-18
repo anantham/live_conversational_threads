@@ -1,3 +1,21 @@
+## 2026-12-18 10:35 IST · mlx-stt bounded windows on public AMI meetings (owner option 2)
+
+AMI Meeting Corpus test meetings (CC BY 4.0), headset mix from the Hugging Face `diarizers-community/ami` mirror
+(the Edinburgh mirror answered 503), references from the AMI manual annotations 1.6.2 (words, fillers dropped
+from both sides; DER on word-based turns, collar 0.25 s). Audio stays in gitignored `tmp/ami/`. Old = `main`,
+new = `929c3a7b`, one fresh process at a time on port 5199; swap stayed 85-87 %.
+
+| meeting (speakers) | min | ref words | WER old -> new | DER old -> new | speakers found | peak GiB old -> new |
+|---|---|---|---|---|---|---|
+| ES2004b (2F 2M) | 39.0 | 6,812 | 28.17 -> 29.01 | 20.02 -> 21.17 | 4 -> 4 | 13.56 -> 8.89 |
+| IS1009b (4F) | 33.8 | 5,961 | 25.38 -> 25.10 | 14.42 -> 15.14 | 5 -> 4 | 14.38 -> 8.84 |
+| TS3003c (4M) | 38.0 | 4,292 | 24.30 -> 23.60 | 22.42 -> 22.90 | 4 -> 4 | 12.39 -> 9.91 |
+| EN2002a (2F 2M) | 35.7 | 7,757 | 46.13 -> 44.58 | 38.92 -> 38.20 | 5 -> 5 | 14.18 -> 8.44 |
+
+Mean DER delta +0.41 pp (range -0.72 to +1.15), all within 2 pp; WER mean -0.19 pp. Drift: median |d| 0.000-0.008 s
+over 3,589-5,282 matched words, window-2 median 0.000-0.008 s (no offset error). The synthetic +5.4 pp did not
+reproduce on real speech.
+
 ## 2026-12-18 05:40 IST · mlx-stt bounded windows: independent review fixes
 
 Grok (xAI, read-only, packet = code/tests/docs diff only) returned REQUEST CHANGES with 9 findings; all fixed:
