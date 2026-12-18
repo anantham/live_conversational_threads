@@ -98,6 +98,38 @@ Design:
 Correctness gate: `local_stt/golden/` synthesizes 60 min of multi-voice `say` speech into `tmp/` with known turns,
 runs the old (`origin/main`) and new server on a spare port with the deployed venv, and scores WER, DER, timestamp
 drift and fresh-process peak footprint.
+## 2026-12-18 01:50 IST · mlx-stt upload deadlines (same branch, PR #347)
+
+Stalled Asus uploads kept mlx-stt "busy", so the recycle could never fire.
+- Evidence: 32 ESTABLISHED sockets on the M5's :5095 from the Asus, all with an empty
+  receive queue, while the Asus held 2 (`Get-NetTCPConnection`, read-only over SSH),
+  from IndrasNet processes started 00:54-00:55. So about 30 were half-open: the client
+  was gone and its reset never reached the M5. The log's 400s (53, the longest 64.6 h)
+  are FastAPI's "error parsing the body" when the kernel finally drops one.
+- New `upload_guard.py` (ASGI middleware inside the access log): 408 after 120 s with
+  no body bytes or 7,200 s in total, connection closed. Defaults from the log: the
+  slowest successful upload phase took 2,227 s, the largest upload was 263 MB.
+- `test_upload_guard.py`: 5 tests; each of 5 mutations fails at least one. Full suite
+  355 passed, 1 skipped. Real-uvicorn smoke on :5197: 408 after 2.0 s, socket closed.
+
+## 2026-12-18 01:40 IST · mlx-stt memory counters and idle self-recycle (ADR-105)
+
+Claude, branch `feat/mlx-stt-memory-recycle` from `16d0521d`. Owner approved
+TemporalCoordination ADR-105 (PR #648) on 2026-12-18 ("yes to all"). Medium risk:
+a local service restarting itself under launchd; no data, consent or deploy change.
+
+- New `lct_python_backend/local_stt/memory_counters.py` (kernel footprint via
+  `proc_pid_rusage` V4 through ctypes, MLX and torch-MPS counters; no new dependency)
+  and `idle_recycle.py` (drain, quiet window, threshold, loop guards, exit hook).
+- `server.py`: middleware counts open non-health requests from header arrival and
+  logs a `[rid] mem` line per request; `/health` gains `memory` and `recycle`;
+  `__main__` runs `uvicorn.Server` so a recycle is a graceful exit 0.
+- `test_memory_recycle.py`: 12 tests, each mutation of the rule fails exactly one.
+  Full local_stt suite 350 passed, 1 skipped in the deployed venv (Python 3.12.13).
+- Smoke on spare port 5197: footprint matched `footprint(1)`; startup guard fired
+  when the threshold was below the startup footprint; a forced recycle exited 0.
+- Not deployed. Open: a stalled upload holds the drain open indefinitely (ADR-105
+  §3.1 item 3, upload idle timeout), logged in ISSUES.md.
 
 ## 2026-12-14 22:00 IST · ADR-058 independent voice qualification on M5
 

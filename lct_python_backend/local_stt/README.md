@@ -71,10 +71,41 @@ at the remote whisper orchestrator. Same menu, different choice.
   overlaps agreed with the voice linking). Tuning: `MLX_STT_WINDOW_SECONDS` (1200),
   `MLX_STT_SPEAKER_LINK_MAX_DISTANCE`, and the startup tripwires `MLX_STT_MLX_MEMORY_LIMIT_GIB` (8),
   `MLX_STT_MLX_CACHE_LIMIT_GIB` (1), `MLX_STT_TORCH_MPS_LIMIT_GIB` (16, and it includes MLX's memory; 0 leaves a limit unset).
-- `GET /health` → `{status, engine, model, backend}`.
+- `GET /health` → `{status, engine, model, backend, ..., memory, recycle}`. `memory` (bytes,
+  `memory_counters.py`): `process` (kernel `phys_footprint`, its lifetime peak, resident size and
+  footprint minus resident as a not-resident estimate), `mlx` (active / cache / peak, once MLX is loaded)
+  and `torch_mps` (current / driver allocated, once torch is loaded). Every non-health request also logs
+  one `[rid] mem <path> MiB footprint=before->after(delta) ...` line.
 
-Install `windowing.py`, `stitching.py`, `long_audio.py` and `voice_interop.py` beside `server.py`; the
-server imports them. `golden/golden.py` compares two server builds on synthetic long recordings.
+## Idle self-recycle (TemporalCoordination ADR-105 §3.1)
+
+A long-lived process keeps GPU buffers alive that it never uses again. After a request, once no
+non-health request is open (counted from the moment its headers arrive, so an upload still being
+received counts) for `MLX_STT_RECYCLE_QUIET_S` seconds and the footprint is above
+`MLX_STT_RECYCLE_FOOTPRINT_GIB`, the server logs a `RECYCLE` line and shuts down gracefully (exit 0).
+launchd's `KeepAlive` starts a fresh process. Rules and guards: `idle_recycle.py`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MLX_STT_RECYCLE` | `1` | `0` turns recycling off (counters stay) |
+| `MLX_STT_RECYCLE_FOOTPRINT_GIB` | `6` | footprint above which an idle process recycles |
+| `MLX_STT_RECYCLE_QUIET_S` | `60` | how long it must stay idle first |
+| `MLX_STT_RECYCLE_MIN_UPTIME_S` | `600` | no recycle before this age; an earlier check is postponed |
+| `MLX_STT_RECYCLE_MAX_PER_HOUR` | `3` | cap across restarts; above it an ERROR is logged and the process stays |
+| `MLX_STT_RECYCLE_HISTORY_PATH` | `~/Library/Application Support/mlx-stt/recycle_history.json` | where that count is kept |
+
+An upload that stops sending would hold the recycle off forever, so uploads have deadlines
+(`upload_guard.py`): no body bytes for `MLX_STT_UPLOAD_IDLE_S` (default 120) or a body not complete
+after `MLX_STT_UPLOAD_MAX_S` (default 7200) gets `408` with `code: local_stt_upload_timeout` and the
+connection is closed; resend the file. A slow upload that keeps sending is not cut. Each finished upload
+logs its size, duration and longest gap between chunks. `0` turns a deadline off.
+
+A process whose footprint is above the threshold at startup logs an ERROR and never recycles. Only run it
+under a supervisor that restarts on exit; started by hand, a recycle simply stops it.
+
+Install `windowing.py`, `stitching.py`, `long_audio.py`, `memory_counters.py`, `idle_recycle.py`,
+`upload_guard.py` and `voice_interop.py` beside `server.py`; the server imports them.
+`golden/golden.py` compares two server builds on synthetic long recordings.
 
 ## Scope
 
