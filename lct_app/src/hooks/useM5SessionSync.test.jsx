@@ -50,15 +50,27 @@ afterEach(async () => {
 });
 
 describe('useM5SessionSync', () => {
-  it('offers no transfer while recording, on quiet reopen, with stale content or without an explicit trusted destination and token', async () => {
+  it('offers no transfer while recording, on quiet reopen, with stale content or without a trusted destination and token', async () => {
     for (const props of [
       { stage: 'recording' }, { stage: 'paused' }, { quiet: true }, { bundle: { ...bundle, conversation_id: 'other' } },
-      { runtime: runtime('https://evil.example') }, { runtime: runtime('') }, { runtime: runtime(BRIDGE, '  ') },
+      { runtime: runtime('https://evil.example') }, { runtime: runtime('', '') }, { runtime: runtime(BRIDGE, '  ') },
     ]) {
       await render(props);
       expect(button()).toBeNull();
     }
     expect(fetch.mock.calls).toEqual([]);
+  });
+
+  it('uses the default trusted bridge origin when a token is saved without an explicit URL override', async () => {
+    await render({ runtime: runtime('') });
+    expect(button().textContent).toContain(`to the shared M5 Library at ${BRIDGE}`);
+    await send();
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      [`${BRIDGE}/health`, 'GET'],
+      [`${BRIDGE}/api/v1/sessions`, 'POST'],
+      [`${BRIDGE}/api/v1/sessions/${recording.id}/audio`, 'PUT'],
+    ]);
+    expect(container.textContent).toContain(`Sent to the shared M5 Library at ${BRIDGE}`);
   });
 
   it('sends one snapshot to the displayed origin without redirect or later automatic updates', async () => {

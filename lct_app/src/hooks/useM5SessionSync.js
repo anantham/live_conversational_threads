@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { TALKMAP_BRIDGE_CREDENTIAL_ID } from '../services/cloud/sitesProviderPreferences.js';
-import { normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint.js';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint.js';
 import { playableParts } from '../services/cloud/playableAudio.js';
 import { joinWebmOpus } from '../services/cloud/webmOpusJoin.js';
 import {
@@ -42,7 +42,7 @@ export function useM5SessionSync({ recording, stage, quiet = false, bundle, audi
   // A session POST replaces a whole library entry. Remember possible writes through
   // credential and stage changes, without retaining tokens, maps or audio.
   const exportsByKey = useRef(new Map());
-  const origin = normalizeTalkMapBridgeUrl(runtime?.preferences?.talkMapBridgeUrl);
+  const origin = normalizeTalkMapBridgeUrl(runtime?.preferences?.talkMapBridgeUrl?.trim() || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL);
   const token = runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID]?.trim();
   const id = recording?.id;
   const key = JSON.stringify([origin, id]);
