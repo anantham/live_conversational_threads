@@ -4,6 +4,26 @@
 - **TemporalCoordination's M5 upload waits up to 4 h per write (OPEN, TC change).** `transcribe_with_m5` (`grimoire/IndrasNet/core/transcription_service.py`) posts with `httpx.Timeout(14400, connect=30)`, so write and pool also wait 4 h, and nothing retries on the new 408. Next, in TC: a write timeout of about 120 s (separate from the long read timeout), treat 408 as retryable, and TCP keepalive on the client socket.
 - **`server.py` is ~900 lines (OPEN, older).** The new code went into `memory_counters.py` and `idle_recycle.py`; the split in `docs/TECH_DEBT.md` still applies.
 
+## 2026-12-17 · Draft #344 release checks and Calendar request
+
+- **Review before release.** Mixed M5/cloud map orders in
+  `openRouterClient.js` advance on a non-abort failure even after an uncertain
+  response. Exercise a lost reply with synthetic text, verify destinations
+  and reconcile this with the cloud-only stopping rule before release.
+- **Review before release.** The saved-pause plan in `SitesNewConversation.jsx`
+  rebuilds the ordinary M5 endpoint without the Malayalam selection. Test
+  reload and resume with synthetic speech and reconfirm the recipient.
+- **Review before release.** A saved token can accompany a changed allowed
+  address. Verify intended host binding and rotation. TalkMap’s HTTP reader
+  also has a 64 MiB completion threshold. Test larger synthetic audio on an
+  isolated receiver and verify complete playback or clear refusal.
+- **Feature request, separate from #344.** Offer an opt-in Calendar title when
+  a scheduled event overlaps web recording, including starts before the event.
+  Compare start-time matches with full recording overlap. Prefer a minimal
+  authorized title and time lookup, require selection for collisions, preserve
+  manual names and keep attendees, descriptions and model context separate.
+  No account linking or new disclosure is authorized by this note.
+
 ## 2026-12-12 · Voice enrollment controls
 
 The old installed M5 paired-audio fixture can produce only a suggestion with
@@ -3806,3 +3826,27 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** `SitesNewConversation.test.jsx` "confirms replacement after transcript-only failure…" presses Start before the conversation has been saved in this browser, and expects the question about unsaved audio. Under load the save wins and nothing is asked. It failed once in three full runs; on `main` `5adb8b65` it fails every time with a pause of 1.5 s before the press.
 - **Impact:** a red unit job that says nothing about the change under test.
 - **Next step:** hold the save open in that test (`fixture.write`), as its neighbours do.
+
+## 2026-12-16 · Linked worktree push and test environment
+
+A release fixture running from pre-push inherited the linked worktree's Git directory. Its synthetic commit moved the feature branch. The original tip was restored and verified. The regression test checks the child repository and remote tip without committing through a leaked directory.
+
+The Mac and Windows checkouts also had OpenAI 1.54.0 with HTTPX 0.28.1. Client construction fails before the egress test reaches its assertion. For an isolated check, use the version in lct_python_backend/requirements.txt (2.16.0). Keep shared runtime upgrades separate. The original dependency mismatch remains a blocker for checks in those unrefreshed environments.
+
+## 2026-12-18 · #344 release checks and #339 overlap
+
+The previously open destination, mixed order and paused language checks
+failed in seven synthetic tests on ff002c99. The local repair adds origin
+binding, refusal-only fallback, language persistence and a size guard.
+Device pairing, playback and reconnect still require acceptance.
+The #339 desktop capture branch contains remote-slice diarization, voice
+samples, pause and resume, and local mixed WAV retrieval absent from the
+#344 capture stub. Preserve #339 separately. Integrate that work only with
+the new authenticated transport and explicit recording consent intact.
+
+## 2026-12-18 · Device check blocked by unavailable TalkMap listener
+
+The M5 Serve route for port 5449 was configured for local port 8789.
+Loopback refused connections and health and preflights returned HTTP 502.
+Recheck the running TalkMap build and Local Pull Bridge before attempting
+pairing. Do not infer CORS or credential behavior from a gateway failure.

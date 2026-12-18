@@ -473,3 +473,38 @@ describe('the limit, across a pause', () => {
     expect(host.querySelector('footer').textContent).toContain('3:20 left');
   });
 });
+
+it('resumes saved Malayalam through the same bridge even after the default language changes', async () => {
+  const bridge = 'https://box.tail4741ad.ts.net:5449';
+  fixture.saved = record({}, { sttLanguage: 'ml', recipients: ['m5_tailnet:' + bridge] });
+  const value = runtime(['m5_tailnet'], { talkMapBridgeUrl: bridge });
+  value.keys = { talkmap_bridge: 'synthetic-bridge', m5_tailnet: 'wrong-token' };
+  await open(value);
+  await press('Resume recording');
+  expect(last()).toMatchObject({ language: 'ml', url: bridge + '/api/v1/stt/transcriptions?language=ml', token: 'synthetic-bridge' });
+  await settle(300);
+  expect(fixture.writes.at(-1).recording.sttLanguage).toBe('ml');
+  expect(JSON.stringify(fixture.writes)).not.toContain('synthetic-bridge');
+});
+
+it('asks before resuming Malayalam to a new bridge and sends nothing on refusal', async () => {
+  const bridge = 'https://other.tail4741ad.ts.net:5449';
+  fixture.saved = record({}, { sttLanguage: 'ml', recipients: [BOX] });
+  await open(runtime(['m5_tailnet'], { talkMapBridgeUrl: bridge }));
+  await press('Resume recording');
+  expect(host.querySelector('dialog').textContent).toContain('other.tail4741ad.ts.net:5449');
+  expect(fixture.made).toEqual([]);
+});
+
+// A new mount has no export receipts. A saved, finished recording cannot issue another POST.
+it('keeps Send and Retry unavailable after opening complete local audio without a map, even when paired', async () => {
+  const bridge = 'https://box.tail4741ad.ts.net:5449';
+  fixture.saved = record({ stage: 'stopped' });
+  const value = runtime(['m5_tailnet'], { talkMapBridgeUrl: bridge });
+  value.keys = { talkmap_bridge: 'synthetic-bridge' };
+  await open(value);
+  expect(button('Start session')).toBeTruthy();
+  expect(button('Resume recording')).toBeUndefined();
+  expect(host.querySelector('section[aria-label="Shared M5 Library"]')).toBeNull();
+  expect(fetch.mock.calls.some(([url]) => String(url).startsWith(bridge))).toBe(false);
+});

@@ -55,6 +55,7 @@ export function createLiveRecordingSession({
     transcribe = false,
     m5Url = '',
     m5Token = '',
+    sttLanguage = '',
     includeVoiceSamples = false,
     voiceRecordingId = null,
   } = plan || {};
@@ -101,6 +102,7 @@ export function createLiveRecordingSession({
     made = new SessionClasses.M5TailnetLiveSession({
       url: m5Url,
       token: m5Token,
+      ...(sttLanguage ? { language: sttLanguage } : {}),
       ...(from ? { resumeFrom: from } : {}),
       onStage: value => {
         handleStage(value);

@@ -96,7 +96,10 @@ describe('preview exports', () => {
 // Each test here runs up to twenty real git processes (2.4 s for the slowest on an idle machine), so the
 // default 5 s limit times out on a busy one. The assertions are unchanged; only the wait is longer.
 describe('release facts and commit export against real git', { timeout: 30_000 }, () => {
-  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.test', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  // Also isolate direct Vitest runs from any caller's worktree and index.
+  // The exporter itself still sees process.env in the decoy-repository tests.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.test', '-c', 'init.defaultBranch=main', ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   function repos() {
     const root = mkdtempSync(join(tmpdir(), 'lct-release-git-'));
     scratch.push(root);
@@ -231,6 +234,8 @@ describe('release facts and commit export against real git', { timeout: 30_000 }
     chmodSync(join(work, 'lct_app/bin/run.sh'), 0o755);
     symlinkSync('../src/subst.js', join(work, 'lct_app/bin/link.js'));
     git(work, 'add', '-A');
+    // Windows does not infer the Git executable bit from chmod.
+    git(work, 'update-index', '--chmod=+x', 'lct_app/bin/run.sh');
     git(work, 'update-index', '--add', '--cacheinfo', `160000,${'c'.repeat(40)},lct_app/vendor`);
     git(work, 'commit', '-m', 'attributes');
     const sha = git(work, 'rev-parse', 'HEAD');
@@ -250,15 +255,19 @@ describe('release facts and commit export against real git', { timeout: 30_000 }
       return { mode, oid, path: path.replace(/^lct_app\//, '') };
     });
     expect(committed.length).toBeGreaterThan(8);
+    expect(committed).toContainEqual(expect.objectContaining({ path: 'bin/run.sh', mode: '100755' }));
+    expect(committed).toContainEqual(expect.objectContaining({ path: 'bin/link.js', mode: '120000' }));
     const tree = extractCommitTree(work, sha);
     try {
       for (const { mode, oid, path } of committed) {
         const target = join(tree.root, path);
         if (mode === '160000') { expect(existsSync(target)).toBe(false); continue; }
-        if (mode === '120000') { expect(readlinkSync(target)).toBe('../src/subst.js'); continue; }
+        if (mode === '120000') { expect(readlinkSync(target)).toBe(join('..', 'src', 'subst.js')); continue; }
         expect(lstatSync(target).isFile()).toBe(true);
         expect(git(work, 'hash-object', '--no-filters', target)).toBe(oid);
-        expect(statSync(target).mode & 0o777).toBe(mode === '100755' ? 0o755 : 0o644);
+        // NTFS exposes read-only vs writable through chmod, not Unix execute bits.
+        const mask = process.platform === 'win32' ? 0o600 : 0o777;
+        expect(statSync(target).mode & mask).toBe((mode === '100755' ? 0o755 : 0o644) & mask);
       }
       expect(readFileSync(join(tree.root, 'src/subst.js'), 'utf8')).toContain('$Format:%H$');
       expect(readFileSync(join(tree.root, 'src/lines.txt'), 'utf8')).toBe('one\ntwo\n');
@@ -269,8 +278,8 @@ describe('release facts and commit export against real git', { timeout: 30_000 }
 
   it('refuses tree paths that would write outside the extraction, as git archive did', () => {
     const { root, work } = repos();
-    const mktree = (lines) => execFileSync('git', ['mktree'], { cwd: work, input: lines.join('\n') + '\n', encoding: 'utf8' }).trim();
-    const blob = (text) => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: work, input: text, encoding: 'utf8' }).trim();
+    const mktree = (lines) => execFileSync('git', ['mktree'], { cwd: work, env, input: lines.join('\n') + '\n', encoding: 'utf8' }).trim();
+    const blob = (text) => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: work, env, input: text, encoding: 'utf8' }).trim();
     const commit = (lctApp) => git(work, 'commit-tree', mktree([`040000 tree ${lctApp}\tlct_app`]), '-m', 'hostile');
     // lct_app/../../<name> would land next to the temporary directory.
     const escaped = `lct-release-escape-${Date.now()}.js`;
@@ -289,8 +298,8 @@ describe('release facts and commit export against real git', { timeout: 30_000 }
   // 2026-11-29 review: a root-level lct_app that is a symlink became tree.root itself, pointing anywhere.
   it('refuses a commit whose lct_app is a symlink or missing', () => {
     const { root, work } = repos();
-    const mktree = (lines) => execFileSync('git', ['mktree'], { cwd: work, input: lines.join('\n') + '\n', encoding: 'utf8' }).trim();
-    const blob = (text) => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: work, input: text, encoding: 'utf8' }).trim();
+    const mktree = (lines) => execFileSync('git', ['mktree'], { cwd: work, env, input: lines.join('\n') + '\n', encoding: 'utf8' }).trim();
+    const blob = (text) => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: work, env, input: text, encoding: 'utf8' }).trim();
     const outside = join(root, 'outside-root');
     mkdirSync(outside);
     writeFileSync(join(outside, 'planted.js'), 'export const planted = true;\n');

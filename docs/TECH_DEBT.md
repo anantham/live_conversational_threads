@@ -617,3 +617,23 @@ fixture now exercises routed requests on a disposable listener.
 ### 2026-11-30 — Recording page
 
 `lct_app/src/pages/SitesNewConversation.jsx` is 885 lines (720 before pause and resume): setup checks, starting, resuming and finishing, live checks, pins, saving and the whole layout. The natural split is a `useRecordingController` hook for everything between a press and a session (`pressStart` to `begin`, `claim`, `taking`, `savedWork`), which is also where the hard rules are.
+
+## 2026-12-16 · Hook and release fixtures
+
+scripts/ci_local.sh handles both scope selection and execution. If check setup grows again, extract the tool discovery functions and keep the real-push contract in scripts/test_ci_local_gating.sh. The Git fixtures in sitesRelease.test.js could move together to a fixture module if another suite needs them. Keep their environment separate from releaseGuard's production Git environment.
+
+## 2026-12-17 · Finding Sites decisions
+
+The Sites milestone board, issue list and work log retain long historical
+records. Preserve their links and chronology. If navigation becomes difficult,
+split completed periods into dated archives with a short current index. Keep
+duplicate ADR numbers disambiguated by filename, including both ADR-071 records.
+
+## 2026-12-18 · #344 routing
+
+SitesNewConversation.jsx (923 lines) mixes consent, saved sessions and
+recording control. Extract the saved and new recording destination plans
+together. openRouterClient.js (604 lines) should delegate provider sequencing
+for all tasks to a common implementation. RecordedConversations.jsx
+(397 lines) can split local rows from the paired library and its request
+lifetime. Keep explicit export independent from local storage and recording.

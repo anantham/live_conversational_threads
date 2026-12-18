@@ -12355,3 +12355,204 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 ## 2026-12-12 — Review by risk
 
 The owner replaced blanket independent review with three tiers in `AGENTS.md`, also read through `CLAUDE.md`. Medium risk for written workflow guidance. Self-review checked that ordinary docs require applicable CI, routine fixes add author review, and consent, identity, delivery or unclear changes still require independent review. The example now specifies the repository's merge-commit method. No CI jobs, scripts, provider permissions or release permissions changed.
+
+## 2026-12-16 20:58 IST — Wire `threads.adityaarpitha.com` (`lct_app`) to hardened TalkMap M5 Tailscale bridge
+
+- **Risk tier:** **High** — touches recording destinations (Malayalam/Manglish SraVaani STT via M5 Bridge), Bearer token credential storage (`talkmap_bridge`), authentication headers, Shared M5 Library sync, and `m5_ollama` provider routing. Independent AI-family review is required before merging to `main`.
+- **Changes:**
+  - `lct_app/src/services/tailnetEndpoint.js`: Added strict `normalizeTalkMapBridgeUrl` / `isAllowedTalkMapBridgeUrl` (only `https://<machine>.<trusted-tailnet>.ts.net[:port]` or local `http://127.0.0.1:<port>`, failing closed on arbitrary/Funnel hosts, subpaths, credentials, queries) plus `normalizeBridgeSttUrl` / `buildTalkMapSttUrl` for allowlisted SraVaani Malayalam/Manglish query params.
+  - `lct_app/src/services/cloud/sitesProviderPreferences.js` & `sitesProviderCredentialStore.js`: Added `talkMapBridgeUrl`, `m5SttLanguage`, `m5_ollama` in `MAP_PROVIDER_IDS`, and encrypted device-local `talkmap_bridge` Bearer token storage.
+  - `lct_app/src/services/cloud/talkMapLocalLiveSession.js`: Implemented TalkMap M5 bridge client with Bearer auth, Tailscale + local Mac (`127.0.0.1:8789`) fallback probing (`M5 Connected`, `Token Required`, `M5 Offline / Tailscale Disconnected`), Shared M5 Library CRUD + audio blob/URL fetch + audio upload, LLM model listing, and STT status.
+  - `lct_app/src/services/cloud/m5OllamaClient.js`, `openRouterClient.js`, `mapConsent.js`, `ConversationServiceStatus.jsx`: Wired `m5_ollama` directly to `POST <bridgeUrl>/api/v1/llm/chat` with Bearer auth, origin-keyed map consent, `openRouterGeneration.js` schema validation, and guaranteed isolation so `m5_ollama` and its Bearer token are never forwarded to `/api/cloud/*`.
+  - `lct_app/src/services/cloud/m5TailnetLiveSession.js` & `liveRecordingSessionFactory.js`: Added optional Malayalam / Manglish (`language: 'ml'`) live STT targeting `<bridgeUrl>/api/v1/stt/transcriptions?language=ml` with Bearer auth and `/api/v1/stt/status` readiness check.
+  - `lct_app/src/components/settings/M5BridgeSettingsCard.jsx` & `SitesProviderSettings.jsx`: Added M5 Tailscale Bridge settings UI (URL, encrypted Bearer token, Test M5 connection, status badges, Ollama models & SraVaani readiness, `m5_ollama` fallback chain option).
+  - `lct_app/src/components/browse/RecordedConversations.jsx`: Added Shared M5 Library via Tailscale with badge, open with `.threads` + fetched audio `File` for iPad playback, inline Rename (`PATCH`), and Move to Trash (`DELETE`).
+  - `lct_app/src/hooks/useScreenWakeLock.js`, `useM5SessionSync.js`, & `lct_app/src/pages/SitesNewConversation.jsx`: Added Screen Wake Lock while recording (re-acquired on `visibilitychange`, released on pause/stop/unmount), non-blocking post-recording auto-sync to M5 Library, and M5 live speech language selector (English FluidAudio vs Malayalam/Manglish SraVaani).
+- **Verification:**
+  - All 16 touched/new/related Vitest suites: 16/16 passed (419/419 tests), including `tailnetEndpoint.test.js`, `talkMapLocalLiveSession.test.js`, `m5OllamaClient.test.js`, `m5TailnetLiveSession.test.js`, `useScreenWakeLock.test.jsx`, `useM5SessionSync.test.jsx`, `RecordedConversations.test.jsx`, `SitesRuntimeSettings.test.jsx`, `SitesTailnetDefault.test.jsx`, `recordingConsent.test.js`, `mapConsent.test.js`, `SitesNewConversation.mapConsent.test.jsx`, `SitesNewConversation.test.jsx`.
+  - Full `npm test`: 298/299 suites passed (4,231 tests; sole remaining failure is preexisting Windows-only `sitesRelease.test.js` symlink/git path check).
+  - ESLint on all 22 touched/new files: 0 errors.
+  - `npm run build` and `npm run build:sites-worker`: both succeeded cleanly.
+
+## 2026-12-16 21:50 IST · Isolate pre-push Git and release fixtures
+
+- scripts/ci_local.sh lines 147–158 and 213–220 count paths portably and clear Git's local repository variables after deciding which checks apply. The scope and checks are unchanged.
+- scripts/test_ci_local_gating.sh lines 194–219 exercise a linked worktree pushing to a temporary bare repository. The new test failed before isolation (27/29 checks passed) and passed afterwards (29/29 on the Mac).
+- lct_app/src/services/serverless/sitesRelease.test.js lines 99–103 and 239–305 keep synthetic Git writes independent, preserve exact fixture bytes, and check symlink paths and file modes using native semantics. All 23 Mac release tests passed. Windows previously failed 5/23, then 1/23 with automatic line ending conversion disabled. Windows chmod reported 0666 for both modes.
+- lct_app/tests/intent/site-release-provenance.md records the platform contract. ISSUES.md records the stale shared Python packages and docs/TECH_DEBT.md records the next split points.
+- Both hosts passed the OpenAI egress test using the existing 2.16.0 pin in disposable directories. No shared Python packages or global Git settings changed. The bridge still needs independent review before merge.
+
+## 2026-12-17 00:19 IST · PR 344 recording export
+
+Codex owns fix/bridge-ci-isolation from 82853d92. High risk (recording consent).
+SitesNewConversation.jsx 620,873 and useM5SessionSync.js 1–91 replace automatic
+sync with a single named send in Files & export. talkMapLocalLiveSession.js
+146 confines authenticated probes to one origin. Adjacent tests and
+tests/intent/recording-consent-once.md cover both storage choices, cancellation,
+retries, complete remux or refusal, and partial receipts. 264/264 focused tests
+passed, worker built, lint had four existing hook warnings. Next gate is
+independent review, then real iPad acceptance separately. No deployment.
+
+## 2026-12-17 00:30 IST · PR 344 retry verification and review receipt
+
+- Root is integration owner; authoritative task checkout is `/private/tmp/lct-bridge-check.CqZ4mydf/fix`, source `1dd57112` (after `fd2c0231`, base `82853d92`). High risk: recording export and partial remote writes. No push, merge or deployment.
+- Outcome: explicit recording snapshot export, complete audio or refusal, and audio-only retry without replacing a shared session. Acceptance: prior focused 266/266 tests; final hook suite 12/12 and Sites Worker build passed at `1dd57112`. Existing lint warnings remain. Real iPad acceptance remains separate.
+- Independent review: xAI Grok `grok-4.6`, read-only/no-memory, empty tools, web disabled, permission mode dontAsk. Coordinator inspected and scanned bounded packets; exclusions were credentials, personal data, transcripts, logs and unrelated files. Initial packet `bridge.txt`: 12618 bytes, SHA256 `f7c0bcc96b6faeb2b20a4e91eaa8b378d1e6200f03b9e138877c215015182efa`; retry packet `retry.txt`: 8555 bytes, SHA256 `1e275c4b931bf76a57228bbe01c79da2d272c01582330cff8e383522c6915143`.
+- Initial packet was the `fd2c0231~..fd2c0231` diff (-U1) for the hook, page export integration and client probe; no test source was sent. It flagged repeat upserts and status resets; `1dd57112` preserves write state per origin/session, blocks uncertain session retries and retries audio only. Receipt-shape concern was checked against TalkMap server source and client JSON passthrough. Invalid timestamps now fail eligibility. Single-part completeness relies on the existing playableParts producer contract; probe origin is normalized on both sides.
+- Follow-up packet contains the final hook and page diff at `1dd57112`, focused on retry and consent; no test source was sent. Output remained empty after a further 90-second wait; empty output is not a review verdict. Harness stderr reports two hook-loading errors. Independent final review is PENDING and remains the next evidence checkpoint; do not treat this receipt as approval. No new reviewer invocation or product change in this verification slice.
+
+## 2026-12-17 00:33 IST · Confirm receipts through cancellation
+
+Follow-up Grok review arrived: confirmed POST/PUT receipts could be lost after cancellation, and retries could display stale errors. The hook now stores valid receipts before checking cancellation, while cancellation still prevents continued uploads and view updates. Lost/invalid POST receipts deliberately remain fail-closed. Added deferred POST/PUT cancellation and audio-only retry tests, plus current probe-error coverage: 15/15 hook tests pass, final Worker build passes. High risk unchanged; substantive change requires fresh independent review.
+
+- Cancellation fix source: `99be1a69`; changed hook and hook tests also pass ESLint with zero warnings/errors. Fresh xAI/Grok `grok-4.6` review launched with no-memory, empty tools, web disabled and dontAsk in clean `safe-review`; packet contains only the final hook plus review instructions (6347 bytes, SHA256 `eb2883d02d8c132b379ce987a1f86fd8e83d558e4f56624e07937b2f551613cc`). Packet manually inspected and scanned; no credentials, personal data, runtime artifacts or unrelated sources. Output remains empty after about 100 seconds; stderr reports two hook-loading errors. Review session `97565`, output `../safe-review/receipt.out`, remains pending and does not certify the fix. No push/deploy.
+
+## 2026-12-17 01:33 IST · PR 344 local export gate
+
+The delayed independent xAI Grok 4.6 review of the scanned hook packet
+for 99be1a69053dde560940a02ee5d06c8a9acaed60 returned PASS. It confirms
+cancellation prevents subsequent sends, valid receipts survive cancellation,
+and an uncertain session write cannot be retried as a replacement. The packet
+and exclusions are recorded above. Five final Vitest files passed 269/269,
+including both storage choices on the page, receipt recovery and remux checks.
+This covers the consent repair only. It does not certify the full bridge PR,
+the physical tablet route, or production. The upstream draft remains 82853d92.
+
+## 2026-12-17 10:22 IST · PR #344 documentation and privacy
+
+Root integrates from draft head 5c898856 on docs/344-bridge-guides in
+`/private/tmp/lct-344-docs-5c898856`. High risk because readers rely on the
+disclosure to decide who receives recordings and text. No change to routing,
+permissions, sync behavior or Calendar access. See the Sites migration board
+(lines 1–13) for scope and the remaining release gates.
+
+- ADR-074 (1–46), ADR-075 (1–49) and ADR-076 (1–45) document the proposed
+  bridge boundary, explicit export and mixed-provider behavior. INDEX.md
+  (1–118) includes all 84 decisions exactly once, with both 071 files preserved.
+  IPAD_SETUP.md (1–108) and TALKMAP_BRIDGE_API.md (1–118) cover setup,
+  recovery and synthetic HTTP examples. Checked against local TalkMap 078f2f5,
+  including router and library code identical to ef16422. Calendar instructions
+  also checked against TemporalCoordination f5abf9c1. No live meeting used.
+- ISSUES.md (1–20) records the web Calendar request and outstanding review
+  of mixed fallback, saved Malayalam resume, host changes and large uploads.
+  TECH_DEBT.md (625–630) records the historical log navigation issue. These
+  release concerns do not block describing the draft accurately.
+- SitesPrivacy.jsx (14,36–47) explains shared reads, explicit sends, access
+  after removing a token, processing and fallback. SitesPrivacy.test.jsx
+  (47–66) and tests/intent/sites-privacy-disclosure.md in lct_app describe
+  and test these distinctions. The previous page failed both new expectations.
+  Ten focused suites passed 303/303, changed JSX lint and Sites Worker build
+  passed. Documentation checks verified 114 local links and six JSON examples.
+- Combined CI first hit sandbox loopback and /dev/fd restrictions plus an old
+  shared telemetry installation missing pkg_resources. The isolated loopback
+  test passed 15/15. With the existing disposable pinned OpenAI 2.16.0 and
+  OpenTelemetry 1.41.1/0.62b1 packages and disposable runtime roots, all six
+  scripts/ci_local.sh checks passed. Vitest 4253/4253 in 299 files, backend
+  2183 passed and 6 skipped, observability contracts 19 passed and 6 skipped.
+  Promtool used the standard no-sibling stub. No shared packages changed.
+- Review against 5c898856 plus the documentation delta. Gemini quota exhausted.
+  Grok 4.6 reviewed the three proposed ADRs, both guides, changed disclosure
+  excerpts and applicable privacy test and intent excerpts. Packet 26117 bytes,
+  SHA256 `384a40a2489b7bb1e71ab2e1d1c1379822eb6b9c04355340f3aeada1bc1af6a2`.
+  All three findings confirmed in source. Clarified mixed map fallback on lost
+  replies, token transmission when testing another address and token survival
+  across Site sign-out. Updated the iPad guide and assertions. Final privacy
+  and access tests passed 44/44, changed JSX lint and both builds passed.
+  The combined run above predates these wording corrections.
+- Follow-up covers only those corrected privacy, guide and test excerpts,
+  3003 bytes, SHA256 `7b2c1b0a106a9d2aeca4732647957d92f73cb8746273b5a9826fc04b29252a9d`.
+  Both Grok packets were inspected and scanned, excluding credentials,
+  participant data, private logs, transcripts and unrelated files. Fresh
+  sessions with memory, web and tools disabled reported two hook-loading
+  errors. Neither packet certifies the bridge implementation or deployment.
+- Grok 4.6 follow-up reported one remaining omission in the tablet excerpt.
+  Reused the reviewed privacy sentence verbatim beside the iPad map choice
+  and verified exact text parity after whitespace normalization. This is a
+  placement change only. No blanket PASS claimed. Complete high-risk PR
+  review remains required before merge.
+
+## 2026-12-18 00:03 IST · #344 recipient and credential checks
+
+Owner is Codex on fix/344-bridge-routing at ff002c99. High risk for
+credentials, consent and recipient selection. Test intent
+- An uncertain reply in either order must stop map, claim and epistemic
+  generation. Explicit provider refusals may advance to approved fallback.
+- An encrypted bridge token must authenticate its saved origin. No draft,
+  changed address or other tab may forward it elsewhere.
+- A paused Malayalam session must keep its language and ask before a new
+  destination, without storing any bearer token in the recording.
+
+Evidence for the same slice
+- On ff002c99 the four focused suites had 7 failures and 102 passes.
+  On the repair all 109 passed. The adjacent run passed 439 tests across
+  18 suites. The export suite subsequently passed all 16 tests including
+  one byte above the body threshold and the exact 64 MiB control.
+- sitesProviderCredentialStore and SitesRuntimeProvider bind AES-GCM to
+  origin, refuse unbound keys and keep bridge credentials out of cloud
+  provider checks. M5BridgeSettingsCard withholds tokens on draft changes.
+  RecordedConversations resets the library and cancels pending reads.
+- SitesNewConversation resolves the same Malayalam route for new and
+  saved recordings. openRouterClient limits mixed recipient changes to
+  explicit 401, 403, 404 and 429 provider refusals. useM5SessionSync guards
+  both request sizes before posting. See ADR-074, ADR-075 and ADR-076.
+- Vite and Sites Worker builds passed. ESLint reported zero errors and
+  four hook-dependency warnings in SitesNewConversation. No production
+  device acceptance, change to the hosted draft or permission expansion.
+- Full Vitest at this revision passed 4,267 of 4,268 tests in the sandbox.
+  The sole failure was a denied loopback listen in publicDrive.test.js.
+  With loopback allowed, all 15 tests in that file passed, including the
+  redirect refusal. This was a focused rerun, not a second full run.
+
+## 2026-12-18 00:17 IST · #344 library selection and review
+
+High risk for credentials and shared-library writes. Codex owns the
+fix/344-bridge-routing checkout. The base candidate 984d0c5e passed all
+119 Chromium Site scenarios. A separate 820×1180 Chromium touch test with
+all requests intercepted showed an unauthenticated first probe, token
+recovery after reload, authorized status requests to the first host, no
+plaintext token in localStorage and no authorization to the next host.
+
+Grok 4.6 (reported grok-4.6-build, two hook loader warnings) requested
+changes on 984d0c5e vs 25210e07. The pseudonymized code and test packet
+was 206215 bytes, SHA-256
+6bca8908305def7e3d81de370eec72233fd0661a7b5015331c8753fff506520f.
+
+- Confirmed in two failing component cases that token-free localhost
+  Browse could substitute the loopback library for an offline or locked
+  remote. RecordedConversations now normalizes the selected destination,
+  disables fallback and checks the returned URL before listing entries.
+  All 27 library, bridge and export checks passed after correction.
+- The proposed repeat POST on reopening a finished recording did not
+  reproduce. SitesNewConversation restores it with quiet set, savedRecording
+  refuses to resume it, and useM5SessionSync excludes quiet pages. All
+  73 resume tests passed, including the new paired, stopped, no-map case.
+  Retry after leaving remains unavailable. No new receipt storage.
+- ESLint passed on all three changed files. The next checkpoint is
+  independent disposition of both findings. No publishing or live edits.
+- A merge simulation against #339 d3b2f922 produced six conflicts in the
+  Browse, new conversation and bridge modules and their tests.
+- On this Mac the 5449 Serve route pointed to 127.0.0.1:8789, which
+  refused connections. Remote health and both preflights returned 502.
+  This blocks live validation until TalkMap serves the bridge again.
+
+## 2026-12-18 00:20 IST · #344 review and local acceptance
+
+Code head 45b72bb5f0c58f372e827c49b8b47e0230ca10e9. Grok 4.6 reported
+grok-4.6-build and APPROVED the scoped follow-up. Both prior findings
+closed. The CLI logged two hook loader warnings. The follow-up contained
+the code and test diff from 984d0c5e and relevant caller excerpts only.
+18969 bytes, SHA-256
+c792a8fffb3e043030fc5e5cd0e72ad56e0093996545a9777733c443fef7ae5d.
+
+The combined Vitest run passed 4271 of 4271 tests across 299 files with
+loopback allowed. The Site client and server build passed. The simulated
+Chromium tablet check on the rebuilt app included Browse and saw only the
+unauthenticated health probe to the selected locked bridge after switching
+hosts. The earlier 119-case Chromium run predates the library correction.
+No private recording, real token or physical iPad participated in these tests.
+
+Public draft #344 remains at ff002c99. Publication, hosted checks,
+restoring the Mac listener, Site release and device acceptance remain.
+Production reported 24eb1e72 during this check. The next device evidence
+is a healthy bridge, an accepted Site origin and a refused unrelated origin
+before testing playback with disposable audio.

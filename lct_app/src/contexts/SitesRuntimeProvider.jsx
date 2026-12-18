@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
 import { SpeechDefaultContext } from './SpeechDefaultContext';
-import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint';
+import { TALKMAP_BRIDGE_CREDENTIAL_ID, PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
 import { tailnetHealthUrl, tailnetReach } from '../services/cloud/tailnetReach';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
 
@@ -56,6 +57,7 @@ export default function SitesRuntimeProvider({ children }) {
   }, []);
 
   const refreshProvider = useCallback(async (id, revision) => {
+    if (id === TALKMAP_BRIDGE_CREDENTIAL_ID) throw new Error('Check the bridge directly in Settings.');
     const { entries } = await readSavedProviderCredentials();
     const entry = entries[id];
     if (!entry || entry.revision !== revision) throw new Error('The saved key changed. Refresh models for the current key.');
@@ -90,9 +92,12 @@ export default function SitesRuntimeProvider({ children }) {
   const automatic = !stored.speechChosen;
   const speechDefault = useMemo(() => ({ automatic, state, blocked, watch, check, checkForStart }), [automatic, state, blocked, watch, check, checkForStart]);
 
+  const bridgeOrigin = normalizeTalkMapBridgeUrl(preferences.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL);
   const runtime = useMemo(() => ({
     preferences,
-    keys: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.key])),
+    keys: Object.fromEntries(Object.entries(entries)
+      .filter(([id, entry]) => id !== TALKMAP_BRIDGE_CREDENTIAL_ID || (bridgeOrigin && entry.origin === bridgeOrigin))
+      .map(([id, entry]) => [id, entry.key])),
     catalogs: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.models])),
     catalogRecords: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, { revision: entry.revision, fetchedAt: entry.modelsFetchedAt }])),
     credentialsReady,
@@ -107,13 +112,14 @@ export default function SitesRuntimeProvider({ children }) {
       setStored(next);
     },
     async setKey(id, key) {
-      if (key) await writeSavedProviderKey(id, key);
+      if (key && id === TALKMAP_BRIDGE_CREDENTIAL_ID) await writeSavedProviderKey(id, key, bridgeOrigin);
+      else if (key) await writeSavedProviderKey(id, key);
       else await deleteSavedProviderKey(id);
       channel.current?.postMessage(null);
       await reloadCredentials();
     },
     refreshProvider,
-  }), [preferences, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
+  }), [preferences, bridgeOrigin, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
 
   return <SitesRuntimeContext.Provider value={runtime}><SpeechDefaultContext.Provider value={speechDefault}>{children}</SpeechDefaultContext.Provider></SitesRuntimeContext.Provider>;
 }

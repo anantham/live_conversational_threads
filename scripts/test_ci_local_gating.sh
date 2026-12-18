@@ -8,6 +8,7 @@
 # - A file moved or deleted out of a checked directory still triggers that
 #   directory's checks.
 # - Several refs in one push are judged together.
+# - Child Git commands see their own repository even inside a linked worktree hook.
 # - A failing check blocks the push; a push with nothing to check goes through.
 #
 # Method: throwaway repositories and real `git push` through the hook written
@@ -191,6 +192,31 @@ git checkout -q -b no-upstream
 out="$(CI_LOCAL_PLAN_ONLY=1 bash scripts/ci_local.sh </dev/null 2>&1 || true)"
 assert_plan "direct run, no ref list and no upstream -> every check" "$out" "$ALL" ""
 git checkout -q main
+
+# Run an actual backend-only hook from a linked worktree. Its test double
+# reads a second repository, just as the release fixtures do. Never write
+# through an inherited GIT_DIR, even when testing the broken hook.
+git worktree add -q -b linked-check "$TMP/linked" origin/main
+git init -q "$TMP/fixture"
+git -C "$TMP/fixture" symbolic-ref HEAD refs/heads/fixture-only
+cat >"$TMP/check-python" <<'PROBE'
+#!/usr/bin/env bash
+set -eu
+if [[ "$1" == "-c" ]]; then exit 0; fi
+[[ "$(git -C "$FIXTURE" symbolic-ref HEAD)" == refs/heads/fixture-only ]] || { echo "child did not see fixture HEAD" >&2; exit 1; }
+echo "child saw fixture HEAD"
+PROBE
+chmod +x "$TMP/check-python"
+(
+  cd "$TMP/linked"
+  echo "x = 7" >lct_python_backend/mod.py
+  commit_all "exercise child repository isolation"
+)
+linked_head="$(git -C "$TMP/linked" rev-parse HEAD)"
+out="$(FIXTURE="$TMP/fixture" LCT_PYTHON="$TMP/check-python" git -C "$TMP/linked" push origin linked-check 2>&1 || true)"
+assert_true "linked hook -> test process reads its fixture" grep -q "child saw fixture HEAD" <<<"$out"
+assert_true "linked hook -> remote got the intended commit" test "$(git --git-dir="$TMP/remote.git" rev-parse --verify refs/heads/linked-check 2>/dev/null || true)" = "$linked_head"
+assert_true "linked hook -> checkout unchanged" test -z "$(git -C "$TMP/linked" status --porcelain)"
 
 # Real (non-plan) runs: the hook's exit status must decide the push.
 git checkout -q -b blocked origin/main
