@@ -8,6 +8,8 @@ free-space guess; spans are clamped; one window returns mlx-whisper's own dict a
 recordings up to 25 min are one VAD slice; decode files are created 0600 with O_EXCL|O_NOFOLLOW; window cuts
 advance at least half a window. 12 new tests, all failing on the reviewed code; 16 of 16 mutants killed.
 Golden rerun after the fixes: unchanged quality (conv60 DER 18.09 %, conv45 11.37 %), 5-min clip identical to old.
+Round 2 (4 findings) and round 3 (1: hard link / FIFO at the decode path) also fixed with tests; ffmpeg's full-disk
+exit code measured as 228 on a 4 MB volume. Final code re-measured on conv60: same WER/DER/speakers, peak 9.01 GiB.
 
 ## 2026-12-18 04:30 IST · mlx-stt bounded windows: golden results (owner decision needed on DER)
 

@@ -336,6 +336,17 @@ def test_a_decode_can_run_again_and_tightens_an_old_file(tmp_path):
     with pytest.raises(server.DecoderUnavailable):
         server._decode_samples(str(path), "f32le")
     assert not (tmp_path / "elsewhere").exists()
+    # a hard link to someone's file and a FIFO are refused without touching them
+    assert not os.path.lexists(tmp_path / "a.wav.f32le"), "the refused link is cleared, its target untouched"
+    (tmp_path / "theirs").write_bytes(b"keep me")
+    os.link(tmp_path / "theirs", tmp_path / "a.wav.f32le")
+    with pytest.raises(server.DecoderUnavailable):
+        server._decode_samples(str(path), "f32le")
+    assert (tmp_path / "theirs").read_bytes() == b"keep me"
+    os.unlink(tmp_path / "a.wav.s16le") if os.path.lexists(tmp_path / "a.wav.s16le") else None
+    os.mkfifo(tmp_path / "a.wav.s16le")
+    with pytest.raises(server.DecoderUnavailable):  # returns at once instead of blocking in open
+        server._decode_samples(str(path), "s16le")
 
 
 def test_the_decodes_are_owner_only(tmp_path):

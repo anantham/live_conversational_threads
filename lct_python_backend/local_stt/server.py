@@ -36,6 +36,7 @@ from logging.handlers import RotatingFileHandler
 import math
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -328,9 +329,14 @@ def _decode_samples(path: str, sample_format: str):
             budget = _decode_budget(os.path.getsize(path))
             # The decode is the whole recording: owner-only like the upload, and never through a
             # link planted at its name (ffmpeg's -y then truncates this file in place).
-            fd = os.open(out_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            fd = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             try:
+                # Only a plain file of our own: never empty or re-mode a FIFO or another name's inode.
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    raise DecoderUnavailable("the decode file is not a plain file of this server's own")
                 os.fchmod(fd, 0o600)  # also tightens a file left by an older build
+                os.ftruncate(fd, 0)
             finally:
                 os.close(fd)
             decoded = subprocess.run(
