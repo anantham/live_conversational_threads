@@ -578,6 +578,7 @@ Concrete paths for the shared-core protocols above (everything else lives in the
 - App code lives under `lct_app/` (React frontend); Python backend at repo root.
 - Scratch/experiment/probe files -> `tmp/` (gitignored), NEVER the repo root. The old root `.tmp_*` convention is retired (root swept 2026-07-02; preserved artifacts live in `tmp/kept/`).
 - Note: this repo's `CLAUDE.md` is a one-line pointer to `AGENTS.md` — AGENTS.md is the single source of truth.
+- **Fleet registries** -> TemporalCoordination `docs/fleet/README.md` (shared AI services, startup items, deployments, CI runners, network routes, credential locations, scheduled jobs on the M5 and the Asus). Read the relevant registry before you integrate with, restart, deploy, disable or clean up a service, runner, tunnel, proxy, scheduled job or startup item, including this repo's Asus backend and its M5 STT services (mlx-stt, FluidAudio). Fix a registry you find wrong in the same session; treat anything in no registry as unknown and report it rather than act on it.
 
 ## Deployment (the Site and Vercel)
 
