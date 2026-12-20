@@ -1,3 +1,16 @@
+## 2026-12-20 11:00 IST · Consolidate PR #339 into PR #344 & independent Grok review
+
+High risk (recording consent destinations, Bearer token origin binding, TalkMap live bridge lifecycle).
+- **Consolidation scope (from `fb477a43`):** Ported Draft PR #339's TalkMap Mac live capture, M5 FluidAudio remote WAV slice diarization, ADR-058 voice identity (`requestQualifiedVoiceSamples` / `readQualifiedVoiceSamples`), pause/resume offsets, WAV archive export, and explicit opt-in consent UX onto Draft PR #344's hardened Bearer-auth Tailscale/loopback bridge:
+  - `lct_app/src/services/cloud/recordingConsent.js` & `RecordingConsentDialog.jsx`: Added fail-closed `talkMapBridgeOrigin()`, `talkmap_mac` recipient naming (with optional meeting-mode M5 diarizer and zero Soniox fallback), whitespace-trimmed `m5Url`, and 6-second remote slice details.
+  - `lct_app/src/services/cloud/talkMapLocalLiveSession.js`: Upgraded `TalkMapLocalLiveSession` with full dual-channel Me/Remote capture, authenticated `bridgeHeaders(token)` + `redirect: 'error'` + `fetchWithTimeout` across every request, fail-closed `url` (no implicit loopback default when omitted) and fail-closed `m5Url` (`normalizeTailnetUrl`), per-start `AbortController`, pause/resume + complete archive on `stop()` from paused, and remote WAV diarization + ADR-058 voice samples.
+  - `lct_app/src/services/cloud/liveRecordingSessionFactory.js`, `ConversationServiceStatus.jsx`, `SitesNewConversation.jsx`: Wired `kind === 'talkmap'`, explicit `"Connect TalkMap Mac helper"` opt-in (refusing `token_required` / unauthenticated bridges), frozen bridge URL/token/mode/M5 plan across consent, and `talkmap_mac` indicator support.
+  - Tests: Added regression coverage across `recordingConsent.test.js`, `wave3bLiveSession.test.js`, `talkMapLocalLiveSession.test.js`, and `SitesNewConversation.test.jsx`. ESLint: 0 errors; focused Vitest: **199/199 passed** (+ 20/20 `SitesNewConversation.mapConsent.test.jsx`).
+- **Independent review — Round 1 (xAI Grok CLI 1.0.112, `grok-4.6-build`, tool-free read-only):**
+  Packet `123,580` bytes, SHA-256 `76df89638f5bfbee9d3de79aafd33cc947c49fa6f14b5388b017bc3d2e92377e`. Verdict: **CHANGES_REQUESTED** — 1 HIGH (stale `start()` duplicate `/stop` could kill a newer capture), 4 MEDIUMs (`stop()` from `paused` missing `complete: true`, constructor default loopback URL keeping token, `m5Destination` reuse + whitespace, documenting instance-only resume), plus LOWs (fetch timeouts, 6-second details note). All resolved with regression tests (including two-session race test).
+- **Independent review — Round 2 (xAI Grok CLI 1.0.112, `grok-4.6-build`, tool-free read-only):**
+  Packet `134,477` bytes, SHA-256 `360b39ecbe9e5ff73ecf9c540577a8324e41ce5ba7a397700792f64b125d3d0c`. Verdict: **APPROVED** (all Round 1 HIGH, MEDIUM, and LOW findings verified resolved; no blocking regressions).
+
 ## 2026-12-19 00:50 IST · PR #344 independent Grok review & origin-fallback fix
 
 High risk (recording export destination, Bearer token origin binding, consent).

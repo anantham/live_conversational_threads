@@ -14,7 +14,12 @@
 // only if my M5 server cannot be reached"; "soniox" is "to Soniox". Agreeing to the second covers the
 // first. Agreeing to the first does not cover the second: someone who accepted Soniox as a last resort
 // is asked before Soniox becomes where every recording goes.
-import { DEFAULT_TAILNET_STT_URL, normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import {
+  DEFAULT_TAILNET_STT_URL,
+  LOCAL_TALKMAP_BRIDGE_URL,
+  normalizeTailnetUrl,
+  normalizeTalkMapBridgeUrl,
+} from '../tailnetEndpoint.js';
 
 const KEY = 'lct.recording_consent.v1';
 // Raise this when the dialog's statement or its checkbox changes meaning: everyone is asked again.
@@ -27,11 +32,34 @@ export function m5ServerOrigin(url) {
   try { return new URL(address).origin; } catch { return address; }
 }
 
+// The TalkMap bridge origin a live TalkMap recording connects to: an empty address defaults to local Mac loopback,
+// anything else is normalized if trusted or named as given so consent never silently swaps an unrecognized address.
+export function talkMapBridgeOrigin(url) {
+  const address = typeof url === 'string' && url.trim()
+    ? (normalizeTalkMapBridgeUrl(url) || url.trim())
+    : LOCAL_TALKMAP_BRIDGE_URL;
+  try { return new URL(address).origin; } catch { return address; }
+}
+
 const SONIOX = 'soniox', SONIOX_FALLBACK = 'soniox:fallback';
 
 // Every place this recording's audio may be sent. Audio only sends it nowhere, so the list is empty.
-export function recordingRecipients({ transcribe, voiceProvider, sonioxFallback = false, m5Url = '' }) {
+export function recordingRecipients({
+  transcribe,
+  voiceProvider,
+  sonioxFallback = false,
+  m5Url = '',
+  talkMapUrl = '',
+  talkMapMode = 'meeting',
+}) {
   if (!transcribe) return [];
+  if (voiceProvider === 'talkmap_mac') {
+    const trimmedM5 = typeof m5Url === 'string' ? m5Url.trim() : '';
+    return [
+      `talkmap_mac:${talkMapBridgeOrigin(talkMapUrl)}`,
+      ...(trimmedM5 && talkMapMode === 'meeting' ? [`m5_tailnet:${m5ServerOrigin(trimmedM5)}`] : []),
+    ];
+  }
   if (voiceProvider === 'm5_tailnet') return [`m5_tailnet:${m5ServerOrigin(m5Url)}`, ...(sonioxFallback ? [SONIOX_FALLBACK] : [])];
   return [SONIOX];
 }
