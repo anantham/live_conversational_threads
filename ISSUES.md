@@ -1,4 +1,10 @@
-## 2026-12-18 · mlx-stt uploads that end in 400 after minutes to hours (OPEN)
+## 2026-12-18 · Left open by the mlx-stt idle recycle (branch `feat/mlx-stt-memory-recycle`)
+
+- **A stalled upload holds the recycle off forever (FIXED 2026-12-18, same branch: `upload_guard.py`, 408 after 120 s without bytes or 2 h in total).** Was: The drain counts a request from header arrival until its response, so an upload that stops sending keeps the process "busy" and it never recycles. Safe direction (no cut uploads), but the leak is then unbounded again. Next: an upload idle timeout like SraVaani's `SRAVAANI_UPLOAD_IDLE_SECONDS` (ADR-105 §3.1 item 3), with the bounded-windows work (LCT ADR PR #346).
+- **TemporalCoordination's M5 upload waits up to 4 h per write (OPEN, TC change).** `transcribe_with_m5` (`grimoire/IndrasNet/core/transcription_service.py`) posts with `httpx.Timeout(14400, connect=30)`, so write and pool also wait 4 h, and nothing retries on the new 408. Next, in TC: a write timeout of about 120 s (separate from the long read timeout), treat 408 as retryable, and TCP keepalive on the client socket.
+- **`server.py` is ~900 lines (OPEN, older).** The new code went into `memory_counters.py` and `idle_recycle.py`; the split in `docs/TECH_DEBT.md` still applies.
+
+## 2026-12-18 · mlx-stt uploads that end in 400 after minutes to hours (FIXED by `upload_guard.py` on M5; Asus client follow-up OPEN above)
 
 - **Summary:** in `~/Library/Logs/mlx-stt.log` on the M5 (28 Sep – 17 Dec), 51 of 7,832
   `POST /v1/audio/transcriptions` ended in 400. 48 of the 51 took over 60 s (median 412 s, longest 64.6 h),
@@ -6,7 +12,7 @@
   The 17 Dec investigation saw them from the Asus reprocessing worker.
 - **Impact:** those recordings are not transcribed. Each holds a connection and a spooled temp file. A stalled
   upload would also block the idle-recycle drain proposed in TemporalCoordination ADR-105.
-- **Blocker:** no. **Next:** an upload idle timeout (SraVaani uses 15 s), and on parse failure, log the client,
+- **Blocker:** no. **Next:** an upload idle timeout (SraVaani uses 15 s — implemented in `upload_guard.py`, 408 after 120 s without bytes), and on parse failure, log the client,
   bytes received and elapsed time. Then check the Asus side for why the upload stalls.
   See `docs/adr/2026-12-18-mlx-stt-bounded-windows.md`.
 

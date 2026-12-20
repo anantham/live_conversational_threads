@@ -21,7 +21,13 @@ Logging (AGENTS.md §9 — no silent failures): non-health requests are logged o
 receipt and completion/error; healthy, fast `/health` probes are suppressed while
 failures and slow probes remain visible. When launched as `python server.py`,
 logs go to LOCAL_STT_LOG_PATH (default ~/Library/Logs/mlx-stt.log), rotating at
-10 MiB with five backups. Set LOCAL_STT_DEBUG=1 for transcript previews + uvicorn debug. Run:
+10 MiB with five backups. Set LOCAL_STT_DEBUG=1 for transcript previews + uvicorn debug.
+
+Memory (TemporalCoordination ADR-105): GET /health reports `memory` (footprint,
+resident, MLX and torch-MPS allocator counters; memory_counters.py) and `recycle`.
+Every non-health request logs one `[rid] mem ...` line, before->after in MiB. When
+the server is idle and its footprint is above MLX_STT_RECYCLE_FOOTPRINT_GIB (6), it
+exits cleanly and launchd restarts it (idle_recycle.py; MLX_STT_RECYCLE=0 turns it off). Run:
     cd lct_python_backend/local_stt
     uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -r requirements.txt
     LOCAL_STT_PORT=5095 .venv/bin/python server.py
@@ -29,11 +35,14 @@ logs go to LOCAL_STT_LOG_PATH (default ~/Library/Logs/mlx-stt.log), rotating at
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib
 import logging
 from logging.handlers import RotatingFileHandler
 import math
 import os
+import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -45,7 +54,14 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+import numpy as np
 
+import long_audio
+import memory_counters
+import stitching
+import windowing
+from idle_recycle import IdleRecycler
+from upload_guard import UploadDeadlineMiddleware
 from voice_interop import encode_scoped_voice
 
 DEFAULT_MODEL = os.getenv("LOCAL_STT_MODEL", "mlx-community/whisper-large-v3-turbo")
@@ -94,6 +110,22 @@ MAX_CONCURRENCY = max(1, int(os.getenv("MLX_STT_MAX_CONCURRENCY", "2")))
 RETRY_AFTER_S = max(1, int(os.getenv("MLX_STT_RETRY_AFTER_S", "30")))
 _slots = asyncio.BoundedSemaphore(MAX_CONCURRENCY)
 _inflight = {"n": 0}
+
+# BOUNDED WINDOWS (docs/adr/2026-12-18-mlx-stt-bounded-windows.md). Every stage reads one
+# window of the decoded audio from disk, so memory does not grow with recording length.
+# A recording up to WINDOW_SECONDS + WINDOW_TAIL_SECONDS (25 min) is one window: the
+# whole-file path as it was before windows.
+WINDOW_SECONDS = max(60.0, float(os.getenv("MLX_STT_WINDOW_SECONDS", "1200")))
+WINDOW_TAIL_SECONDS = 300.0              # what is left after a window joins it rather than make a sliver
+WHISPER_CUT_TOLERANCE_SECONDS = 60.0     # a Whisper cut moves this far to land in silence
+DIARIZE_OVERLAP_SECONDS = 30.0           # diarization windows overlap; speakers are checked there
+VAD_SLICE_SECONDS, VAD_SLICE_OVERLAP_SECONDS = 600.0, 1.0
+# Cosine distance under which two windows' ECAPA voice vectors are the same speaker.
+# Calibrated on the synthetic golden set (local_stt/golden/README.md).
+SPEAKER_LINK_MAX_DISTANCE = float(os.getenv("MLX_STT_SPEAKER_LINK_MAX_DISTANCE", "0.6"))
+# Local speakers with less speech than this in their window are fragments: they join the
+# nearest linked voice instead of taking part in the linking (stitching.link_speakers).
+SPEAKER_LINK_MIN_MAJOR_SECONDS = 30.0
 
 logging.basicConfig(
     level=logging.DEBUG if DEBUG else logging.INFO,
@@ -144,23 +176,54 @@ app.add_middleware(
     allow_methods=["POST", "OPTIONS"],
     allow_headers=["*"],
 )
+# Added before the access-log middleware below, so it runs inside it: a stalled
+# upload ends as a logged 408 and stops counting as open work (upload_guard.py).
+app.add_middleware(UploadDeadlineMiddleware)
 _state = {"ready": False, "requests": 0, "failures": 0, "saturated_rejections": 0}
+
+
+def _footprint_bytes():
+    return memory_counters.read_process_memory().get("footprint_bytes")
+
+
+# Idle self-recycle (TemporalCoordination ADR-105 §3.1, rules in idle_recycle.py).
+# The middleware below keeps its open-request count; `_inflight` is checked too.
+recycler = IdleRecycler.from_env(
+    footprint_reader=lambda: _footprint_bytes(),
+    counters_reader=lambda: memory_counters.snapshot(),
+    extra_busy=lambda: _inflight["n"] > 0,
+)
 
 
 @app.middleware("http")
 async def _access_log(request: Request, call_next):
     # Keep normal request traces, but suppress successful fast watchdog noise.
     rid = uuid.uuid4().hex[:8]
+    request.state.rid = rid  # for the upload guard's log lines
     t0 = time.perf_counter()
     client = request.client.host if request.client else "?"
     health_probe = request.method == "GET" and request.url.path == "/health"
-    if not health_probe:
+    if health_probe:
+        mem_before = None
+    else:
+        # Counted here, when the headers arrive, so an upload whose body is still
+        # being received is "in progress" for the idle-recycle drain rule.
+        recycler.request_started()
         log.info("[%s] --> %s %s from %s", rid, request.method, request.url.path, client)
+        memory_counters.reset_mlx_peak()
+        mem_before = memory_counters.snapshot()
     try:
         response = await call_next(request)
     except Exception:
         log.exception("[%s] !! unhandled error on %s %s", rid, request.method, request.url.path)
         raise
+    finally:
+        if mem_before is not None:
+            # After the handler's own cleanup (mx.clear_cache / mps.empty_cache), so
+            # a "before->after" that keeps growing is a leak, not cache.
+            log.info("[%s] mem %s %s", rid, request.url.path,
+                     memory_counters.format_request_line(mem_before, memory_counters.snapshot()))
+            recycler.request_finished()
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if not health_probe or response.status_code >= 400 or elapsed_ms >= HEALTH_SLOW_LOG_MS:
         level = logging.WARNING if health_probe and response.status_code >= 400 else logging.INFO
@@ -186,6 +249,10 @@ def health() -> dict:
         "busy": _inflight["n"] >= MAX_CONCURRENCY,
         "saturated_rejections": _state["saturated_rejections"],
         "diarization": "available" if _diar.get("ok") else (_diar.get("error") or "not loaded"),
+        # Bytes. ADR-105 §3.4: footprint (incl. swapped/compressed), resident, MLX and
+        # torch-MPS allocator counters. A part that cannot be read carries "error".
+        "memory": memory_counters.snapshot(),
+        "recycle": recycler.status(),
     }
 
 
@@ -226,25 +293,6 @@ def _get_diarizer():
         _diar["error"] = f"{type(e).__name__}: {e}"
         log.exception("diarizer load FAILED")
     return _diar["pipeline"]
-
-
-def _assign_speakers(segments, diarization):
-    """Tag each transcript segment with the speaker label of MAX temporal overlap from the
-    pyannote turns. -> (segments_with_speaker, sorted_speaker_list).
-
-    pyannote 3.x returns an Annotation (.itertracks); 4.x returns a DiarizeOutput whose
-    .speaker_diarization IS that Annotation. Normalize to the Annotation either way."""
-    ann = diarization if hasattr(diarization, "itertracks") else getattr(diarization, "speaker_diarization", diarization)
-    turns = [(turn.start, turn.end, spk) for turn, _, spk in ann.itertracks(yield_label=True)]
-    for seg in segments:
-        s, e = float(seg.get("start") or 0.0), float(seg.get("end") or 0.0)
-        best, best_ov = None, 0.0
-        for ts, te, spk in turns:
-            ov = min(e, te) - max(s, ts)
-            if ov > best_ov:
-                best_ov, best = ov, spk
-        seg["speaker"] = best
-    return segments, sorted({t[2] for t in turns})
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +351,12 @@ def _decode_budget(size_bytes: int) -> float:
 
 
 def _decode_samples(path: str, sample_format: str):
-    """The upload's audio, 16 kHz mono, as a 1-D numpy array.
+    """The upload's audio, 16 kHz mono, as a read-only 1-D numpy memory map.
+
+    ffmpeg writes the samples to ``<path>.<format>`` beside the upload, and the array maps
+    that file, so its pages are the OS's to drop and reread: a 14-hour recording costs disk,
+    not memory (docs/adr/2026-12-18-mlx-stt-bounded-windows.md). Whoever stored the upload
+    deletes that file with it; a failed decode deletes it here.
 
     Each consumer asks for the format it has always used, because they are not the same
     audio: "s16le" (Whisper, embeddings) is mixed down to stay within full scale, "f32le"
@@ -313,21 +366,57 @@ def _decode_samples(path: str, sample_format: str):
     ffmpeg's own words never go into a reply, they can name local files. Its last ones
     (-v fatal) go to the log; at -v error a 10 kB upload can make it write 400 MB.
     """
-    import numpy as np
-
     dtype = {"s16le": "<i2", "f32le": "<f4"}[sample_format]
+    out_path = _decoded_path(path, sample_format)
     try:
-        budget = _decode_budget(os.path.getsize(path))
-        decoded = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "fatal",
-             "-protocol_whitelist", "file", "-format_whitelist", ",".join(UPLOAD_DEMUXERS), "-i", path,
-             "-f", sample_format, "-acodec", "pcm_" + sample_format, "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=budget,
-        )
-    except subprocess.TimeoutExpired:
-        raise DecoderUnavailable(f"decoding the upload did not finish within {budget:.0f}s") from None
-    except OSError as exc:  # not installed, or the machine cannot start a process
-        raise DecoderUnavailable(f"the decoder could not be started (errno {exc.errno})") from None
+        try:
+            budget = _decode_budget(os.path.getsize(path))
+            # The decode is the whole recording: owner-only like the upload, and never through a
+            # link planted at its name (ffmpeg's -y then truncates this file in place).
+            fd = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            try:
+                # Only a plain file of our own: never empty or re-mode a FIFO or another name's inode.
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    raise DecoderUnavailable("the decode file is not a plain file of this server's own")
+                os.fchmod(fd, 0o600)  # also tightens a file left by an older build
+                os.ftruncate(fd, 0)
+            finally:
+                os.close(fd)
+            decoded = subprocess.run(
+                ["ffmpeg", "-nostdin", "-y", "-v", "fatal",
+                 "-protocol_whitelist", "file", "-format_whitelist", ",".join(UPLOAD_DEMUXERS), "-i", path,
+                 "-f", sample_format, "-acodec", "pcm_" + sample_format, "-ac", "1", "-ar", str(SAMPLE_RATE),
+                 "file:" + out_path],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=budget,
+            )
+        except subprocess.TimeoutExpired:
+            raise DecoderUnavailable(f"decoding the upload did not finish within {budget:.0f}s") from None
+        except OSError as exc:  # not installed, or the machine cannot start a process
+            raise DecoderUnavailable(f"the decoder could not be started (errno {exc.errno})") from None
+        _check_decode(decoded, out_path)
+        size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
+        if size == 0:
+            return np.zeros(0, dtype=dtype)
+        return np.memmap(out_path, dtype=dtype, mode="r")
+    except BaseException:
+        _unlink_quietly(out_path)
+        raise
+
+
+def _decoded_path(path: str, sample_format: str) -> str:
+    return f"{path}.{sample_format}"
+
+
+def _unlink_quietly(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _check_decode(decoded, out_path: str) -> None:
+    """Raise for a decode that did not finish; see _decode_samples for what each case means."""
     if decoded.returncode != 0:
         log.warning("ffmpeg ended with %d: %r", decoded.returncode, decoded.stderr[-200:].decode(errors="replace"))
     # 255: ffmpeg caught SIGTERM or SIGINT (a shutdown, a pkill) and left by itself, or the
@@ -337,35 +426,65 @@ def _decode_samples(path: str, sample_format: str):
     if decoded.returncode < 0 or decoded.returncode == 255:
         raise DecoderUnavailable(f"the decoder was stopped before it was done ({decoded.returncode})")
     if decoded.returncode != 0:
+        # The decoded samples now go to disk, so a full disk also ends ffmpeg early. That is
+        # this server's trouble, not a fact about the file.
+        # ffmpeg ends with -ENOSPC & 0xff (228) when it cannot write the samples (measured with
+        # ffmpeg 9.0.1 on a 4 MB volume). That is this server's trouble; every other exit is
+        # still a fact about the file, whatever the free space.
+        if decoded.returncode == 256 - errno.ENOSPC:
+            free = shutil.disk_usage(os.path.dirname(out_path) or ".").free
+            raise DecoderUnavailable(f"the decoded audio could not be stored ({free} bytes free)")
         raise UndecodableUpload(
             f"Failed to load audio: ffmpeg exit {decoded.returncode}; the upload could not be read as audio: it is "
             f"damaged, has no sound, or is none of {', '.join(UPLOAD_DEMUXERS)}"
         )
-    return np.frombuffer(decoded.stdout, dtype=dtype)
 
 
-def _decode_audio_for_model(path: str) -> dict:
-    """Decode for the in-memory model inputs (f32le).
+class _UploadAudio:
+    """One stored upload and its decodes: each format is decoded at most once, when first asked
+    for; ``remove_decodes`` deletes them and ``remove`` the upload as well. Asking again after a failed decode repeats
+    the failure without running ffmpeg again."""
 
-    Pyannote accepts ``{"waveform", "sample_rate"}``; Silero VAD accepts the
-    waveform tensor. Keeping both on this boundary avoids TorchCodec's file
-    decoder and its FFmpeg shared-library ABI, while retaining explicit decode
-    errors when service FFmpeg is unavailable or the input is unreadable.
-    """
-    import torch
+    def __init__(self, path: str):
+        self.path = path
+        self._decoded: dict = {}
 
-    samples = _decode_samples(path, "f32le")
-    if samples.size == 0:
-        raise ValueError("FFmpeg decoded no audio samples for diarization")
-    return {"waveform": torch.from_numpy(samples.copy()).unsqueeze(0), "sample_rate": SAMPLE_RATE}
+    def samples(self, sample_format: str):
+        if sample_format not in self._decoded:
+            try:
+                self._decoded[sample_format] = _decode_samples(self.path, sample_format)
+            except Exception as exc:
+                self._decoded[sample_format] = exc
+        found = self._decoded[sample_format]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def s16(self):
+        """Whisper and ECAPA's audio (mixed down within full scale)."""
+        return self.samples("s16le")
+
+    def f32(self):
+        """VAD and diarization's audio (stereo 3 dB louder than s16, as it always was)."""
+        return self.samples("f32le")
+
+    def remove_decodes(self) -> None:
+        self._decoded.clear()
+        for sample_format in ("s16le", "f32le"):
+            _unlink_quietly(_decoded_path(self.path, sample_format))
+
+    def remove(self) -> None:
+        """Delete the upload and its decodes."""
+        self.remove_decodes()
+        _unlink_quietly(self.path)
 
 
-def _whisper_audio(path: str):
-    """What mlx_whisper.load_audio(path) returned, decoded here instead. Call it in the
+def _whisper_audio(samples):
+    """What mlx_whisper.load_audio(path) returned for these int16 samples. Call it in the
     thread that transcribes: MLX aborts the process when another one reads the array."""
     import mlx.core as mx
 
-    return mx.array(_decode_samples(path, "s16le")).astype(mx.float32) / 32768.0
+    return mx.array(samples).astype(mx.float32) / 32768.0
 
 
 # ---------------------------------------------------------------------------
@@ -422,19 +541,7 @@ def _get_vad():
     return _vad["model"]
 
 
-def _dbfs(chunk) -> float:
-    """Return RMS dBFS for a 1-D torch audio tensor; -inf means silence."""
-    import torch
-
-    if chunk is None or chunk.numel() == 0:
-        return float("-inf")
-    rms = float(torch.sqrt(torch.mean(chunk.float() ** 2)))
-    if rms <= 1e-9:
-        return float("-inf")
-    return 20.0 * math.log10(rms)
-
-
-def _vad_analyze(path: str):
+def _vad_analyze(audio: "_UploadAudio"):
     """{regions, speech_dbfs, head_dbfs, tail_dbfs, total_s} — or None if VAD can't run.
 
     THE REGIONS ARE THE POINT. silero already returns WHERE the speech is; the
@@ -463,44 +570,28 @@ def _vad_analyze(path: str):
 
     Audio is decoded by the service FFmpeg CLI (_decode_samples), not
     silero's read_audio, which goes through TorchCodec and broke under FFmpeg 9.
+    silero runs over 10-minute slices of it (long_audio.vad_analysis), so the gate
+    never holds a whole recording.
     """
     m = _get_vad()
     if m is None:
         return None
     try:
+        import torch
         from silero_vad import get_speech_timestamps
 
-        wav = _decode_audio_for_model(path)["waveform"].squeeze(0)
-        ts = get_speech_timestamps(wav, m, sampling_rate=16000)
-        regions = [
-            (float(item["start"]) / 16000.0, float(item["end"]) / 16000.0)
-            for item in ts
-        ]
-        total_s = float(wav.numel()) / 16000.0
-        if not regions:
-            level = _dbfs(wav)
-            return {
-                "regions": [],
-                "speech_dbfs": float("-inf"),
-                "head_dbfs": level,
-                "tail_dbfs": level,
-                "total_s": total_s,
-            }
-
-        import torch
-
-        speech = torch.cat(
-            [wav[int(start * 16000):int(end * 16000)] for start, end in regions]
+        samples = audio.f32()
+        if samples.size == 0:
+            raise ValueError("FFmpeg decoded no audio samples for VAD")
+        total_s = samples.size / SAMPLE_RATE
+        # A recording that is one window for the models is one slice for the gate too:
+        # silero starts cold on every slice, and short recordings must hear what they always did.
+        slice_s = VAD_SLICE_SECONDS if total_s > WINDOW_SECONDS + WINDOW_TAIL_SECONDS else total_s + 1.0
+        return long_audio.vad_analysis(
+            samples,
+            lambda window: get_speech_timestamps(torch.from_numpy(window), m, sampling_rate=SAMPLE_RATE),
+            slice_s, VAD_SLICE_OVERLAP_SECONDS,
         )
-        head = wav[:int(regions[0][0] * 16000)]
-        tail = wav[int(regions[-1][1] * 16000):]
-        return {
-            "regions": regions,
-            "speech_dbfs": _dbfs(speech),
-            "head_dbfs": _dbfs(head),
-            "tail_dbfs": _dbfs(tail),
-            "total_s": total_s,
-        }
     except Exception as e:
         log.warning("VAD check failed (%s) — not gating", e)
         return None
@@ -542,22 +633,35 @@ def _serialize_vad_analysis(analysis):
 
 def _has_speech(path: str):
     """True/False after VAD; None means unavailable/error and callers fail open."""
-    analysis = _vad_analyze(path)
+    audio = _UploadAudio(path)
+    try:
+        analysis = _vad_analyze(audio)
+    finally:
+        audio.remove_decodes()
     if analysis is None:
         return None
     return _vad_speech_seconds(analysis) >= VAD_MIN_SPEECH_S
 
 
-def _embed_segments(audio_path, segments):
+def _ecapa_encoder(m):
+    """ECAPA as a function of one float clip (int16 level / 32768) -> 192-dim numpy vector."""
+    import torch
+
+    def encode(clip):
+        with torch.no_grad():
+            return m.encode_batch(torch.from_numpy(np.ascontiguousarray(clip)).unsqueeze(0)).reshape(-1).detach().cpu().numpy()
+    return encode
+
+
+def _embed_segments(samples, segments):
     """ECAPA 192-dim embedding per segment (`segments[].embedding`) + per-speaker mean
     (`speaker_embeddings`). -> (segments, speaker_embeddings|None, dim|None). Same vector
-    space as Strix so cross-recording speaker matching stays valid."""
+    space as Strix so cross-recording speaker matching stays valid. ``samples`` is the
+    upload's s16 decode; each segment reads only its own span of it."""
     m = _get_ecapa()
     if m is None:
         return segments, None, None
-    import numpy as np
     import torch
-    samples = _decode_samples(audio_path, "s16le")
     spk_vecs, dim = {}, None
     for seg in segments:
         s = int(max(0.0, float(seg.get("start") or 0.0)) * SAMPLE_RATE)
@@ -576,6 +680,32 @@ def _embed_segments(audio_path, segments):
     speaker_embeddings = ({spk: [sum(c) / len(c) for c in zip(*vs)] for spk, vs in spk_vecs.items()}
                           if spk_vecs else None)
     return segments, speaker_embeddings, dim
+
+
+def _diarize(pipe, audio: "_UploadAudio", rid: str = ""):
+    """Speaker turns for the whole upload, one bounded window at a time -> (turns, speakers, linking|None).
+
+    A recording up to 25 minutes is one window and pyannote's answer is used as it is.
+    Longer ones run pyannote per 20-minute window (30 s overlap) and link each window's
+    speakers with ECAPA voice vectors (long_audio.diarize_windows)."""
+    import torch
+
+    samples = audio.f32()
+    if samples.size == 0:
+        raise ValueError("FFmpeg decoded no audio samples for diarization")
+    windows = windowing.plan_overlapped_windows(
+        samples.size / SAMPLE_RATE, WINDOW_SECONDS, DIARIZE_OVERLAP_SECONDS, WINDOW_TAIL_SECONDS)
+
+    def run(window):
+        return pipe({"waveform": torch.from_numpy(window).unsqueeze(0), "sample_rate": SAMPLE_RATE})
+
+    embed, s16 = None, None
+    if len(windows) > 1:
+        m = _get_ecapa()
+        embed = _ecapa_encoder(m) if m is not None else None
+        s16 = audio.s16()
+    return long_audio.diarize_windows(run, samples, s16, embed, windows, SPEAKER_LINK_MAX_DISTANCE, rid,
+                                      SPEAKER_LINK_MIN_MAJOR_SECONDS)
 
 
 @app.post("/internal/voice/ecapa")
@@ -639,7 +769,8 @@ async def transcribe(
 
     await _slots.acquire()
     _inflight["n"] += 1
-    tmp_path = None
+    audio = None
+    rid = uuid.uuid4().hex[:8]
 
     try:
         # Lazy import remains cheap at module import time, but first-load work is
@@ -647,38 +778,43 @@ async def transcribe(
         mlx_whisper = await run_in_threadpool(importlib.import_module, "mlx_whisper")
         _state["requests"] += 1
         suffix = _upload_suffix(file.filename)
-        payload = await file.read()
+
+        def _write_temp_audio() -> tuple[str, int]:
+            # Copied from Starlette's spool in 1 MiB pieces: the upload is never one bytes
+            # object in this process (it used to be, up to 512 MiB).
+            stored, size = None, 0
+            try:
+                file.file.seek(0)
+                with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                    stored = tmp.name
+                    while True:
+                        piece = file.file.read(1 << 20)
+                        if not piece:
+                            break
+                        tmp.write(piece)
+                        size += len(piece)
+                return stored, size
+            except OSError as exc:  # its own text names a local path and can read "no such file"
+                if stored:  # a full disk must not keep half of every attempt
+                    _unlink_quietly(stored)
+                raise DecoderUnavailable(f"the upload could not be stored (errno {exc.errno})") from exc
+
+        stored, size = await run_in_threadpool(_write_temp_audio)
+        audio = _UploadAudio(stored)
         log.info(
-            "transcribe request: file=%s bytes=%d model=%s language=%s format=%s",
-            file.filename, len(payload), model or DEFAULT_MODEL, language or "auto", response_format,
+            "[%s] transcribe request: file=%s bytes=%d model=%s language=%s format=%s",
+            rid, file.filename, size, model or DEFAULT_MODEL, language or "auto", response_format,
         )
-        if not payload:
+        if not size:
             _state["failures"] += 1
             log.warning("empty audio payload for file=%s", file.filename)
             return JSONResponse(status_code=400, content={"error": "empty audio payload"})
-
-        def _write_temp_audio() -> str:
-            stored = None
-            try:
-                with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-                    stored = tmp.name
-                    tmp.write(payload)
-                return stored
-            except OSError as exc:  # its own text names a local path and can read "no such file"
-                if stored:  # a full disk must not keep half of every attempt
-                    try:
-                        os.unlink(stored)
-                    except OSError:
-                        pass
-                raise DecoderUnavailable(f"the upload could not be stored (errno {exc.errno})") from exc
-
-        tmp_path = await run_in_threadpool(_write_temp_audio)
 
         # No-speech gate (#1): if silero-vad finds no voice activity, skip the model
         # entirely and return empty — otherwise it hallucinates filler on silence/
         # ambient. Fails OPEN (None -> transcribe) so a broken gate never drops audio.
         vad_analysis = (
-            await run_in_threadpool(_vad_analyze, tmp_path)
+            await run_in_threadpool(_vad_analyze, audio)
             if VAD_GATE
             else None
         )
@@ -708,10 +844,20 @@ async def transcribe(
             kwargs["hallucination_silence_threshold"] = 2.0  # skip silent spans it tries to fill (needs word ts)
 
         t0 = time.perf_counter()
+
+        def _transcribe_all() -> dict:
+            # One thread for every window: MLX aborts when another thread reads its arrays.
+            samples = audio.s16()
+            regions = vad_analysis.get("regions") if isinstance(vad_analysis, dict) else None
+            plan = long_audio.plan_whisper_windows(samples, regions, WINDOW_SECONDS,
+                                                   WHISPER_CUT_TOLERANCE_SECONDS, WINDOW_TAIL_SECONDS)
+            if len(plan) > 1:
+                log.info("[%s] whisper: %.1fs in %d window(s) cut at %s", rid, len(samples) / SAMPLE_RATE, len(plan),
+                         [round(end, 1) for _start, end in plan[:-1]])
+            return long_audio.transcribe_windows(mlx_whisper.transcribe, _whisper_audio, samples, plan, kwargs, rid)
+
         # BLOCKING (seconds-to-minutes of Metal/ANE compute) -> must not run on the loop
-        result = await run_in_threadpool(
-            lambda: mlx_whisper.transcribe(_whisper_audio(tmp_path), **kwargs)
-        )
+        result = await run_in_threadpool(_transcribe_all)
         elapsed = time.perf_counter() - t0
 
         segments = []
@@ -736,13 +882,14 @@ async def transcribe(
             else:
                 d0 = time.perf_counter()
                 try:
-                    audio_for_diarization = await run_in_threadpool(_decode_audio_for_model, tmp_path)
-                    diarization = await run_in_threadpool(pipe, audio_for_diarization)
-                    segments, speakers = _assign_speakers(segments, diarization)
+                    turns, speakers, linking = await run_in_threadpool(_diarize, pipe, audio, rid)
+                    segments, _labels = stitching.assign_speakers(segments, turns)
                     d_elapsed = time.perf_counter() - d0
                     diar_info = {"device": _diar.get("device"), "speakers": speakers, "n_speakers": len(speakers),
                                  "elapsed_seconds": round(d_elapsed, 3),
                                  "realtime_x": round(audio_dur / d_elapsed, 2) if (audio_dur and d_elapsed) else None}
+                    if linking:
+                        diar_info["windowing"] = linking
                     log.info("diarize ok: %d speaker(s) on %s in %.2fs (%.1fx realtime)", len(speakers),
                              _diar.get("device"), d_elapsed, (audio_dur / d_elapsed) if (audio_dur and d_elapsed) else 0.0)
                 except Exception as exc:
@@ -758,9 +905,7 @@ async def transcribe(
             e0 = time.perf_counter()
             try:
                 segments, speaker_embeddings, edim = await run_in_threadpool(
-                    _embed_segments,
-                    tmp_path,
-                    segments,
+                    lambda: _embed_segments(audio.s16(), segments)
                 )
                 if edim:
                     emb_info = {"model": "speechbrain/spkrec-ecapa-voxceleb", "dim": edim,
@@ -804,11 +949,8 @@ async def transcribe(
     finally:
         try:
             def _cleanup_request() -> None:
-                if tmp_path:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                if audio is not None:
+                    audio.remove()
                 # Release GPU memory caches after every request. mlx-whisper
                 # (Metal) and pyannote-on-MPS each keep a buffer cache at the
                 # high-water mark of the largest allocation and never free it on
@@ -832,8 +974,46 @@ async def transcribe(
             _slots.release()
 
 
+def _apply_memory_tripwires() -> None:
+    """Startup limits that make a memory regression fail early instead of filling the machine.
+
+    Windows bound the memory (docs/adr/2026-12-18-mlx-stt-bounded-windows.md); these only
+    catch a change that brings whole-file arrays back. MLX's default limit is 1.5x the
+    recommended working set (~83 GB on the 64 GiB M5), i.e. none. ``mx.set_memory_limit`` is
+    a guideline (MLX waits and frees cache, and raises only when RAM and swap are gone);
+    torch's MPS fraction is a hard limit that raises, and a diarization failure keeps the
+    transcript. torch counts MLX's Metal memory as its "other allocations", so its limit
+    must cover both: with 8 GiB it failed diarization of 30-minute windows on the golden
+    set (MPS allocated 3.05 GiB + other 4.89 GiB), hence 16. Each is set by an environment
+    variable in GiB; 0 leaves that one unset.
+    """
+    def gib(name: str, default: str) -> float:
+        return max(0.0, float(os.getenv(name, default)))
+
+    try:
+        import mlx.core as mx
+        limit, cache = gib("MLX_STT_MLX_MEMORY_LIMIT_GIB", "8"), gib("MLX_STT_MLX_CACHE_LIMIT_GIB", "1")
+        if limit:
+            mx.set_memory_limit(int(limit * 2**30))
+        if cache:
+            mx.set_cache_limit(int(cache * 2**30))
+        log.info("MLX memory limit %.1f GiB, cache limit %.1f GiB (0 = MLX default)", limit, cache)
+    except Exception:
+        log.exception("could not set MLX memory limits; running without them")
+    try:
+        import torch
+        mps = gib("MLX_STT_TORCH_MPS_LIMIT_GIB", "16")
+        if mps and torch.backends.mps.is_available():
+            fraction = min(1.0, mps * 2**30 / torch.mps.recommended_max_memory())
+            torch.mps.set_per_process_memory_fraction(fraction)
+            log.info("torch MPS limit %.1f GiB (fraction %.3f of the recommended working set)", mps, fraction)
+    except Exception:
+        log.exception("could not set the torch MPS memory limit; running without it")
+
+
 if __name__ == "__main__":
     _configure_runtime_logging()
+    _apply_memory_tripwires()
     # Loopback by default — the endpoint is unauthenticated, so don't expose it
     # on the LAN unless the operator explicitly opts in via LOCAL_STT_HOST.
     host = os.getenv("LOCAL_STT_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -844,11 +1024,20 @@ if __name__ == "__main__":
         "engine=mlx-whisper model=%s debug=%s",
         host, PORT, PORT, DEFAULT_MODEL, DEBUG,
     )
-    uvicorn.run(
+    server = uvicorn.Server(uvicorn.Config(
         app,
         host=host,
         port=PORT,
         log_level="debug" if DEBUG else "info",
         access_log=False,
         log_config=None,
-    )
+    ))
+
+    def _graceful_exit() -> None:
+        # uvicorn stops accepting, lets open connections finish, then returns and
+        # the process exits 0; launchd (KeepAlive) starts a fresh one.
+        server.should_exit = True
+
+    recycler.exit_hook = _graceful_exit
+    recycler.check_at_startup()
+    server.run()
