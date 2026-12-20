@@ -1,3 +1,15 @@
+## 2026-12-18 00:10 IST · Proposed ADR: mlx-stt long recordings in bounded windows
+
+Low risk, documentation only. No code or service changed. Claude (agent) wrote
+`docs/adr/2026-12-18-mlx-stt-bounded-windows.md` at the owner's direction of 2026-12-17. The companion
+TemporalCoordination ADR-105 covers the M5 memory budget and the mlx-stt idle recycle.
+
+- Evidence (read-only): the running mlx-stt reached a 62.78 GiB peak footprint on the 64 GiB M5 and holds
+  16–17 GB while idle. `server.py` at `16d0521d` and mlx-whisper's whole-file mel each keep whole-file copies.
+  pyannote's centroid linkage is O(N²) in embeddings (an inference, not measured). The MLX limit APIs were
+  checked in the installed mlx 0.31.2.
+- Logged the slow-400 upload bug in ISSUES.md (51 of 7,832 POSTs, 28 Sep – 17 Dec).
+- Next: owner answers the ADR's open questions; then counters first, then windows, behind golden WER/DER/drift tests.
 ## 2026-12-18 10:35 IST · mlx-stt bounded windows on public AMI meetings (owner option 2)
 
 AMI Meeting Corpus test meetings (CC BY 4.0), headset mix from the Hugging Face `diarizers-community/ami` mirror
