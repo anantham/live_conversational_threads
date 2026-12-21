@@ -1,5 +1,14 @@
 # TECH_DEBT
 
+## 2026-12-18 · mlx-stt server.py after bounded windows
+
+`lct_python_backend/local_stt/server.py` grew from 854 to about 980 lines with the bounded-window change
+(the stored-upload/decode lifecycle `_UploadAudio`, `_diarize` and the startup memory tripwires). The window
+planning, stitching and per-window model loops went to `windowing.py`, `stitching.py` and `long_audio.py`.
+Next split, after PR #347 (memory counters, idle recycle, upload guard) lands to avoid a conflict: move
+`_decode_samples`, `_check_decode` and `_UploadAudio` to `decoding.py`, and VAD/diarizer/ECAPA loaders to
+`models.py`, leaving `server.py` the HTTP contract. Tests address `server._decode_samples`, so they move too.
+
 ## 2026-12-12 · FluidAudio response assembly
 
 The long service main.swift mixes HTTP transport and voice response assembly.

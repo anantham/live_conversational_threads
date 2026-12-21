@@ -24,6 +24,18 @@
   manual names and keep attendees, descriptions and model context separate.
   No account linking or new disclosure is authorized by this note.
 
+## 2026-12-18 · mlx-stt uploads that end in 400 after minutes to hours (FIXED by `upload_guard.py` on M5; Asus client follow-up OPEN above)
+
+- **Summary:** in `~/Library/Logs/mlx-stt.log` on the M5 (28 Sep – 17 Dec), 51 of 7,832
+  `POST /v1/audio/transcriptions` ended in 400. 48 of the 51 took over 60 s (median 412 s, longest 64.6 h),
+  and none reached the handler (no `transcribe request` line). The body was still being received or parsed.
+  The 17 Dec investigation saw them from the Asus reprocessing worker.
+- **Impact:** those recordings are not transcribed. Each holds a connection and a spooled temp file. A stalled
+  upload would also block the idle-recycle drain proposed in TemporalCoordination ADR-105.
+- **Blocker:** no. **Next:** an upload idle timeout (SraVaani uses 15 s — implemented in `upload_guard.py`, 408 after 120 s without bytes), and on parse failure, log the client,
+  bytes received and elapsed time. Then check the Asus side for why the upload stalls.
+  See `docs/adr/2026-12-18-mlx-stt-bounded-windows.md`.
+
 ## 2026-12-12 · Voice enrollment controls
 
 The old installed M5 paired-audio fixture can produce only a suggestion with

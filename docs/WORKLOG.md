@@ -36,6 +36,118 @@ High risk (recording export destination, Bearer token origin binding, consent).
   SHA-256 `e2e086dbbba237504395bd366a2504331d49d0235088c205305a0dd0ee2c72c8`;
   exclusions & secret scan clean). Verdict: **APPROVED**.
 
+## 2026-12-18 00:10 IST · Proposed ADR: mlx-stt long recordings in bounded windows
+
+Low risk, documentation only. No code or service changed. Claude (agent) wrote
+`docs/adr/2026-12-18-mlx-stt-bounded-windows.md` at the owner's direction of 2026-12-17. The companion
+TemporalCoordination ADR-105 covers the M5 memory budget and the mlx-stt idle recycle.
+
+- Evidence (read-only): the running mlx-stt reached a 62.78 GiB peak footprint on the 64 GiB M5 and holds
+  16–17 GB while idle. `server.py` at `16d0521d` and mlx-whisper's whole-file mel each keep whole-file copies.
+  pyannote's centroid linkage is O(N²) in embeddings (an inference, not measured). The MLX limit APIs were
+  checked in the installed mlx 0.31.2.
+- Logged the slow-400 upload bug in ISSUES.md (51 of 7,832 POSTs, 28 Sep – 17 Dec).
+- Next: owner answers the ADR's open questions; then counters first, then windows, behind golden WER/DER/drift tests.
+## 2026-12-18 10:35 IST · mlx-stt bounded windows on public AMI meetings (owner option 2)
+
+AMI Meeting Corpus test meetings (CC BY 4.0), headset mix from the Hugging Face `diarizers-community/ami` mirror
+(the Edinburgh mirror answered 503), references from the AMI manual annotations 1.6.2 (words, fillers dropped
+from both sides; DER on word-based turns, collar 0.25 s). Audio stays in gitignored `tmp/ami/`. Old = `main`,
+new = `929c3a7b`, one fresh process at a time on port 5199; swap stayed 85-87 %.
+
+| meeting (speakers) | min | ref words | WER old -> new | DER old -> new | speakers found | peak GiB old -> new |
+|---|---|---|---|---|---|---|
+| ES2004b (2F 2M) | 39.0 | 6,812 | 28.17 -> 29.01 | 20.02 -> 21.17 | 4 -> 4 | 13.56 -> 8.89 |
+| IS1009b (4F) | 33.8 | 5,961 | 25.38 -> 25.10 | 14.42 -> 15.14 | 5 -> 4 | 14.38 -> 8.84 |
+| TS3003c (4M) | 38.0 | 4,292 | 24.30 -> 23.60 | 22.42 -> 22.90 | 4 -> 4 | 12.39 -> 9.91 |
+| EN2002a (2F 2M) | 35.7 | 7,757 | 46.13 -> 44.58 | 38.92 -> 38.20 | 5 -> 5 | 14.18 -> 8.44 |
+
+Mean DER delta +0.41 pp (range -0.72 to +1.15), all within 2 pp; WER mean -0.19 pp. Drift: median |d| 0.000-0.008 s
+over 3,589-5,282 matched words, window-2 median 0.000-0.008 s (no offset error). The synthetic +5.4 pp did not
+reproduce on real speech.
+
+## 2026-12-18 05:40 IST · mlx-stt bounded windows: independent review fixes
+
+Grok (xAI, read-only, packet = code/tests/docs diff only) returned REQUEST CHANGES with 9 findings; all fixed:
+overlap placement is order-independent and leftover fragments are clustered among themselves (a quiet guest
+stays one speaker); short-turn speakers get vectors from joined turns and a missing duration counts as 0;
+regular turns are used when exclusive speech is empty; ffmpeg ENOSPC vs damaged file are told apart without a
+free-space guess; spans are clamped; one window returns mlx-whisper's own dict and later windows clamp times;
+recordings up to 25 min are one VAD slice; decode files are created 0600 with O_EXCL|O_NOFOLLOW; window cuts
+advance at least half a window. 12 new tests, all failing on the reviewed code; 16 of 16 mutants killed.
+Golden rerun after the fixes: unchanged quality (conv60 DER 18.09 %, conv45 11.37 %), 5-min clip identical to old.
+Round 2 (4 findings) and round 3 (1: hard link / FIFO at the decode path) also fixed with tests; ffmpeg's full-disk
+exit code measured as 228 on a 4 MB volume. Final code re-measured on conv60: same WER/DER/speakers, peak 9.01 GiB.
+
+## 2026-12-18 04:30 IST · mlx-stt bounded windows: golden results (owner decision needed on DER)
+
+Claude (agent), `feat/mlx-stt-bounded-windows`. Golden harness `local_stt/golden/golden.py`, two synthetic `say`
+corpora in `tmp/golden/` (gitignored): conv60 = 59.6 min, 4 voices, 383 turns, 9,167 words; conv45 = 47.0 min,
+5 voices, 272 turns, 6,980 words. Old = `origin/main` server.py, new = this branch, each a fresh process on
+port 5199 with the deployed venv, one diarized word-timestamp request. DER uses Whisper segments with their
+speaker (collar 0.25 s); WER uses an anchored word alignment (same scorer for both).
+
+| corpus | WER old -> new | DER old -> new | speakers (ref) old -> new | peak footprint old -> new | wall old -> new |
+|---|---|---|---|---|---|
+| conv60 | 7.03 -> 7.16 % | 12.65 -> 18.09 % | (4) 6 -> 4 | 14.70 -> 8.82 GiB | 332 -> 277 s |
+| conv45 | 8.45 -> 9.00 % | 11.71 -> 11.37 % | (5) 9 -> 5 | 13.95 -> 9.07 GiB | 164 -> 166 s |
+| 5 min (one window) | identical | identical | identical | 9.26 -> 8.26 GiB | - |
+
+- Timestamp drift old vs new (matched words: 9,104 and 6,824): median |d| 0.004 s, p99 0.30 s, slope -0.0005 and
+  +0.004 s/h. Max 6.1/5.9 s comes from alignment artifacts; 2 of 9,104 matched words differ by more than 1 s.
+- First linking version (all local speakers clustered as equals) gave conv60 DER 27.3 % and 7 speakers. Diagnosis
+  with per-window dumps: a 15 s fragment closer to window 0's voice took that voice's slot, and the cannot-link
+  kept the real turns out (one voice, two speakers). Fixed by clustering speakers with >= 30 s first and attaching
+  fragments afterwards; offline that equals oracle linking (turn DER 9.50 % vs oracle 9.50 %).
+- The remaining conv60 gap is inside window 0: pyannote merged Samantha and Karen (587 s, 54/46 %) on 20 minutes
+  of audio, which it separated on the whole hour. 30-minute windows did not help (conv60 DER 20.9 %, conv45 10.8 %;
+  peak 10.1 / 11.7 GiB).
+- The torch MPS tripwire at 8 GiB failed diarization of 30-minute windows: torch counts MLX's Metal memory as
+  "other allocations" (3.05 + 4.89 GiB). Raised the default to 16 GiB.
+- Gate result: memory target met (peak flat at ~8.3-9.1 GiB from 5 to 60 min; old grows to 14.7). WER within
+  0.5 pp on conv60, +0.55 pp on conv45. DER within 2 pp on conv45, +5.4 pp on conv60. Needs an owner decision.
+- Tests: 369 passed, 1 skipped (local_stt). 13 of 13 mutants of the windowing/stitching logic killed.
+
+## 2026-12-18 01:40 IST · mlx-stt bounded windows: implementation plan
+
+Claude (agent) on `feat/mlx-stt-bounded-windows` from `16d0521d`. Implements
+`docs/adr/2026-12-18-mlx-stt-bounded-windows.md` (PR #346), approved by the owner on 2026-12-18 with 20-minute
+windows, an ~8 GiB extra peak per request, and cross-window speaker linking with the existing ECAPA voice
+embeddings. Risk: medium-high (transcription accuracy). A peer is adding memory counters and the idle recycle to
+the same server in `feat/mlx-stt-memory-recycle`; this branch stays inside the processing pipeline and does not
+touch `/health` or the per-request cache release.
+
+Whole-file copies today (`server.py` at `16d0521d`): `file.read()` (L650); VAD f32 decode + `torch` copy + `torch.cat`
+of speech (L357-360, L473, L492); Whisper s16 decode -> MLX f32 (L368) and mlx-whisper's whole-file log-mel;
+diarization f32 decode + `torch` copy and pyannote's whole-file clustering (L739-740); ECAPA s16 decode (L560).
+
+Hypotheses: H1 the per-request peak is dominated by those copies plus pyannote's whole-file clustering, so windows
+remove the length dependence (prediction: fresh-process peak footprint for 60 min drops and stops growing with
+length). H2 windows cost little Whisper quality because `condition_on_previous_text=False` (prediction: WER delta
+below 0.5 pp). H3 cross-window linking is the main accuracy risk (prediction: DER delta within 2 pp).
+
+Design:
+1. The upload is streamed to its temp file. `_decode_samples` runs ffmpeg once per format to a file next to it and
+   returns a read-only `numpy.memmap` (pages are file-backed and evictable). A request object decodes s16 and f32
+   lazily, at most once each, and the request's `finally` deletes them.
+2. VAD: silero over 10-min slices with 1 s overlap, regions merged by union; levels from chunked float64 RMS.
+3. Whisper: windows of 20 min (`MLX_STT_WINDOW_SECONDS`), each cut at the midpoint of the VAD silence gap nearest
+   the target within +-60 s, else at the quietest 100 ms frame in that range (no overlap, so no seam de-duplication;
+   a deviation from the ADR's 2 s overlap fallback). The language detected in window 1 is pinned for later windows,
+   as mlx-whisper does for a whole file. Timestamps and words are offset by the window start; ids renumbered.
+4. Diarization: pyannote per 20-min window with 30 s overlap. One ECAPA vector per (window, local speaker) from up
+   to 60 s of its longest exclusive turns, read from the s16 memmap. Average-linkage agglomerative clustering on
+   cosine distance with a cannot-link between speakers of the same window gives global labels. Turns are cut at the
+   overlap midpoint. Overlap co-occurrence is an independent check (disagreements counted and logged) and labels
+   speakers that have no vector. Labels are `SPEAKER_NN` by first appearance.
+5. Recordings up to window + 5 min (25 min) run as one window, which is today's path unchanged.
+6. Tripwires at startup: `mx.set_memory_limit`, `mx.set_cache_limit`, `torch.mps.set_per_process_memory_fraction`
+   (names verified in the installed mlx 0.31.2 / torch 2.12.0), env-configurable.
+7. Pure planning and stitching live in `local_stt/windowing.py` and `local_stt/stitching.py`.
+
+Correctness gate: `local_stt/golden/` synthesizes 60 min of multi-voice `say` speech into `tmp/` with known turns,
+runs the old (`origin/main`) and new server on a spare port with the deployed venv, and scores WER, DER, timestamp
+drift and fresh-process peak footprint.
 ## 2026-12-18 01:50 IST · mlx-stt upload deadlines (same branch, PR #347)
 
 Stalled Asus uploads kept mlx-stt "busy", so the recycle could never fire.
