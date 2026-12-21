@@ -1913,7 +1913,7 @@ describe('TalkMap recording consent integration', () => {
   function capableMac() {
     let capture = null;
     return (url, init) => {
-      if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['capture_id_v1'] });
+      if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['capture_id_v1'], captureEpoch: 'e1' });
       const body = init.body ? JSON.parse(init.body) : {};
       if (url === `${bridge}/api/v2/capture/operations`) return jsonResponse({ ok: true, operationId: 'op-1', expiresInMs: 60000 });
       if (url === `${bridge}/api/v2/capture/start`) {

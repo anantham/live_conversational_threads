@@ -1,3 +1,16 @@
+## 2026-12-22 · #344 fixes for the Codex review of 3ecc6c39 (round 5)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 3ecc6c3989f6dfe6367fd63049ce23c1c8b39e08 · packet sha256 7a645107f23951ff52629537a09216e7e1d3468060c5285b49fd1c418b7c6335 · verdict FINDINGS · 2026-12-22
+Fixes: operation Stop receipts need `started` (true/false/null) and a terminal state; a
+`captureEpoch` from /health is required to get a start ID, so the Mac's own Stop refuses a Start
+whose ID was still being requested; contract says IDs are never reused and `started:null` means
+"no longer known" (treated as maybe recorded). Slice jobs are aborted (downloads and M5 uploads)
+when the capture ends elsewhere or is cancelled, and requeued on Stop; Stop fetches the recording
+before diarization and bounds it to two minutes. Replacement ranges stay inside the slice the M5
+heard; tokens need both times. WAV: fmt before data, data last. Revision starts from the Start
+snapshot and is then required. Slice counts are bounded. The archive is republished when the
+last Resume or download fails. Probe and loopback auth normalize the token first.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 5f5e31ad (round 4)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 5f5e31ad14b7aa895c6ddae3fb6bf5109374391b · packet sha256 6230daa63c5630f8ca39db841fee3db702b91868105a0c4575c78f42225df253 · verdict FINDINGS · 2026-12-22
