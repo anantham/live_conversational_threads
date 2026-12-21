@@ -195,10 +195,11 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   recorded but was not saved is listed as missing.
 - Diarization replaces a TalkMap Remote word only when the word's middle lies inside one timed
   span the M5 returned speech for and the whole word lies within that span ±250 ms, within the
-  slice's real length (a token holding several words needs the span to cover all of it, without
-  slack; one word per token is preferred); a neighbouring word the span does not reach stays. TalkMap's kept words and
-  the M5's words are merged without reordering either list (an untimed word sits at the end of the
-  word before it). When the two disagree by more than half a word, both words appear. Slice jobs
+  slice's real length. The slack applies only to a token that is plainly one word in a
+  space-separated script; any other token needs full coverage. An untimed word between two words
+  replaced by the same span is replaced with them. An M5 segment takes the place in TalkMap's order
+  of the first word it replaced (one that replaced nothing goes by time); TalkMap's kept words are
+  never reordered. When the two disagree by more than half a word, both words appear. Slice jobs
   from a cancelled or earlier capture send nothing.
 
 Acceptance for the TalkMap change: two synthetic browser clients; a delayed old Stop after a new

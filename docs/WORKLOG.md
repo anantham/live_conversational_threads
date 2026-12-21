@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 70958293 (round 14)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 709582934464b60ab7ce776ded5dbe3f27a8fee9 · packet sha256 cefd22adacde6b0be50f9e27bd1123c4d4d531ca0ca7c9a9737f51d8182b949f · verdict FINDINGS · 2026-12-22
+Fixes: the diarization merge is anchored in TalkMap's order (an M5 segment takes the place of the
+first word it replaced; an untimed word between two words replaced by one span goes with them);
+the ±250 ms slack applies only to a plain one-word token in a space-separated script; line breaks
+only around M5 segments and speaker changes; one owner (`_settledLate`) announces a late
+confirmation once and finishes a Stop-during-Resume left in error; a Start sharing a failed
+recovery is not refused once the uncertainty was cleared (fix by inspection: my regression test
+for it did not reproduce the race on the old code, so it was dropped rather than kept as evidence).
+
 ## 2026-12-22 · #344 fixes for the Codex review of 544a4368 (round 13)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 544a4368f08987af43cb79de0f94279998124274 · packet sha256 e9762e4c84e4a354654d4d40ee4247c223a65f8fc9add3ca8e593c6e340f2389 · verdict FINDINGS · 2026-12-22

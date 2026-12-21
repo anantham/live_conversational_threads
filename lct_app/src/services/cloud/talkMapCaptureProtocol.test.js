@@ -1677,6 +1677,86 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 14.
+  const diarizeWith = async (segments, finalTokens) => {
+    const mac = new FakeMac();
+    let call = 0;
+    mac.m5 = vi.fn(async () => json({ segments: segments[call++] || [] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    for (let i = 0; i < segments.length; i += 1) media.slices.push(wav(`s${i}`, 6000));
+    media.finalTokens = finalTokens;
+    await session._pollOnce();
+    await session.diarizeQueue;
+    await session.stop();
+    return tokens.at(-1);
+  };
+
+  it('a replacement a little before the next word still keeps the untimed word in place', async () => {
+    const out = await diarizeWith([[{ text: 'I', speaker: 'S', start: 1.0, end: 1.18 }, { text: 'agree', speaker: 'S', start: 1.18, end: 1.5 }]], [
+      { text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1200 },
+      { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Remote', startMs: 1200, endMs: 1500 },
+    ]);
+    expect(out.finalTokens.filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
+  });
+
+  it('an untimed word inside one M5 span is replaced with it, not left dangling', async () => {
+    const out = await diarizeWith([[{ text: 'I did not agree', speaker: 'S', start: 1.0, end: 1.5 }]], [
+      { text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 },
+      { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Remote', startMs: 1300, endMs: 1500 },
+    ]);
+    expect(out.finalTokens.filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I did not agree']);
+  });
+
+  it.each([['我不同意'], ['yes—no']])('a token %s that may hold several words is kept unless fully covered', async text => {
+    const out = await diarizeWith([[{ text: 'm5', speaker: 'S', start: 1.19, end: 1.4 }]], [
+      { text, speaker: 'Remote', startMs: 1000, endMs: 1400 },
+    ]);
+    expect(out.finalText).toContain(text);
+  });
+
+  it('diarization does not split unrelated Me speech onto separate lines', async () => {
+    const out = await diarizeWith([[{ text: 'hi', speaker: 'S', start: 4.0, end: 4.5 }]], [
+      { text: 'I', speaker: 'Me', startMs: 100, endMs: 200 },
+      { text: ' can', speaker: 'Me', startMs: 200, endMs: 300 },
+      { text: ' help', speaker: 'Me', startMs: 300, endMs: 400 },
+    ]);
+    expect(out.finalText).toMatch(/I can help/);
+  });
+
+  it('one successful Cancel announces the confirmation once', async () => {
+    const mac = new FakeMac();
+    const { session, stages } = makeSession(mac);
+    await session.start();
+    session.cancel();
+    await vi.waitFor(() => expect(mac.active.recording).toBe(false));
+    await flush(); await flush();
+    expect(stages.filter(st => /confirmed capture is off/.test(st.message || ''))).toHaveLength(1);
+  });
+
+  it('a late confirming receipt finishes a Stop-during-Resume that was left in error', async () => {
+    const mac = new FakeMac();
+    const { session, last, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const release = mac.delayReply(`POST ${STOP}`); // reconciliation's operation Stop
+    const resuming = session.resume().catch(() => {});
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2)); // pause's + reconciliation's
+    mac.drop.add(`POST ${STOP}`); // Stop-during-Resume's own request is lost
+    await session.stop();
+    await vi.waitFor(() => expect(last()).toBe('error'));
+    release();
+    await resuming;
+    await vi.waitFor(() => expect(last()).toBe('stopped'));
+    expect(audios.at(-1)).toMatchObject({ complete: false, missingParts: [2] });
+  });
+
   // Round 13.
   it('two exact back-to-back replacements keep the untimed word between them', async () => {
     const mac = new FakeMac();
