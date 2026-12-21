@@ -6,14 +6,10 @@
 
 ## 2026-12-17 · Draft #344 release checks and Calendar request
 
-- **Blocks merge (2026-12-21, Codex review of `7eea0761`).** Live capture needs capture-scoped
-  TalkMap endpoints (stop, audio, remote slices) and a Start operation ID before it is safe; see the
-  WORKLOG entry of 2026-12-21 22:45 for the 12 findings and which are client-side.
-- **Review before release (2026-12-21).** TalkMap `POST /api/v1/session/stop` takes no
-  session ID, so the Mac cannot refuse a stop aimed at an older capture after another client
-  started a new one. #344's client checks the `sessionId` in each reply and never sends a blind
-  second stop, which narrows but does not close that window. Add the expected session ID to
-  `/stop` in TalkMap and exercise two synthetic clients before release.
+- **TalkMap change needed (2026-12-22).** The Site now requires TalkMap `capture_id_v1`
+  (`docs/TALKMAP_BRIDGE_API.md`, "Live capture") and refuses live capture through the Mac until a
+  TalkMap build lists it. Also expose `X-TalkMap-Session-Id` in CORS. Library, export, maps and
+  speech are unaffected.
 - **Review before release.** Mixed M5/cloud map orders in
   `openRouterClient.js` advance on a non-abort failure even after an uncertain
   response. Exercise a lost reply with synthetic text, verify destinations

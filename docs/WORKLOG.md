@@ -1,3 +1,31 @@
+## 2026-12-22 · #344 fixes for the Codex review of 7eea0761 (round 1)
+
+High risk (live capture stop/consent, credentials, shared writes). Claude (Opus 5.5) on `integrate/344-final`.
+- **Capture-ID protocol, Site side (findings 1-4).** `talkMapLocalLiveSession.js`: live capture now
+  requires TalkMap to list `capture_id_v1` and is refused before any command otherwise ("Update
+  TalkMap"), because an older TalkMap cannot refuse a Stop meant for another capture. Start sends an
+  `operationId` and requires its echo plus a `sessionId`; a lost or malformed reply is reconciled from
+  the snapshot (adopt only this operation, otherwise stop it by `operationId`, otherwise warn). Stop,
+  snapshot, audio and slices name `sessionId`; media must carry `X-TalkMap-Session-Id`. Cancel is scoped
+  and warns until confirmed. Contract for the TalkMap change: `docs/TALKMAP_BRIDGE_API.md`, "Live capture".
+  **Effect today: live capture through the Mac is unavailable until TalkMap ships it.**
+- **(5)** M5 speech key bound to its origin like the bridge token (`sitesProviderCredentialStore.js`,
+  `SitesRuntimeProvider.jsx` `keyFor`, Settings test probe). A key saved before binding is hidden until
+  saved again for an address (one re-entry).
+- **(6)** Recording page drops its TalkMap connection and in-flight probe when address or token changes.
+- **(7)** A part whose audio did not download marks the archive incomplete (`missingParts`); export refuses it.
+- **(8)** `fetchWithTimeout` keeps deadline and cancellation through `json()`/`blob()` (`read` option).
+  Consequence: a cancelled export no longer reads a late receipt, so it stays uncertain (test updated).
+- **(9)** `/health` must state `authRequired` and `authenticated`; unauthenticated only on loopback when
+  stated. SraVaani ready only on `ready: true`; Ollama only with a model list.
+- **(10)** Diarization replaces TalkMap's Remote words only in slices the M5 answered; failed slices retry once.
+- **(11)** Library list throws instead of returning `[]`; Browse says "did not return its library list".
+  PATCH/DELETE need matching receipts (`trashed: true`); unconfirmed ones keep the row and re-read.
+- **(12)** Export only for UUID recording IDs, checked before any request.
+- **(13, 14)** New `talkMapCaptureProtocol.test.js`: a fake Mac that applies commands in arrival order and
+  can lose or hold replies. Test names narrowed (playback, Malayalam readiness).
+- RED: the new and changed tests, run against the previous source: 58 of 339 fail; all pass now.
+
 ## 2026-12-21 22:45 IST · #344 independent review of the full head: FINDINGS, not mergeable yet
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 · head 7eea0761ab · packet sha256 9d17c3ab5c3a44a006bbaaf97b97c2d22ca8cc1e03386a2b037200289e63aed2 · verdict FINDINGS · 2026-12-21
