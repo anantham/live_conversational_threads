@@ -6,6 +6,11 @@
 
 ## 2026-12-17 · Draft #344 release checks and Calendar request
 
+- **Review before release (2026-12-21).** TalkMap `POST /api/v1/session/stop` takes no
+  session ID, so the Mac cannot refuse a stop aimed at an older capture after another client
+  started a new one. #344's client checks the `sessionId` in each reply and never sends a blind
+  second stop, which narrows but does not close that window. Add the expected session ID to
+  `/stop` in TalkMap and exercise two synthetic clients before release.
 - **Review before release.** Mixed M5/cloud map orders in
   `openRouterClient.js` advance on a non-abort failure even after an uncertain
   response. Exercise a lost reply with synthetic text, verify destinations

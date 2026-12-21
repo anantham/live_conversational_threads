@@ -297,7 +297,8 @@ describe('TalkMapLocalLiveSession consolidated capture, diarization, auth, and a
       if (url.endsWith('/api/v1/session/audio')) {
         return { ok: true, status: 200, blob: async () => new Blob(['paused-wav'], { type: 'audio/wav' }) };
       }
-      return jsonResponse({ ok: true, finalTokens: [], partialTokens: [] });
+      // TalkMap's /stop replies with its snapshot; isRecording:false confirms capture is off.
+      return jsonResponse({ ok: true, isRecording: !url.endsWith('/stop'), finalTokens: [], partialTokens: [] });
     });
     const session = new TalkMapLocalLiveSession({
       url: LOCAL_TALKMAP_BRIDGE_URL,
@@ -361,6 +362,7 @@ describe('TalkMapLocalLiveSession consolidated capture, diarization, auth, and a
       if (url.endsWith('/api/v1/session/stop')) {
         return jsonResponse({
           ok: true,
+          isRecording: false,
           elapsedMs: 2000,
           finalTokens: [{ text: 'Hello mic', speaker: 'Me', startMs: 100, endMs: 900 }],
           partialTokens: [],
@@ -431,5 +433,132 @@ describe('TalkMapLocalLiveSession consolidated capture, diarization, auth, and a
     await session.start();
     await session.stop();
     expect(calls.some(([url]) => url.includes('evil.example') || url.includes('/remote-slices/'))).toBe(false);
+  });
+});
+
+// Test intent: a missing or contradictory stop receipt must not imply that the
+// Mac's microphone is off. Block export, pause and stop until the Mac confirms
+// this capture is off, and never send a blind second /stop that could end a
+// replacement capture. (Ported from #339's 16843181 onto #344's auth bridge.)
+describe('TalkMap capture confirmation', () => {
+  const jsonResponse = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+  const make = (fetchImpl, extra = {}) => new TalkMapLocalLiveSession({
+    url: LOCAL_TALKMAP_BRIDGE_URL, token: TOKEN, pollMs: 60_000, fetchImpl, ...extra,
+  });
+
+  it.each(['pause', 'stop'])('keeps %s unconfirmed on a lost receipt and permits an explicit retry', async action => {
+    let stops = 0;
+    const stages = [], warnings = [], requests = [];
+    const session = make(async url => {
+      requests.push(url);
+      if (url.endsWith('/start') || url.endsWith('/snapshot')) return jsonResponse({ sessionId: 'test-id', isRecording: true });
+      if (url.endsWith('/stop')) {
+        if (++stops === 1) throw new Error('network unavailable');
+        return jsonResponse({ sessionId: 'test-id', isRecording: false });
+      }
+      return jsonResponse({});
+    }, { onStage: value => stages.push(value.stage), onFailure: value => warnings.push(value.message) });
+    await session.start();
+    await session[action]();
+    expect(stages).not.toContain('paused');
+    expect(stages).not.toContain('stopped');
+    expect(warnings.at(-1)).toMatch(/may still be recording/i);
+    expect(requests.some(url => url.endsWith('/audio'))).toBe(false);
+    await session.stop();
+    expect(stops).toBe(2);
+    expect(stages.at(-1)).toBe('stopped');
+  });
+
+  it.each([
+    [503, { sessionId: 'test-id', isRecording: false }],
+    [200, { sessionId: 'test-id', isRecording: true }],
+    [200, { sessionId: 'test-id', ok: true }],
+    [200, { isRecording: false, sessionId: 'other' }],
+    [200, { isRecording: false }],
+    [200, { sessionId: 'test-id', ok: false, isRecording: false }],
+  ])('rejects unsafe stop confirmation %i %j', async (status, body) => {
+    const stages = [];
+    const session = make(async url => (url.endsWith('/start')
+      ? jsonResponse({ sessionId: 'test-id', isRecording: true }) : jsonResponse(body, status)),
+    { onStage: value => stages.push(value.stage) });
+    await session.start();
+    await session.pause();
+    expect(stages.at(-1)).toBe('recording');
+    expect(stages).not.toContain('paused');
+  });
+
+  it.each(['same', 'replacement'])('does not repeat a stop for a %s session already off', async sessionId => {
+    const requests = [];
+    const session = make(async url => {
+      requests.push(url);
+      if (url.endsWith('/start')) return jsonResponse({ sessionId: 'same', isRecording: true });
+      if (url.endsWith('/stop')) throw new Error('response lost');
+      return jsonResponse({ sessionId, isRecording: false });
+    });
+    await session.start();
+    await session.stop();
+    await session.stop();
+    expect(requests.filter(url => url.endsWith('/stop'))).toHaveLength(1);
+    expect(requests.some(url => url.endsWith('/audio'))).toBe(sessionId === 'same');
+    expect(session.state).toBe(sessionId === 'same' ? 'stopped' : 'recording');
+  });
+
+  it('ignores duplicate stop and a late reply after cancellation', async () => {
+    let finish;
+    const requests = [];
+    const stages = [];
+    const session = make(async url => {
+      requests.push(url);
+      if (url.endsWith('/stop')) return new Promise(resolve => { finish = resolve; });
+      return jsonResponse({ isRecording: true });
+    }, { onStage: value => stages.push(value) });
+    await session.start();
+    const pending = session.pause();
+    await session.stop();
+    session.cancel();
+    finish(jsonResponse({ isRecording: false }));
+    await pending;
+    expect(session.state).toBe('cancelled');
+    expect(stages.at(-1).message).toMatch(/check the mac/i);
+    expect(requests.filter(url => url.endsWith('/stop'))).toHaveLength(1);
+    expect(requests.some(url => url.endsWith('/audio'))).toBe(false);
+  });
+
+  it('applies only live snapshots for the established capture', async () => {
+    vi.useFakeTimers();
+    try {
+      const texts = [];
+      const snapshots = [{}, { sessionId: 'other' }, { sessionId: 'same' }];
+      const session = make(async url => {
+        if (url.endsWith('/start')) return jsonResponse({ sessionId: 'same', isRecording: true });
+        if (url.endsWith('/stop')) return jsonResponse({ sessionId: 'same', isRecording: false });
+        return jsonResponse({ ...snapshots.shift(), isRecording: true, finalTokens: [{ text: 'sample' }] });
+      }, { pollMs: 500, onTranscript: value => texts.push(value.finalText) });
+      await session.start();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(texts).not.toContain('sample');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(texts).toContain('sample');
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('completes the archive once if Stop supersedes a pending pause', async () => {
+    let finish;
+    const archived = [];
+    const session = make(async url => {
+      if (url.endsWith('/stop')) return new Promise(resolve => { finish = resolve; });
+      if (url.endsWith('/audio')) return { ok: true, status: 200, blob: async () => new Blob(['fixture']) };
+      return jsonResponse({ isRecording: true });
+    }, { onAudio: value => archived.push(value.complete) });
+    await session.start();
+    const pending = session.pause();
+    await session.stop();
+    finish(jsonResponse({ isRecording: false }));
+    await pending;
+    expect(session.state).toBe('stopped');
+    expect(archived).toEqual([true]);
   });
 });

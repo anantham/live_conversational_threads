@@ -1,3 +1,31 @@
+## 2026-12-21 22:10 IST · #344 final integration: Mac stop confirmation from #339, merge main
+
+High risk (live capture stop and consent: the UI must not say the Mac microphone is off when it may not be).
+Claude (Opus 5.5) on `integrate/344-final`, pushed to #344's branch.
+- **Branch triage.** `consolidate/339-into-344` and `integrate/344-ede0182b` equal the #344 head `8b71e7cd`;
+  `fix/344-bridge-routing`, `fix/344-reviewed-export` are ancestors; `docs/344-bridge-guides` (`a33d801b`)
+  is in #344 by content (later wording edits only). `fix/talkmap-confirm-stop` (#339 line) carried two
+  commits the 2026-12-20 consolidation did not port: `d3b2f922` (contact the Mac helper only after explicit
+  connection) is superseded by #344's explicit "Connect" flow; `16843181` (require Mac confirmation before
+  declaring capture stopped) was missing and is ported here.
+- **Port of `16843181`** into `lct_app/src/services/cloud/talkMapLocalLiveSession.js` on #344's
+  authenticated client (Bearer headers, `redirect: 'error'`, `fetchWithTimeout`): the session records the
+  Mac's `sessionId` at start (`captureId`), applies only snapshots of that capture, and `pause()`/`stop()`
+  report paused/stopped and fetch audio only after a `/stop` reply for this capture with
+  `isRecording: false`. A lost or contradictory reply keeps the stage `recording` with a recoverable
+  "TalkMap may still be recording" warning; a later Stop re-checks the snapshot first and sends no second
+  `/stop` when the Mac already runs a different capture. `cancel()` sends no blind `/stop` while a stop is
+  pending or unconfirmed and tells the user to check the Mac. Stop during a pending pause finishes once.
+  TalkMap's `/stop` and `/snapshot` replies carry `sessionId` and `isRecording` (`SiteSyncService.swift`).
+- **Tests:** 13 confirmation cases appended to `talkMapLocalLiveSession.test.js` (12 fail on the previous
+  code); two older fixtures now send TalkMap's real `isRecording:false` stop reply. File 26/26; adjacent
+  recording/consent/browse suites 328 tests pass (4 `mapConsent` cases failed once under parallel load and
+  passed 20/20 alone, with and without this change). ESLint clean.
+- **Merged `origin/main`** (`d17b0e93`): conflicts only in `ISSUES.md` (kept both) and `docs/adr/INDEX.md`
+  (added the 2026-12-18 row).
+- Residual (ISSUES): TalkMap's `/stop` takes no session ID, so the Mac cannot refuse a stop meant for an
+  older capture. The client narrows the window; the Mac-side check remains a release item.
+
 ## 2026-12-20 11:00 IST · Consolidate PR #339 into PR #344 & independent Grok review
 
 High risk (recording consent destinations, Bearer token origin binding, TalkMap live bridge lifecycle).
