@@ -748,8 +748,8 @@ export class TalkMapLocalLiveSession {
     };
     // Each TalkMap word: a place in time that never decreases along TalkMap's order (its start,
     // or for an untimed word the end of the word before it).
-    let lastKey = 0;
-    let lastEnd = 0;
+    let lastKey = offset;
+    let lastEnd = offset;
     const entries = rawFinal.map(t => {
       const start = shiftTime(t.startMs, offset);
       const end = shiftTime(t.endMs, offset);
@@ -757,11 +757,25 @@ export class TalkMapLocalLiveSession {
       const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
-      const slice = t.speaker === 'Remote' ? sliceAt(timed ? (start + end) / 2 : key) : null;
-      // Covered: the whole word inside one span the M5 heard, give or take COVER_SLACK_MS.
-      if (slice && !(timed && slice.spans.some(([from, to]) => start >= from - COVER_SLACK_MS && end <= to + COVER_SLACK_MS))) slice.ok = false;
-      return { t, key, slice };
+      const slice = t.speaker === 'Me' ? null : sliceAt(timed ? (start + end) / 2 : key);
+      // Covered: a Remote word whose middle lies inside one span the M5 heard, and the whole word
+      // within that span give or take COVER_SLACK_MS. Any other word placed in the slice (an
+      // untimed one, or system-audio speech under another label) keeps the slice TalkMap's.
+      const middle = (start + end) / 2;
+      if (slice && !(t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
+        && start >= from - COVER_SLACK_MS && end <= to + COVER_SLACK_MS))) slice.ok = false;
+      return { t, key, slice: t.speaker === 'Remote' ? slice : null };
     });
+    // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
+    // the same speech twice.
+    for (const t of rawPartial) {
+      if (t.speaker === 'Me') continue;
+      const start = shiftTime(t.startMs, offset);
+      const end = shiftTime(t.endMs, offset);
+      const at = Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : (Number.isFinite(start) ? start : lastEnd);
+      const slice = sliceAt(at);
+      if (slice) slice.ok = false;
+    }
     const order = new Map();
     const bridgeFinal = entries
       .filter(e => !(e.slice && e.slice.ok))
@@ -1170,7 +1184,6 @@ export class TalkMapLocalLiveSession {
     }
     // Owned from here: a second Start is skipped while this one runs, and Cancel bumps the generation.
     const generation = ++this.generation;
-    const newConversation = !this.conversationOpen;
     const controller = new AbortController();
     this.startController = controller;
     this._emitStage('connecting', this.unresolved ? 'Making sure the earlier TalkMap start is off…' : 'Connecting to TalkMap bridge…');
@@ -1181,6 +1194,15 @@ export class TalkMapLocalLiveSession {
       if (this.generation !== generation) { done(); return { ok: false, cancelled: true }; }
       if (!off && this.unresolved) { done(); return this._fail(EARLIER_START_MESSAGE, 'start_uncertain', true); }
     }
+    // A Stop that was waiting for this confirmation finishes its conversation first; the new
+    // capture then starts a new one.
+    if (this.finishWhenSettled && this.conversationOpen && !this.unresolved) {
+      this.finishWhenSettled = false;
+      this._emitAudio(true);
+      this._finish();
+      this._emitStage('connecting', 'Connecting to TalkMap bridge…');
+    }
+    const newConversation = !this.conversationOpen;
     this._resetForStart(newConversation);
     this.startedAt = Date.now();
     let operationId = null;
@@ -1286,7 +1308,7 @@ export class TalkMapLocalLiveSession {
     if (outcome.off) {
       return outcome.started === false
         ? this._fail(notStarted, 'not_started')
-        : this._fail('TalkMap confirmed capture is off. It may have recorded briefly first; nothing from it was saved on this page.', 'stopped_after_uncertain_start');
+        : this._fail('TalkMap confirmed that start is no longer recording. It may have recorded briefly first; nothing from it was saved on this page.', 'stopped_after_uncertain_start');
     }
     return this._fail('TalkMap may be recording on the Mac, but did not confirm it. Press Stop, or stop capture on the Mac.', 'start_uncertain', true);
   }
@@ -1350,13 +1372,13 @@ export class TalkMapLocalLiveSession {
     if (this.unresolved) return;
     if (this.state === 'cancelled' && this.announcedCancel !== this.generation) {
       this.announcedCancel = this.generation;
-      this._emitStage('cancelled', 'TalkMap capture cancelled. The Mac confirmed capture is off.');
+      this._emitStage('cancelled', 'TalkMap capture cancelled. TalkMap confirmed this conversation is no longer recording.');
     } else if (this.state === 'error' && this.finishWhenSettled && this.conversationOpen) {
       this.finishWhenSettled = false;
       this._emitAudio(true);
       this._finish();
     } else if (this.state === 'error') {
-      this._emitStage('error', 'TalkMap confirmed capture is off on the Mac. You can start again.');
+      this._emitStage('error', 'TalkMap confirmed this conversation is no longer recording. You can start again.');
     }
   }
 
@@ -1541,7 +1563,7 @@ export class TalkMapLocalLiveSession {
       }
       if (!this.conversationOpen) {
         // A Start that never reached this page: nothing of it was saved here.
-        this._emitStage('stopped', 'TalkMap confirmed capture is off. Nothing from that attempt was saved on this page; the Mac may still have it.');
+        this._emitStage('stopped', 'TalkMap confirmed that start is no longer recording. Nothing from that attempt was saved on this page; the Mac may still have it.');
         return;
       }
       // Ending a conversation whose last Resume failed: publish the archive with its missing part.

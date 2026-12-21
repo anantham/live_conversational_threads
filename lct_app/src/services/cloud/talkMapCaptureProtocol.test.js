@@ -87,7 +87,7 @@ class FakeMac {
       operationId: active ? this.active.operationId : undefined,
       isRecording: Boolean(active && this.active.recording),
       finalTokens: media?.finalTokens || [],
-      partialTokens: [],
+      partialTokens: active && this.active.recording ? (media?.partialTokens || []) : [],
       revision: ++this.revision,
       remoteSliceCount: media?.slices.length || 0,
       sliceDurationMs: 6000,
@@ -785,7 +785,7 @@ describe('TalkMap live capture protocol', () => {
     expect(mac.active.recording).toBe(true);
     await session.stop();
     expect(mac.active.recording).toBe(false);
-    expect(stages.at(-1).message).toMatch(/confirmed capture is off/);
+    expect(stages.at(-1).message).toMatch(/confirmed .* no longer recording/);
   });
 
   it('a cancel that fails while a new Start waits for it is reported once, by that Start', async () => {
@@ -1677,6 +1677,87 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 16.
+  it('a word the M5 did not hear at all keeps its slice, even within the boundary allowance', async () => {
+    const out = await diarizeWith([[{ text: 'can', speaker: 'S', start: 1.0, end: 1.2 }, { text: 'go', speaker: 'S', start: 1.3, end: 1.5 }]], [
+      { text: 'can', speaker: 'Remote', startMs: 1000, endMs: 1200 },
+      { text: ' not', speaker: 'Remote', startMs: 1210, endMs: 1290 },
+      { text: ' go', speaker: 'Remote', startMs: 1300, endMs: 1500 },
+    ]);
+    expect(out.finalText).toMatch(/can\s+not\s+go/);
+  });
+
+  it('system-audio speech under another label keeps its slice (no doubled speech)', async () => {
+    const out = await diarizeWith([[{ text: 'Agreed', speaker: 'S', start: 1.0, end: 1.5 }]], [
+      { text: 'Agreed', speaker: 'Alice', startMs: 1000, endMs: 1500 },
+    ]);
+    expect(out.finalText.match(/Agreed/g)).toHaveLength(1);
+  });
+
+  it('a leading untimed Remote word after Resume keeps its slice', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'don\'t go', speaker: 'S', start: 0.1, end: 0.5 }] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value) });
+    await session.start();
+    await session.pause(); // part 1 (1 s of audio) has no Remote slices
+    await session.resume();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('b0', 6000));
+    media.finalTokens = [
+      { text: 'don\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' go', speaker: 'Remote', startMs: 300, endMs: 500 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    await session._pollOnce();
+    await session.stop();
+    expect(mac.m5).toHaveBeenCalled();
+    expect(tokens.at(-1).finalText.match(/don't/g)).toHaveLength(1);
+  });
+
+  it('a slice with words TalkMap has not finalized is not replaced in live text', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'go home', speaker: 'S', start: 5.0, end: 5.7 }] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [{ text: 'go', speaker: 'Remote', startMs: 5000, endMs: 5300 }];
+    media.partialTokens = [{ text: ' home', speaker: 'Remote', startMs: 5300, endMs: 5700 }];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    await session._pollOnce();
+    const live = tokens.at(-1);
+    expect(`${live.finalText}${live.partialText}`.match(/home/g)).toHaveLength(1);
+    await session.stop();
+  });
+
+  it('a Start whose recovery confirms the earlier Resume off finishes the waiting conversation first', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    mac.drop.add(`POST ${START}`); // Resume's Start never reaches the Mac
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const release = mac.delayReply(`POST ${STOP}`); // reconciliation's operation Stop
+    const resuming = session.resume().catch(() => {});
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2));
+    mac.drop.add(`POST ${STOP}`);
+    await session.stop(); // Stop during Resume: lost -> error, waiting for a receipt
+    await vi.waitFor(() => expect(session.state).toBe('error'));
+    await session.start(); // recovery confirms the operation off
+    expect(session.state).toBe('recording');
+    const finished = audios.filter(a => a.complete);
+    expect(finished).toHaveLength(1);
+    expect(finished[0].missingParts || []).toEqual([]);
+    expect(session.elapsedOffsetMs).toBe(0);
+    release();
+    await resuming;
+    await session.stop();
+  });
+
   // Round 15.
   it('M5 words of a replaced slice keep their time order around TalkMap\'s other words', async () => {
     const out = await diarizeWith([[{ text: 'don\'t', speaker: 'S', start: 1.0, end: 1.2 }, { text: 'go', speaker: 'S', start: 1.2, end: 1.5 }]], [
@@ -1704,9 +1785,14 @@ describe('TalkMap live capture protocol', () => {
     mac.drop.add(`POST ${STOP}`);
     session.cancel(); // explicit Cancel: its request is lost too
     await flush(); await flush();
+    mac.drop.add(`POST ${STOP}`);
+    await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain' }); // recovery fails
+    expect(session.state).toBe('error');
+    expect(session.unresolved).not.toBeNull();
     release();
     await resuming;
     await flush(); await flush();
+    expect(session.unresolved).toBeNull();
     expect(audios.slice(published).filter(a => a.complete)).toHaveLength(0);
     expect(session.state).not.toBe('stopped');
   });
@@ -1728,7 +1814,7 @@ describe('TalkMap live capture protocol', () => {
     await first;
     await flush(); await flush();
     expect(session.unresolved).toBeNull();
-    expect(stages.at(-1).message).toMatch(/confirmed capture is off/);
+    expect(stages.at(-1).message).toMatch(/confirmed .* no longer recording/);
   });
 
   // Round 14.
@@ -1790,7 +1876,7 @@ describe('TalkMap live capture protocol', () => {
     session.cancel();
     await vi.waitFor(() => expect(mac.active.recording).toBe(false));
     await flush(); await flush();
-    expect(stages.filter(st => /confirmed capture is off/.test(st.message || ''))).toHaveLength(1);
+    expect(stages.filter(st => /confirmed .* no longer recording/.test(st.message || ''))).toHaveLength(1);
   });
 
   it('a late confirming receipt finishes a Stop-during-Resume that was left in error', async () => {
@@ -1865,7 +1951,7 @@ describe('TalkMap live capture protocol', () => {
     release();
     await stopping;
     await flush();
-    expect(stages.at(-1)).toMatchObject({ stage: 'cancelled', message: expect.stringMatching(/confirmed capture is off/) });
+    expect(stages.at(-1)).toMatchObject({ stage: 'cancelled', message: expect.stringMatching(/confirmed .* no longer recording/) });
   });
 
   it('a late operation Stop receipt still settles a Start that Cancel interrupted', async () => {

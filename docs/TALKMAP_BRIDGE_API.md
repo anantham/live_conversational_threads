@@ -126,6 +126,11 @@ Authority: every client holding the bridge token may read and stop any capture. 
 capture; they do not authorize. TalkMap authenticates every request (except an allowed-origin OPTIONS preflight, which is answered 204 as described at the top, and whose error replies also carry the CORS headers), including on loopback once a
 token is configured.
 
+Open item (needs both sides; not closed by this PR): a Start pressed on the Site before the
+Mac's own Stop, whose `/health` read lands after it, gets the new epoch and starts. Closing it
+needs the Site to hold an epoch read before the person's click and TalkMap to refuse it after its
+own Stop (the `stopped_on_mac` path already does this for any epoch the Site holds).
+
 Terms · `captureEpoch`: `/health` lists it beside `capture_id_v1`; it changes (durably) whenever
 the Mac's own Stop control is pressed, which also cancels every ID issued before. A Site that read
 the epoch before that press can get no new start ID. · `operationId`: issued by the Mac for one Start (`POST /api/v2/capture/operations`), valid
@@ -135,7 +140,8 @@ capture's ID; unique across restarts (a UUID is fine), never reused, matching
 with the same grammar. Tokens in `finalTokens`/`partialTokens` are objects `{"text": string (with its
 own leading space, as spoken), "speaker": "Me" | "Remote" | another label, "startMs": number | null,
 "endMs": number | null}`; times are JSON numbers of milliseconds from this capture's start, `null`
-when unknown. Only `"Remote"` (exact case) words are eligible for replacement by diarization. Times in snapshots are milliseconds from
+when unknown. Only `"Remote"` (exact case) words are eligible for replacement by diarization. In a meeting
+capture, every word heard on system audio carries `"Remote"` and every microphone word `"Me"`. Times in snapshots are milliseconds from
 the capture's start.
 
 | Request | TalkMap must |
@@ -195,8 +201,10 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   recorded but was not saved is listed as missing.
 - Diarization replaces whole slices, never single words: a slice's TalkMap Remote words give way to
   the M5's segments for that slice only when every one of them (placed by its middle, or an untimed
-  word by the end of the word before it) is timed and lies inside one span the M5 heard, give or
-  take 100 ms. Otherwise TalkMap keeps the whole slice. TalkMap's kept words are never reordered;
+  word by the end of the word before it) is timed, has its middle inside one span the M5 heard,
+  and lies within that span give or take 100 ms. A slice also stays TalkMap's while it holds an
+  untimed word, a word under a label other than `"Me"`/`"Remote"`, or a word TalkMap has not
+  finalized (`partialTokens`). Otherwise TalkMap keeps the whole slice. TalkMap's kept words are never reordered;
   the M5's segments are merged in by time (a tie goes to the TalkMap word). Slice jobs from a
   cancelled or earlier capture send nothing.
 

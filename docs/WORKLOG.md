@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of cf64ca32 (round 16)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head cf64ca32805b1347b9abf181e3e7de3bca3e0d41 · packet sha256 32018f5d21e0e5eba04319bd5b9de5ac5f0c3828c0ab3419caa3a24247016543 · verdict FINDINGS · 2026-12-22
+Fixes: a covered word's middle must lie inside the M5 span (an unheard negation within 100 ms no
+longer passes); untimed placement starts at the part's offset (Resume); a slice holding
+non-final Remote words or system speech under another label stays TalkMap's; late-receipt
+messages say "this conversation is no longer recording", not that the Mac is off; a Start whose
+recovery confirms a waiting Stop-during-Resume finishes that conversation before starting a new
+one. Strengthened the late-receipt-after-Cancel test (fails on d163ba2f). Open, needs TalkMap and
+the Site together: a Start whose /health read lands after the Mac's own Stop (contract note).
+
 ## 2026-12-22 · #344 fixes for the Codex review of d163ba2f (round 15)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head d163ba2f05d78e88b753bc34b54b0fade39707d1 · packet sha256 2e48a4fc015e304f949f4a85974c0508a88ce99b7663a7f088ee503cee8dac9a · verdict FINDINGS · 2026-12-22
