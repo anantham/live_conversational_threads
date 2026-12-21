@@ -1921,8 +1921,13 @@ describe('TalkMap recording consent integration', () => {
       }
       if (url === `${bridge}/api/v2/capture/stop`) return jsonResponse({ sessionId: body.sessionId, isRecording: false, finalTokens: [], partialTokens: [] });
       if (url.endsWith('/audio')) {
-        const bytes = new Uint8Array(48);
-        bytes.set([82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69]);
+        // A whole 16 kHz mono PCM WAV with 4 samples.
+        const bytes = new Uint8Array(52);
+        const view = new DataView(bytes.buffer);
+        const put = (at, text) => [...text].forEach((c, i) => { bytes[at + i] = c.charCodeAt(0); });
+        put(0, 'RIFF'); view.setUint32(4, 44, true); put(8, 'WAVE'); put(12, 'fmt '); view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 16000, true); view.setUint32(28, 32000, true);
+        view.setUint16(32, 2, true); view.setUint16(34, 16, true); put(36, 'data'); view.setUint32(40, 8, true);
         return new Response(bytes, { status: 200, headers: { 'X-TalkMap-Session-Id': 'cap-1' } });
       }
       return jsonResponse({ sessionId: capture?.sessionId, isRecording: true, finalTokens: [], partialTokens: [] });

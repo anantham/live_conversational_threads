@@ -118,56 +118,69 @@ old page could read a newer capture's audio.
 
 The routes are new on purpose (`/api/v2/capture/...`). A TalkMap that predates the protocol, or that
 was replaced by an older build after `/health` answered, returns 404 instead of running an unscoped
-start or stop. Keep the legacy `/api/v1/session/*` routes for the Mac's own UI, but they must not
-stop, read or replace a capture started through `/api/v2/capture` (answer 409 `capture_owned`).
+start or stop. The legacy `/api/v1/session/*` HTTP routes must not stop, read or replace a capture
+started through `/api/v2/capture` (answer 409 `capture_owned`). The Mac's own Stop control (menu bar
+or window, not HTTP) always stops any capture: it is the emergency stop the Site points people to.
+
+Authority: every client holding the bridge token may read and stop any capture. IDs target a
+capture; they do not authorize. TalkMap authenticates every request, including on loopback once a
+token is configured.
 
 Terms · `operationId`: a UUID the browser makes for each Start; single use. `sessionId`: one
 capture's ID; unique across restarts (a UUID is fine), never reused, matching
-`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, compared exactly.
+`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, compared exactly. Times in snapshots are milliseconds from
+the capture's start.
 
 | Request | TalkMap must |
 |---|---|
 | `GET /health` | List `"capture_id_v1"` only when everything here holds. |
-| `POST /api/v2/capture/start` `{"mode":"meeting"\|"in_person","operationId":"<uuid>"}` | 200 with the snapshot, `operationId` echoed, `sessionId`, `isRecording: true`. 409 `{"ok":false,"error":"capture_active","sessionId":…}` if any capture records (never replace one). 409 `operation_cancelled` if that operation was stopped first. A repeated `operationId` never starts a second capture: if it is recording, answer its snapshot again; otherwise 409 `operation_cancelled`. 400 `invalid_request` for a missing or malformed `operationId`. |
-| `GET /api/v2/capture/operations/{operationId}` | `{"operationId","state","sessionId"?,"isRecording"}` with `state` `pending` (accepted, capture not yet published), `recording`, `stopped`, `cancelled`. 404 `operation_unknown` if never seen. Used after a lost Start reply. |
-| `POST /api/v2/capture/stop` `{"sessionId":"<id>"}` | Stop only that capture: 200 with its final snapshot (`sessionId`, `isRecording: false`, `finalTokens`). Repeating it for a capture already off: the same. If another capture records, change nothing: 409 `{"ok":false,"error":"capture_mismatch","activeSessionId":"<other>"}`, which guarantees the requested capture is off. |
-| `POST /api/v2/capture/stop` `{"operationId":"<uuid>"}` | Afterwards that operation can never record. Recording → stop it; pending → cancel it; unknown → record it as cancelled; already off → nothing. Always 200 `{"operationId","isRecording":false,…}`. No mismatch reply: another capture running says nothing about this operation. |
-| `GET /api/v2/capture/sessions/{sessionId}/snapshot` | That capture's snapshot (with `operationId`, `isRecording`, `remoteSliceCount`, `sliceDurationMs`), or 409 `capture_mismatch` when it is not the current capture. |
-| `GET /api/v2/capture/sessions/{sessionId}/audio` | That capture's whole WAV, status 200 (never 206 for a request without `Range`), header `X-TalkMap-Session-Id: <id>`. 410 `media_unavailable` once deleted. |
-| `GET /api/v2/capture/sessions/{sessionId}/remote-slices/{i}` | Slice `i` of that capture, same rules. Indexes are stable; slices are `sliceDurationMs` long except the last. |
+| `POST /api/v2/capture/start` `{"mode":"meeting"\|"in_person","operationId":"<uuid>","issuedAt":<ms since epoch>}` | 200 with the snapshot, `operationId` echoed, `sessionId`, `isRecording: true`. 409 `{"ok":false,"error":"capture_active","sessionId":…}` if any capture records (never replace one). 409 `operation_cancelled` if that operation was stopped first, was used before, or `issuedAt` is more than 10 minutes from the Mac's clock. A repeated `operationId` whose capture is recording gets that capture's snapshot again, never a second capture. 400 `invalid_request` for a missing or malformed field. A refusal never carries `isRecording: true` or this operation's ID with a `sessionId`. |
+| `GET /api/v2/capture/operations/{operationId}` | `{"operationId","state","sessionId"?,"isRecording"}`; `state` is `pending` (accepted, capture not yet published), `recording` (with `sessionId`), `stopped` (with `sessionId`), `cancelled` (never recorded). 404 `operation_unknown` if never seen. Used after a lost Start reply. |
+| `POST /api/v2/capture/stop` `{"sessionId":"<id>"}` | Stop that capture if it records. For any capture the Mac still has: 200 with its final snapshot (`sessionId`, `isRecording: false`, `finalTokens`), also when another capture is recording now and when repeated. A capture the Mac no longer has: 410 `{"ok":false,"error":"capture_unknown","isRecording":false}`. Never stops another capture. |
+| `POST /api/v2/capture/stop` `{"operationId":"<uuid>"}` | Afterwards that operation can never record: recording → stop it; pending → cancel it; unknown → record it as cancelled; off → nothing. Always 200 `{"operationId","isRecording":false,"started":true\|false,"sessionId"?}`, where `started` says whether it ever recorded. |
+| `GET /api/v2/capture/sessions/{sessionId}/snapshot` | That capture's snapshot (`sessionId`, `operationId`, `isRecording`, `finalTokens`, `partialTokens`, `elapsedMs`, `remoteSliceCount`, `sliceDurationMs`), also after it stopped (the final one). 410 `capture_unknown` once deleted. |
+| `GET /api/v2/capture/sessions/{sessionId}/audio` | That capture's whole PCM WAV, status 200 (never 206 without `Range`), header `X-TalkMap-Session-Id: <id>`. 410 once deleted. |
+| `GET /api/v2/capture/sessions/{sessionId}/remote-slices/{i}` | Slice `i` of that capture, same rules. A slice is published (counted in `remoteSliceCount`) only once complete and never changes; slices are `sliceDurationMs` long except the last. |
 
-Also: run start, stop and the Mac's own capture transitions one at a time, including the moment
-between accepting a Start and publishing its snapshot. Keep cancelled operation IDs for at least an
-hour, and across restarts (or refuse operation IDs from before a restart with 409 `operation_cancelled`).
-Keep a capture's audio and slices at least until the next Start and 10 minutes after it stops.
-Expose `X-TalkMap-Session-Id` in `Access-Control-Expose-Headers`, or browsers cannot read it and the
-Site discards the media. Errors keep the `{"ok":false,"error":…}` shape.
+Durability: capture ownership, operation records and cancellations live in one store per Mac that
+survives restarts; a server that cannot read it must not list the capability. Keep cancelled and used
+operation IDs for at least 24 hours (longer than the 10-minute `issuedAt` window, so a delayed Start
+can never outlive its cancellation). Run start, stop and the Mac's own capture transitions one at a
+time, including between accepting a Start and publishing its snapshot. Keep a capture's snapshot,
+audio and slices at least until the next Start and 10 minutes after it stops. Expose
+`X-TalkMap-Session-Id` in `Access-Control-Expose-Headers`, or browsers cannot read it and the Site
+discards the media. Errors keep the `{"ok":false,"error":…}` shape.
 
 ### What the Site does (`lct_app/src/services/cloud/talkMapLocalLiveSession.js`)
 
 - Before each Start it reads `/health` and requires the capability and that this token is accepted
-  now (loopback without a token only if TalkMap says `authRequired: false`).
+  now (a remote Mac never counts as authenticated without a token; loopback without a token only if
+  TalkMap says `authRequired: false`).
+- One Start runs at a time. Anything this page could not confirm as off (an operation or a capture)
+  is stopped first; if that is not confirmed, the new Start is refused. Cancel during this wins.
 - A Start counts only on 200 with `ok` not false, the echoed `operationId`, a valid `sessionId` and
-  `isRecording: true`. 400/401/403/404 and the two 409 refusals mean nothing started. Anything else
-  (no reply, 5xx, a contradictory body) is reconciled: the operation is adopted only if the Mac says
-  it is `recording`; otherwise the Site stops the operation, and says "not started" only when that
-  is confirmed. Until then it warns, and a new Start first stops the earlier operation or refuses.
-- Pause, Stop and the archive count only on a session stop receipt above. Otherwise it stays
-  "recording" with "TalkMap may still be recording"; Stop may be pressed again. A bare receipt
-  keeps the last transcript.
-- Cancel sends one stop scoped to the capture (or, before Start answered, to the operation), keeps
-  a warning until confirmed, and the next Start resolves it first. A late confirmation never
-  overwrites a newer recording's status.
-- Polling that finds the capture stopped or replaced stops polling and asks the person to press
-  Stop; it sends nothing itself.
-- Media must be status 200, name this capture, and be one whole WAV (RIFF size matches). Anything
-  else marks the part missing and the recording incomplete. Slice jobs are bound to the capture
-  they were queued for. Diarization replaces Remote words only where the M5 returned speech.
+  `isRecording: true`. 400/401/403/404 and the two 409 refusals mean nothing started, unless the
+  same reply also claims this operation records. Anything else is reconciled: adopted only if the
+  operation is `recording`; otherwise stopped by operation. "Did not start" is said only on
+  `started: false`; otherwise "it may have recorded briefly".
+- Pause, Stop and the archive count only on a session stop receipt above (200 for this ID with
+  `isRecording: false`, or 410 `capture_unknown`). Otherwise it stays "recording" with "TalkMap may
+  still be recording"; Stop may be pressed again. A receipt without tokens keeps the last transcript.
+- Cancel sends one stop scoped to the capture (or operation) and warns until confirmed; Stop retries
+  it; a late reply never changes a newer recording's status. A cancelled or stopped conversation's
+  words and audio never carry into the next one.
+- Polling ignores replies older than the newest applied one or from before Stop; a stopped or
+  unknown capture stops polling and asks the person to press Stop; it sends nothing itself.
+- Media must be status 200, name this capture, and be a whole PCM WAV (sizes, fmt and a non-empty,
+  frame-aligned data chunk). Anything else marks the part missing and the recording incomplete.
+  Resume places the next part after the recorded audio's length.
+- Diarization replaces TalkMap's Remote words only inside the timed spans the M5 returned speech for.
 
 Acceptance for the TalkMap change: two synthetic browser clients; a delayed old Stop after a new
 Start; a lost Start reply (before and after the capture is published); Cancel before Start runs; a
-restart between Start and its reply; audio and slice reads after a newer capture began and after
-media expired. The Site's double for this contract is
+restart between Start and its reply; a Start delivered after its cancellation expired from memory;
+audio, slice and snapshot reads after a newer capture began and after media expired; the Mac's own
+Stop control during a v2 capture. The Site's double for this contract is
 `lct_app/src/services/cloud/talkMapCaptureProtocol.test.js`.
 
 ## Failure handling and source

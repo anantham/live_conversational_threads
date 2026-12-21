@@ -225,6 +225,12 @@ describe('TalkMap replies are validated, not assumed', () => {
     expect(result.authenticated).not.toBe(true);
   });
 
+  it('does not count a remote bridge as authenticated when this browser sent no token', async () => {
+    const result = await probeTalkMapBridge({ url: DEFAULT_TALKMAP_BRIDGE_URL, token: '', fetchImpl: health({ authRequired: false, authenticated: true }), fallbackToLocal: false });
+    expect(result.authenticated).toBe(false);
+    expect(result.status).toBe('token_required');
+  });
+
   it('accepts an unauthenticated helper only on loopback, and only when it says so', async () => {
     const said = await probeTalkMapBridge({ url: LOCAL_TALKMAP_BRIDGE_URL, fetchImpl: health({ authRequired: false, authenticated: false }), fallbackToLocal: false });
     expect(said.status).toBe('connected');

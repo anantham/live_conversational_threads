@@ -1,3 +1,22 @@
+## 2026-12-22 · #344 fixes for the Codex review of 0a562af8 (round 3)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 0a562af8c605f46f56bbfa1dd7cc69f59ae9daf7 · packet sha256 0ceea56f1658c581e4f1f2ec3570a1d27039a481d269f351c214b2ac4f15d13a · verdict FINDINGS · 2026-12-22
+(3 blockers, ~8 majors on the Site; M1, M2, M4-M7 confirmed fixed.) Fixes:
+- Start owns the session before its first await (one Start at a time; Cancel during recovery wins).
+- Conversation continuity is its own flag (`conversationOpen`), cleared by Stop and Cancel, so a
+  cancelled conversation never carries into the next one even after a failed recovery.
+- A refusal that also claims this operation records is reconciled. Session stop: 200 final snapshot
+  for any capture the Mac has, 410 `capture_unknown` once gone; `capture_mismatch` removed.
+  Operation stop returns `started`; "did not start" only on `started: false`.
+- Late cancel replies (success or failure) are ignored once a newer Start or Stop owns the page;
+  Stop retries an unconfirmed cancel.
+- WAV check parses chunks (PCM fmt, non-empty frame-aligned data, unsigned sizes); Resume offsets use
+  the recorded audio's length; diarization replaces words only inside returned speech spans;
+  stale/overlapping polls are discarded; remote auth needs a token; malformed tokens are skipped;
+  transcript change detection includes speakers and times.
+- Contract: `issuedAt` window + 24 h durable operation records, Mac-side emergency Stop, shared
+  authority stated, snapshot schema, slice publication.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 4bd90130 (round 2)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 4bd901302687e4f55f8c9e3aa4cab0d8d05ccf59 · packet sha256 e510897bca13114ef240cf777a578e6083c69be3cdd21f46bfcb4bc5089c9f3f · verdict FINDINGS · 2026-12-22
