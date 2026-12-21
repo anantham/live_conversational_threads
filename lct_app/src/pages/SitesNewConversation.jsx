@@ -254,12 +254,25 @@ export default function SitesNewConversation() {
     }
   }, []);
 
+  // A connection belongs to the pairing it was made with. Another bridge address or token (from
+  // this tab or another) drops it and any probe still running for the old pairing; a capture that
+  // is already running keeps its own frozen address and token so it can still be stopped.
+  const talkMapPairing = JSON.stringify([runtime?.preferences.talkMapBridgeUrl || '', runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID] || '']);
+  const talkMapProbe = useRef(0);
+  useEffect(() => {
+    talkMapProbe.current += 1;
+    setTalkMapBridge(null);
+    setUseTalkMapMac(false);
+    setTalkMapConnecting(false);
+  }, [talkMapPairing]);
+
   const checkTalkMap = useCallback(async () => {
+    const run = ++talkMapProbe.current;
     setTalkMapConnecting(true); setTalkMapError('');
     const configuredUrl = runtime?.preferences.talkMapBridgeUrl || '';
     const configuredToken = runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID] || '';
     const status = await probeTalkMapBridge({ url: configuredUrl, token: configuredToken });
-    if (!alive.current) return;
+    if (!alive.current || run !== talkMapProbe.current) return;
     setTalkMapConnecting(false);
     const usable = Boolean(status.ok && status.authenticated);
     setTalkMapBridge(usable ? { ...status, token: configuredToken } : null);

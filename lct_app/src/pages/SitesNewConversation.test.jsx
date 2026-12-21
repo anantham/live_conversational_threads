@@ -1892,20 +1892,13 @@ describe('TalkMap recording consent integration', () => {
     expect(fetch.mock.calls.filter(([url, opts]) => String(url).startsWith(bridge) && opts?.method === 'POST')).toHaveLength(0);
   });
 
-  it('names authenticated TalkMap bridge and M5 diarizer in consent, sends nothing on cancel, and starts with frozen token on confirm', async () => {
-    transcribe = true;
-    const runtime = sitesRuntime(['soniox'], m5First);
-    runtime.preferences.talkMapBridgeUrl = bridge;
-    runtime.keys.talkmap_bridge = 'frozen-bridge-token';
+  async function connectHelper(runtime, handler) {
     const prior = fetch.getMockImplementation();
-    const bridgePosts = [];
+    const bridgeCalls = [];
     fetch.mockImplementation(async (url, init = {}) => {
-      if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true });
-      if (String(url).startsWith(`${bridge}/api/`)) {
-        bridgePosts.push([url, init]);
-        return jsonResponse({ ok: true, finalTokens: [], partialTokens: [] });
-      }
-      return prior(url, init);
+      if (!String(url).startsWith(bridge)) return prior(url, init);
+      bridgeCalls.push([url, init]);
+      return handler(String(url), init);
     });
     await mountSites(runtime);
     await click('More options'); await click('Settings');
@@ -1914,24 +1907,78 @@ describe('TalkMap recording consent integration', () => {
     expect(helper).toBeTruthy();
     await act(async () => helper.querySelector('input').click());
     await click('Close tools');
+    return bridgeCalls;
+  }
+
+  function capableMac() {
+    let capture = null;
+    return (url, init) => {
+      if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['capture_id_v1'] });
+      const body = init.body ? JSON.parse(init.body) : {};
+      if (url === `${bridge}/api/v1/session/start`) {
+        capture = { sessionId: 'cap-1', operationId: body.operationId };
+        return jsonResponse({ ...capture, isRecording: true, finalTokens: [], partialTokens: [] });
+      }
+      if (url === `${bridge}/api/v1/session/stop`) return jsonResponse({ sessionId: body.sessionId, isRecording: false, finalTokens: [], partialTokens: [] });
+      if (url.startsWith(`${bridge}/api/v1/session/audio`)) return new Response('wav', { status: 200, headers: { 'X-TalkMap-Session-Id': 'cap-1' } });
+      return jsonResponse({ sessionId: capture?.sessionId, isRecording: true, finalTokens: [], partialTokens: [] });
+    };
+  }
+
+  it('names authenticated TalkMap bridge and M5 diarizer in consent, sends nothing on cancel, and starts with the connected token', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'frozen-bridge-token';
+    const calls = await connectHelper(runtime, capableMac());
+    const commands = () => calls.filter(([url]) => url.includes('/api/v1/session/'));
 
     await click('Start session');
     expect(destination()).toContain(bridge);
     expect(destination()).toContain('https://first-mac.tail4741ad.ts.net:5443');
     expect(destination()).not.toContain('Soniox');
     await click('Cancel');
-    expect(bridgePosts).toEqual([]);
+    expect(commands()).toEqual([]);
 
-    // Open consent again, mutate runtime preferences while dialog is open, then confirm:
     await click('Start session');
     runtime.preferences.m5TailnetUrl = m5Second;
-    runtime.keys.talkmap_bridge = 'changed-later-token';
     await consent();
     await click('Start transcription');
-    expect(bridgePosts).toHaveLength(1);
-    expect(bridgePosts[0][0]).toBe(`${bridge}/api/v1/session/start`);
-    expect(bridgePosts[0][1]?.headers?.Authorization).toBe('Bearer frozen-bridge-token');
-    expect(bridgePosts[0][1]?.redirect).toBe('error');
+    const start = commands().find(([url]) => url === `${bridge}/api/v1/session/start`);
+    expect(start[1].headers.Authorization).toBe('Bearer frozen-bridge-token');
+    expect(start[1].redirect).toBe('error');
     await click('Stop recording');
+    const stop = commands().find(([url]) => url === `${bridge}/api/v1/session/stop`);
+    expect(JSON.parse(stop[1].body)).toEqual({ sessionId: 'cap-1' });
+    expect(container.textContent).not.toContain('may still be recording');
+  });
+
+  // The old pairing must not start a capture after the token or address changed.
+  it('drops the connection when the bridge token changes, so a new capture cannot use the old token', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'old-token';
+    const calls = await connectHelper(runtime, capableMac());
+    runtime.keys = { ...runtime.keys, talkmap_bridge: 'new-token' };
+    await mountSites(runtime);
+    await click('More options'); await click('Settings');
+    expect(container.textContent).not.toContain('Use TalkMap Mac helper (Mic + System Audio)');
+    expect(calls.some(([url]) => url.includes('/api/v1/session/start'))).toBe(false);
+  });
+
+  it('refuses live capture through a TalkMap that cannot scope Stop to one recording', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'token';
+    const calls = await connectHelper(runtime, url => (url === `${bridge}/health`
+      ? jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['mic'] })
+      : jsonResponse({ ok: true })));
+    await click('Start session');
+    await consent();
+    await click('Start transcription');
+    expect(calls.some(([url]) => url.includes('/api/v1/session/start'))).toBe(false);
+    expect(container.textContent).toContain('Update TalkMap');
   });
 });
