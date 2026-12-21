@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 544a4368 (round 13)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 544a4368f08987af43cb79de0f94279998124274 · packet sha256 e9762e4c84e4a354654d4d40ee4247c223a65f8fc9add3ca8e593c6e340f2389 · verdict FINDINGS · 2026-12-22
+Fixes: an M5 word starting exactly at a kept word's place goes after it (back-to-back exact
+replacements keep the untimed word between them); a several-word token needs full coverage without
+slack; confirmed-off captures are a set, so a late receipt for an older capture cannot unset a newer
+one; a confirming Stop or operation-Stop receipt is recorded even after Cancel or a newer Start,
+and replaces a "may still be recording" status; after a terminal poll a lost Stop reply asks to
+press Stop again instead of warning that the Mac may be recording; the WAV header read has a
+deadline. Remaining residual: none known on the Site; the contract still needs the TalkMap build.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 20c9a287 (round 12)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 20c9a287c81d07c8f2441bb78e74482faf649648 · packet sha256 227a4bde85d796d41b7ff5188f411524c28ee35f07a529df2f33b518f2d652e7 · verdict FINDINGS · 2026-12-22

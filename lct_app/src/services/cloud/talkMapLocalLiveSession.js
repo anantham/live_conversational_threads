@@ -53,14 +53,16 @@ const shiftTime = (value, offset) => (Number.isFinite(timeOf(value)) ? value + o
 const tokenText = value => (typeof value === 'string' ? value : '');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 
-function untilAborted(promise, signal) {
-  if (!signal) return promise;
+// Settles with the promise, or rejects when the signal aborts or the deadline passes.
+function untilAborted(promise, signal, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-    if (signal.aborted) { abort(); return; }
-    signal.addEventListener('abort', abort, { once: true });
-    promise.then(value => { signal.removeEventListener('abort', abort); resolve(value); },
-      error => { signal.removeEventListener('abort', abort); reject(error); });
+    let timer = null;
+    const abort = () => { done(); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); };
+    const done = () => { signal?.removeEventListener('abort', abort); globalThis.clearTimeout(timer); };
+    if (signal?.aborted) { reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); return; }
+    signal?.addEventListener('abort', abort, { once: true });
+    if (timeoutMs) timer = globalThis.setTimeout(() => { done(); reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })); }, timeoutMs);
+    promise.then(value => { done(); resolve(value); }, error => { done(); reject(error); });
   });
 }
 
@@ -650,6 +652,7 @@ export class TalkMapLocalLiveSession {
     this.diarizedSliceIndices = new Set();
     this.diarizedDone = new Set();
     this.jobs = newJobs();
+    this.confirmedOff = new Set(); // captures the Mac confirmed off (stopped or unknown)
     this.diarizedRemoteTokens = [];
     this.diarizeQueue = Promise.resolve();
     // Capture identity (TalkMap capture_id_v1, see docs/TALKMAP_BRIDGE_API.md "Live capture"):
@@ -725,9 +728,11 @@ export class TalkMapLocalLiveSession {
       if (t.speaker !== 'Remote' || !Number.isFinite(start) || !Number.isFinite(end) || end < start) return false;
       // The word's middle must fall inside a span the M5 heard, and the whole word within that span
       // ±250 ms, never past the slice's audio. A neighbouring word the M5 did not cover stays.
+      // A token of several words needs the span to cover all of it, without slack.
       const middle = (start + end) / 2;
+      const slack = /\S\s+\S/.test(tokenText(t.text)) ? 0 : REPLACE_SLACK_MS;
       return this.diarizedRanges.some(([from, to, sliceFrom, sliceTo]) => middle >= from && middle <= to
-        && start >= Math.max(from - REPLACE_SLACK_MS, sliceFrom) && end <= Math.min(to + REPLACE_SLACK_MS, sliceTo));
+        && start >= Math.max(from - slack, sliceFrom) && end <= Math.min(to + slack, sliceTo));
     };
     // TalkMap's words keep TalkMap's order. Each gets a place in time that never decreases along
     // that order: its own start, or (untimed) the end of the word before it, counted before any
@@ -760,15 +765,15 @@ export class TalkMapLocalLiveSession {
     if (hasDiarizedRemote) {
       // Two ordered lists merged: TalkMap's kept words in TalkMap's order (by their never-decreasing
       // place in time) and the M5's words in time order; neither list is ever reordered. A replaced
-      // word's middle lies inside its replacement, so the replacement starts no later than the
-      // place of the word after it, and a tie goes to the M5 word.
+      // word's middle lies inside its replacement, so the replacement starts before the place of
+      // the word after it; an M5 word starting exactly at a kept word's place goes after it.
       const kept = bridgeFinal.filter(word => word.text !== '\n' && word.text.trim().length > 0);
       const startOf = d => (Number.isFinite(d.startMs) ? d.startMs : 0);
       const diarized = [...this.diarizedRemoteTokens].sort((a, b) => startOf(a) - startOf(b));
       const spokenOnly = [];
       let next = 0;
       for (const t of kept) {
-        while (next < diarized.length && startOf(diarized[next]) <= order.get(t)) {
+        while (next < diarized.length && startOf(diarized[next]) < order.get(t)) {
           spokenOnly.push(diarized[next]);
           next += 1;
         }
@@ -876,7 +881,7 @@ export class TalkMapLocalLiveSession {
     }, { timeoutMs, signal, read: readBlob });
     if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) return null;
     // Cancel does not wait for the header read either; its late result is ignored.
-    const info = await untilAborted(wholeWavInfo(blob), signal);
+    const info = await untilAborted(wholeWavInfo(blob), signal, REQUEST_TIMEOUT_MS);
     return info ? { blob, durationMs: info.durationMs } : null;
   }
 
@@ -1036,7 +1041,7 @@ export class TalkMapLocalLiveSession {
         // Stop asking and retire audio work first; send nothing on the user's behalf. A terminal
         // snapshot updates the words only; audio is fetched when the person presses Stop.
         this.endedElsewhere = true;
-        this.confirmedOff = captureId; // a stopped or unknown capture never records again
+        this.confirmedOff.add(captureId); // a stopped or unknown capture never records again
         this._suspendJobs();
         this._clearPoll();
         this.onFailure?.({ recoverable: true, message: ENDED_ELSEWHERE_MESSAGE });
@@ -1255,8 +1260,6 @@ export class TalkMapLocalLiveSession {
     const outcome = await this._cancelOperation(operationId);
     if (this.generation !== generation) return { ok: false, cancelled: true };
     if (outcome.off) {
-      this.unresolved = null;
-      this._noteUnsavedPart(outcome.started);
       return outcome.started === false
         ? this._fail(notStarted, 'not_started')
         : this._fail('TalkMap confirmed capture is off. It may have recorded briefly first; nothing from it was saved on this page.', 'stopped_after_uncertain_start');
@@ -1289,13 +1292,21 @@ export class TalkMapLocalLiveSession {
     return { off, started: off ? data.started : undefined };
   }
 
+  // A confirming receipt is recorded even if Cancel or a newer Start came meanwhile.
   async _cancelOperation(operationId) {
+    let outcome = { off: false };
     try {
       const { res, data } = await this._post('stop', { operationId });
-      return TalkMapLocalLiveSession._operationOff(res, data, operationId);
+      outcome = TalkMapLocalLiveSession._operationOff(res, data, operationId);
     } catch {
-      return { off: false };
+      return outcome;
     }
+    if (outcome.off && this.unresolved?.operationId === operationId) {
+      this.unresolved = null;
+      this._noteUnsavedPart(outcome.started);
+      if (this.state === 'cancelled') this._emitStage('cancelled', 'TalkMap capture cancelled. The Mac confirmed capture is off.');
+    }
+    return outcome;
   }
 
   // A part of an open conversation that may have recorded but was never saved here: the archive
@@ -1310,8 +1321,12 @@ export class TalkMapLocalLiveSession {
   // callers share one request, so they cannot report different outcomes for the same capture.
   // The Mac confirmed this capture is off: nothing more to stop for it.
   _confirmOff(sessionId) {
-    this.confirmedOff = sessionId;
-    if (this.unresolved?.sessionId === sessionId) this.unresolved = null;
+    this.confirmedOff.add(sessionId);
+    if (this.unresolved?.sessionId === sessionId) {
+      this.unresolved = null;
+      // A warning shown for this capture (after a failed Cancel) is no longer true.
+      if (this.state === 'cancelled') this._emitStage('cancelled', 'TalkMap capture cancelled. The Mac confirmed capture is off.');
+    }
     if (this.captureId === sessionId) this.stopUnconfirmed = false;
   }
 
@@ -1364,6 +1379,13 @@ export class TalkMapLocalLiveSession {
     // A valid receipt is remembered even if Cancel came meanwhile: the capture is off.
     if (TalkMapLocalLiveSession._sessionOff(res, data, captureId)) this._confirmOff(captureId);
     if (this.state === 'cancelled' || this.captureId !== captureId) return false;
+    if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId) && this.confirmedOff.has(captureId)) {
+      // The Mac already said this capture is off; only the final snapshot is missing.
+      const message = 'TalkMap did not answer Stop. Capture is already off on the Mac; press Stop again to save what it recorded.';
+      this._emitStage('recording', message);
+      this.onFailure?.({ recoverable: true, message });
+      return false;
+    }
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId)) {
       this.stopUnconfirmed = true;
       this.unresolved = { sessionId: captureId };
@@ -1373,7 +1395,7 @@ export class TalkMapLocalLiveSession {
     }
     this.stopUnconfirmed = false;
     this.unresolved = null;
-    this.confirmedOff = captureId;
+    this.confirmedOff.add(captureId);
     // A stop receipt that carries the final transcript updates it; a bare receipt (for example
     // after a retry) must not replace the last transcript with nothing.
     // Either way, slices not yet labelled (for example after a capture ended elsewhere) are queued.
@@ -1539,7 +1561,7 @@ export class TalkMapLocalLiveSession {
 
   cancel({ finish = false } = {}) {
     // A capture the Mac confirmed off needs no second Stop; Cancel then only discards the archive.
-    const pending = this.captureId && this.confirmedOff !== this.captureId
+    const pending = this.captureId && !this.confirmedOff.has(this.captureId)
       && (this.state === 'recording' || this.state === 'finalizing' || this.stopUnconfirmed)
       ? { sessionId: this.captureId }
       : this.unresolved;
@@ -1568,7 +1590,7 @@ export class TalkMapLocalLiveSession {
       // A newer Start or Stop on this page owns the status line now, and has resolved or
       // reported this capture itself.
       if (this.generation !== generation || this.state !== 'cancelled') return;
-      if (!off) {
+      if (!off && this.unresolved) {
         this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
         return;
       }

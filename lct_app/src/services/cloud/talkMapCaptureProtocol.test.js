@@ -1677,6 +1677,96 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 13.
+  it('two exact back-to-back replacements keep the untimed word between them', async () => {
+    const mac = new FakeMac();
+    let call = 0;
+    mac.m5 = vi.fn(async () => json({ segments: [++call === 1 ? { text: 'I', speaker: 'S', start: 5.8, end: 6.0 } : { text: 'agree', speaker: 'S', start: 0, end: 0.35 }] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value.finalTokens) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000), wav('s1', 6000));
+    media.finalTokens = [
+      { text: 'I', speaker: 'Remote', startMs: 5800, endMs: 6000 },
+      { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Remote', startMs: 6000, endMs: 6350 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(tokens.at(-1).filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
+    expect(tokens.at(-1).filter(t => t.speaker === 'Remote: S')).toHaveLength(2);
+    await session.stop();
+  });
+
+  it('a several-word TalkMap token is kept unless the M5 span covers all of it', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'can', speaker: 'S', start: 1.0, end: 1.2 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [
+      { text: 'can not', speaker: 'Remote', startMs: 1000, endMs: 1300 },
+      { text: ' go', speaker: 'Remote', startMs: 1500, endMs: 1700 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toMatch(/can not/);
+    await session.stop();
+  });
+
+  it('a successful Stop receipt after a failed Cancel replaces the "may still be recording" status', async () => {
+    const mac = new FakeMac();
+    const { session, stages } = makeSession(mac);
+    await session.start();
+    const release = mac.delayReply(`POST ${STOP}`);
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel();
+    await flush(); await flush();
+    release();
+    await stopping;
+    await flush();
+    expect(stages.at(-1)).toMatchObject({ stage: 'cancelled', message: expect.stringMatching(/confirmed capture is off/) });
+  });
+
+  it('a late operation Stop receipt still settles a Start that Cancel interrupted', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const release = mac.delayReply(`POST ${STOP}`);
+    const starting = session.start().catch(() => {});
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel();
+    await flush(); await flush();
+    release();
+    await starting;
+    await flush();
+    expect(session.unresolved).toBeNull();
+    expect(mac.active.recording).toBe(false);
+    await session.start();
+    expect(session.state).toBe('recording');
+  });
+
+  it('after the Mac reported the capture stopped, a lost Stop reply raises no "may still be recording"', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    mac.stopActiveLocally();
+    await session._pollOnce();
+    mac.lose.add(`POST ${STOP}`);
+    await session.stop();
+    expect(session.unresolved).toBeNull();
+    expect(warnings.at(-1)).toMatch(/already off/);
+    session.cancel();
+    expect(session.unresolved).toBeNull();
+  });
+
   // Round 12.
   it.each([
     ['at the word\'s end', { start: 1.1, end: 1.2 }],
