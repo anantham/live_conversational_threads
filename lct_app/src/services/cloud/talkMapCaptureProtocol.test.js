@@ -19,6 +19,7 @@ import {
   CAPTURE_PROTOCOL,
   LOCAL_TALKMAP_BRIDGE_URL,
   TalkMapLocalLiveSession,
+  probeTalkMapBridge,
 } from './talkMapLocalLiveSession.js';
 
 const TOKEN = 'm5-secret-token-123';
@@ -1675,6 +1676,66 @@ describe('TalkMap live capture protocol', () => {
     else expect(words.map(t => t.text.trim())).toEqual(['them', 'I', 'didn\'t', 'agree']);
     expect(mac.m5).toHaveBeenCalled();
     await session.stop();
+  });
+
+  // Round 19.
+  it('a kept word crossing into a slice that failed diarization keeps the neighbouring slice too', async () => {
+    const out = await diarizeWith([
+      [{ text: 'go', speaker: 'S', start: 5.5, end: 6.0 }],
+      [], // slice 1: no speech found, so it is never replaced
+    ], [
+      { text: 'go home', speaker: 'Remote', startMs: 5500, endMs: 6500 },
+    ]);
+    expect(out.finalText.match(/go/g)).toHaveLength(1);
+  });
+
+  it('a retired poll still downloading never stops the next capture being polled', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    const first = session.captureId;
+    const real = mac.fetch;
+    let stalled = 0;
+    session.fetchImpl = async (url, init = {}) => {
+      if (new URL(url).pathname.endsWith(`/${first}/snapshot`)) {
+        stalled += 1;
+        return new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { status: 200 });
+      }
+      return real(url, init);
+    };
+    void session._pollOnce(); // A's poll: headers arrive, body never finishes
+    await vi.waitFor(() => expect(stalled).toBe(1));
+    session.cancel();
+    await vi.waitFor(() => expect(session.state).toBe('cancelled'));
+    await session.start();
+    expect(session.captureId).not.toBe(first);
+    const before = mac.log.filter(e => e.path.endsWith(`/${session.captureId}/snapshot`)).length;
+    await session._pollOnce();
+    expect(mac.log.filter(e => e.path.endsWith(`/${session.captureId}/snapshot`)).length).toBe(before + 1);
+    await session.stop();
+  });
+
+  it('a refused token is reported again for the next capture', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    let refuse = true;
+    replyFor(mac, (m, path) => refuse && m === 'GET' && path.endsWith('/snapshot'), () => json({ ok: false, error: 'unauthorized' }, 401));
+    await session._pollOnce();
+    refuse = false;
+    await session.stop();
+    await session.start();
+    refuse = true;
+    await session._pollOnce();
+    expect(warnings.filter(w => /refused this page's access token/.test(w))).toHaveLength(2);
+  });
+
+  it('a Mac refusing the token on /health is reported as needing pairing, not as offline', async () => {
+    const fetchImpl = async () => json({ ok: false, error: 'unauthorized' }, 401);
+    const probe = await probeTalkMapBridge({ url: LOCAL_TALKMAP_BRIDGE_URL, token: 'stale', fetchImpl });
+    expect(probe.status).toBe('token_required');
+    const { session } = makeSession({ fetch: fetchImpl });
+    await expect(session.start()).rejects.toMatchObject({ code: 'unauthorized' });
   });
 
   // Round 18.

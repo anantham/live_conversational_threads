@@ -1,3 +1,12 @@
+## 2026-12-22 · #344 fixes for the Codex review of 49c4cc80 (round 19)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 49c4cc80df9ddf64741f0263b5b9f4d24b5bbca1 · packet sha256 fca40cc203701e913c8910db7f921c545b28705af331fd8b1fde53c219025b5d · verdict FINDINGS · 2026-12-22
+Fixes: the archive passes through one counting TransformStream into Response.blob() (back-pressure
+kept; the tee could buffer ahead); any word not replaced, final or partial, holds every slice it
+touches, diarized or not; each poll has its own AbortController that Cancel/Stop retire, and
+only the owning poll clears the in-flight mark; the refused-token warning resets per capture; a
+401/403 on /health reads as "pair again", not "offline". 4 new tests, each failing on 49c4cc80.
+
 ## 2026-12-22 · #344 fixes for the Codex review of e6645aa4 (round 18)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head e6645aa468a292d99d51c9af4bd0dfc185eaa532 · packet sha256 bf1da96c217c13472ec67e21502072be10e0aefe5fc71fe33e32ab2f9f652b3b · verdict FINDINGS · 2026-12-22

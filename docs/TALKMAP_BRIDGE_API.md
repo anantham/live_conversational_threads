@@ -152,7 +152,7 @@ the capture's start.
 
 | Request | TalkMap must |
 |---|---|
-| `GET /health` | List `"capture_id_v1"` only when everything here holds. |
+| `GET /health` | List `"capture_id_v1"` only when everything here holds. A refused token gets 401 (the Site then asks the person to pair again rather than reporting the Mac offline). |
 | `POST /api/v2/capture/operations` `{"mode":…,"captureEpoch":"<from /health>"}` | 200 `{"ok":true,"operationId":"<id>","expiresInMs":60000}`. 409 `stopped_on_mac` if `captureEpoch` is not the current one. Operation IDs are never reused, across restarts included. The ID is refused by any Start after it expires, was cancelled, or was used. |
 | `POST /api/v2/capture/start` `{"mode":"meeting"\|"in_person","operationId":"<id>"}` | 200 with the snapshot, `operationId` echoed, `sessionId`, `isRecording: true`. 409 `{"ok":false,"error":"capture_active","sessionId":…}` if any capture records (never replace one). 409 `operation_cancelled` if the ID is expired, cancelled, used or was never issued. Any Start uses up its ID, so a refused Start replayed later is refused again (the Site reconciles an `operation_cancelled` refusal with operation Stop, because a replay of a Start that recorded and has stopped gets it too). A repeated Start whose capture is recording gets that capture's snapshot again, never a second capture; this check comes first. Then a used, expired or cancelled ID gets `operation_cancelled`, before any `capture_active`. 400 `invalid_request` for a malformed body. A refusal never carries `isRecording: true` or this operation's ID with a `sessionId`. |
 | `GET /api/v2/capture/operations/{operationId}` (state `issued` before any Start) | `{"operationId","state","sessionId"?,"isRecording"}`; `state` is `pending` (accepted, capture not yet published), `recording` (with `sessionId`), `stopped` (with `sessionId`), `cancelled` (never recorded). 404 `operation_unknown` if never issued, or issued but its record is gone (the Site treats 404 as "unknown", never as "did not record"). Used after a lost Start reply. |
@@ -209,8 +209,9 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   the M5's segments for that slice only when every one of them (placed by its middle, or an untimed
   word by the end of the word before it) is timed, has its middle inside one span the M5 heard,
   and lies within that span (give or take 100 ms for a token that is one plain word in a
-  space-separated script, apostrophes allowed; any other token must lie fully inside it). A kept
-  word that crosses a slice boundary keeps every slice it touches TalkMap's. A slice also stays TalkMap's while it holds an
+  space-separated script, apostrophes allowed; any other token must lie fully inside it). Any word
+  not replaced (final or partial) keeps every slice it touches TalkMap's, whether or not that
+  slice was diarized. A slice also stays TalkMap's while it holds an
   untimed word, a word under a label other than `"Me"`/`"Remote"`, or a word TalkMap has not
   finalized (`partialTokens`). Otherwise TalkMap keeps the whole slice. TalkMap's kept words are never reordered;
   the M5's segments are merged in by time (a tie goes to the TalkMap word). Slice jobs from a

@@ -227,21 +227,15 @@ const readJson = async (res, progress) => ({ res, data: res.ok ? await bodyJson(
 const readAnyJson = async (res, progress) => ({ res, data: await bodyJson(res, progress) });
 const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
 // Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
-// The browser keeps the body (it may spill to disk); a second branch only counts the chunks.
+// The browser keeps the body (it may spill to disk); chunks pass through a counter on their way,
+// one stream, so the download never runs ahead of the browser storing it.
 const readBlobWithProgress = async (res, progress) => {
   if (!res.ok) return { res, blob: null };
-  if (typeof res.body?.tee !== 'function') return { res, blob: await res.blob() };
-  const [kept, counted] = res.body.tee();
-  const counting = (async () => {
-    const reader = counted.getReader();
-    for (;;) {
-      const { done } = await reader.read();
-      if (done) return;
-      progress?.();
-    }
-  })();
-  const [blob] = await Promise.all([new Response(kept, { headers: res.headers }).blob(), counting]);
-  return { res, blob };
+  if (typeof res.body?.pipeThrough !== 'function' || typeof TransformStream !== 'function') return { res, blob: await res.blob() };
+  const counted = res.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) { progress?.(); controller.enqueue(chunk); },
+  }));
+  return { res, blob: await new Response(counted, { headers: res.headers }).blob() };
 };
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // TalkMap sanitizes IDs and may change their case, so compare case-insensitively.
@@ -274,6 +268,10 @@ async function probeSingleOrigin(origin, { token: rawToken = '', fetchImpl = glo
       { method: 'GET', headers: bridgeHeaders(token) },
       { timeoutMs, signal, read: readJson },
     );
+    if (res.status === 401 || res.status === 403) {
+      // Reachable, but this token is refused: the person needs to pair again, not find the Mac.
+      return { ok: true, status: 'token_required', authenticated: false, authRequired: true, url: origin, httpStatus: res.status, capabilities: [] };
+    }
     if (!res.ok) return { ok: false, status: 'offline', url: origin, httpStatus: res.status };
     const access = healthAccess(origin, data, token);
     if (!access.reachable) return { ok: false, status: 'offline', url: origin, ...(access.message ? { message: access.message } : {}) };
@@ -722,7 +720,7 @@ export class TalkMapLocalLiveSession {
     this.conversationOpen = false;
     this.pollSeq = 0;
     this.lastAppliedPoll = 0;
-    this.pollInFlight = false;
+    this.pollInFlight = null;
     this.lastRevision = -Infinity;
     this.pollEpoch = 0;
     this.endedElsewhere = false;
@@ -742,6 +740,9 @@ export class TalkMapLocalLiveSession {
   // Also retires any poll still in flight, so a late reply cannot undo Stop or a terminal reply.
   _clearPoll() {
     this.pollEpoch = (this.pollEpoch || 0) + 1;
+    // A retired poll stops downloading, so it never holds up the next capture's polling.
+    if (this.pollInFlight) this.pollInFlight.abort();
+    this.pollInFlight = null;
     if (this.pollTimer !== null) {
       globalThis.clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -790,6 +791,13 @@ export class TalkMapLocalLiveSession {
       }
       return null;
     };
+    // A word that is not replaced keeps TalkMap's words in every slice it touches (an untimed one:
+    // the slice at its place), so the same speech is never shown twice.
+    const holdSlices = (from, to) => {
+      const at = sliceAt(from);
+      if (at) at.ok = false;
+      for (const other of sorted) if (other.from < to && other.to > from) other.ok = false;
+    };
     // Each TalkMap word: a place in time that never decreases along TalkMap's order (its start,
     // or for an untimed word the end of the word before it).
     let lastKey = offset;
@@ -807,12 +815,9 @@ export class TalkMapLocalLiveSession {
       // untimed one, or system-audio speech under another label) keeps the slice TalkMap's.
       const middle = (start + end) / 2;
       const slack = ONE_WORD.test(tokenText(t.text).trim()) ? COVER_SLACK_MS : 0;
-      if (slice && !(t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
-        && start >= from - slack && end <= to + slack))) {
-        slice.ok = false;
-        // A kept word that crosses into a neighbouring slice keeps that slice TalkMap's too.
-        if (timed) for (const other of sorted) if (other.from < end && other.to > start) other.ok = false;
-      }
+      const covered = slice && t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
+        && start >= from - slack && end <= to + slack);
+      if (t.speaker !== 'Me' && !covered) holdSlices(timed ? start : key, timed ? end : key);
       return { t, key, slice: t.speaker === 'Remote' ? slice : null };
     });
     // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
@@ -824,8 +829,8 @@ export class TalkMapLocalLiveSession {
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
       if (t.speaker === 'Me') continue;
-      const slice = sliceAt(Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : key);
-      if (slice) slice.ok = false;
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start) holdSlices(start, end);
+      else holdSlices(key, key);
     }
     const order = new Map();
     const bridgeFinal = entries
@@ -1109,12 +1114,13 @@ export class TalkMapLocalLiveSession {
     const captureId = this.captureId;
     const epoch = this.pollEpoch;
     const seq = ++this.pollSeq;
-    this.pollInFlight = true;
+    const poll = new AbortController();
+    this.pollInFlight = poll;
     try {
       const { res, data: snap } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, 'snapshot'), {
         method: 'GET',
         headers: bridgeHeaders(this.token),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readAnyJson });
+      }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: poll.signal, read: readAnyJson });
       // A reply from before Stop, a terminal reply or a newer poll changes nothing.
       if (epoch !== this.pollEpoch || seq < this.lastAppliedPoll || this.captureId !== captureId) return;
       if (this.state !== 'recording' || this.stopPending || this.stopUnconfirmed) return;
@@ -1149,7 +1155,7 @@ export class TalkMapLocalLiveSession {
     } catch {
       // Transient poll error; keep session alive until Stop or next poll.
     } finally {
-      this.pollInFlight = false;
+      if (this.pollInFlight === poll) this.pollInFlight = null;
     }
   }
 
@@ -1160,7 +1166,8 @@ export class TalkMapLocalLiveSession {
       method: 'GET',
       headers: bridgeHeaders(this.token),
     }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readJson });
-    const access = res.ok ? healthAccess(this.url, data, this.token) : { reachable: false };
+    const refused = res.status === 401 || res.status === 403;
+    const access = refused ? { reachable: true, authenticated: false } : res.ok ? healthAccess(this.url, data, this.token) : { reachable: false };
     if (!access.reachable) {
       throw Object.assign(new Error(access.message || 'Could not reach TalkMap bridge.'), { code: 'offline' });
     }
@@ -1177,6 +1184,7 @@ export class TalkMapLocalLiveSession {
   // Per-capture state resets for every part. Conversation state resets only for a new conversation:
   // one that was never recorded, or whose last part was stopped or cancelled.
   _resetForStart(newConversation) {
+    this.pollRefused = false;
     if (newConversation) {
       Object.assign(this, {
         baseFinalTokens: [], lastFinalTokens: [], lastSignature: '', ttftMs: null, elapsedOffsetMs: 0,
