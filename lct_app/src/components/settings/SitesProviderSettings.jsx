@@ -72,7 +72,7 @@ function modelOptionLabel(backend, { id, label }) {
 }
 
 function SpeechOrder() {
-  const { preferences, save, keys } = useSitesRuntime();
+  const { preferences, save, keys, keyFor } = useSitesRuntime();
   const speechDefault = useTailnetDefault();
   const [m5Draft, setM5Draft] = useState(null);
   const [m5Probe, setM5Probe] = useState({ testing: false, result: null });
@@ -138,7 +138,8 @@ function SpeechOrder() {
     saveAddress(endpoint);
     const run = ++probeRun.current;
     setM5Probe({ testing: true, result: null });
-    const result = await probeM5TailnetEndpoint(endpoint, { token: keys.m5_tailnet || '' });
+    // Only a key saved for this address may be sent to it.
+    const result = await probeM5TailnetEndpoint(endpoint, { token: keyFor ? keyFor('m5_tailnet', endpoint || DEFAULT_M5_TAILNET_URL) : '' });
     // If the address was edited while this ran, the answer is about a different address: drop it.
     if (run === probeRun.current) setM5Probe({ testing: false, result });
   }

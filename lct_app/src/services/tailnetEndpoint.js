@@ -70,6 +70,12 @@ export function normalizeTailnetUrl(value, trustedSuffix = TRUSTED_SUFFIX, trust
   }
 }
 
+/** The origin an M5 speech key is bound to: scheme, host and port of a trusted speech URL, or ''. */
+export function m5CredentialOrigin(url) {
+  const valid = typeof url === 'string' && url.trim() ? normalizeTailnetUrl(url) : null;
+  return valid ? new URL(valid).origin : '';
+}
+
 export function isAllowedTailnetUrl(value, trustedSuffix = TRUSTED_SUFFIX, trustedPath = TRUSTED_PATH) {
   return normalizeTailnetUrl(value, trustedSuffix, trustedPath) !== null;
 }

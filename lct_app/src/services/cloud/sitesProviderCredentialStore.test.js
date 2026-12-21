@@ -6,7 +6,11 @@
 // - A model list written for an older key revision is ignored, so a replaced key never inherits it.
 // - Deleting a key removes it.
 // The database is a small in-memory stand-in for IndexedDB; the crypto is the real Web Crypto API.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  vi.stubEnv('VITE_STT_EDGE_URL', 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions');
+});
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from './sitesProviderCredentialStore.js';
 
 function memoryIndexedDB() {
@@ -87,4 +91,29 @@ it('authenticates the saved bridge origin and refuses a missing or edited bindin
     fakeDb.rows.set('talkmap_bridge', { ...entry, origin: changed });
     expect(await readSavedProviderCredentials()).toEqual({ entries: {}, unreadable: true });
   }
+});
+
+// Test intent: an M5 speech key is bound to the address it was saved for, like the bridge token.
+// An edited binding does not decrypt; a key saved before binding loads without an origin, so the
+// runtime never sends it until it is saved again for an address.
+it('binds an M5 speech key to its origin and loads a legacy key unbound', async () => {
+  const origin = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443';
+  await expect(writeSavedProviderKey('m5_tailnet', KEY_A)).rejects.toThrow();
+  await expect(writeSavedProviderKey('m5_tailnet', KEY_A, `${origin}/v1/audio/transcriptions`)).rejects.toThrow();
+  await writeSavedProviderKey('m5_tailnet', KEY_A, origin);
+  expect((await readSavedProviderCredentials()).entries.m5_tailnet).toMatchObject({ key: KEY_A, origin });
+  const entry = fakeDb.rows.get('m5_tailnet');
+  fakeDb.rows.set('m5_tailnet', { ...entry, origin: 'https://other-mac.tail4741ad.ts.net:5443' });
+  const moved = await readSavedProviderCredentials();
+  expect(moved.entries.m5_tailnet).toBeUndefined();
+  expect(moved.unreadable).toBe(true);
+
+  // A key written before binding existed: encrypted with the id alone and stored without an origin.
+  const wrappingKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('m5_tailnet') }, wrappingKey, new TextEncoder().encode(KEY_B));
+  fakeDb.rows.set('m5_tailnet', { id: 'm5_tailnet', revision: 'r1', wrappingKey, iv, ciphertext, models: [] });
+  const legacy = (await readSavedProviderCredentials()).entries.m5_tailnet;
+  expect(legacy.key).toBe(KEY_B);
+  expect(legacy.origin).toBeUndefined();
 });
