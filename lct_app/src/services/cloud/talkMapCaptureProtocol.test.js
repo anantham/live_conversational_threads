@@ -565,18 +565,17 @@ describe('TalkMap live capture protocol', () => {
     const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
     await session.start();
     const media = mac.media.get(session.captureId);
-    media.slices.push(wav('slice-0', 6000), wav('slice-1', 6000));
+    media.slices.push(wav('slice-0', 6000), wav('slice-1', 6000), wav('slice-2', 6000));
     media.finalTokens = [
       { text: 'raw one', speaker: 'Remote', startMs: 500, endMs: 900 },
-      { text: 'raw three', speaker: 'Remote', startMs: 5000, endMs: 5500 },
       { text: 'raw two', speaker: 'Remote', startMs: 7000, endMs: 8000 },
+      { text: 'raw three', speaker: 'Remote', startMs: 13000, endMs: 13500 },
     ];
     await session._pollOnce();
     await session.diarizeQueue;
     expect(transcripts.at(-1)).toContain('diarized one');
     expect(transcripts.at(-1)).not.toContain('raw one');
     expect(transcripts.at(-1)).toContain('raw two');
-    // The M5 heard only 0.1-1 s of slice 0, so TalkMap's words at 5 s stay.
     expect(transcripts.at(-1)).toContain('raw three');
     expect(mac.log.filter(e => e.path === 'M5').every(e => e.auth === undefined)).toBe(true);
     await session.stop();
@@ -1669,12 +1668,67 @@ describe('TalkMap live capture protocol', () => {
     await session._pollOnce();
     await session.diarizeQueue;
     expect(transcripts.at(-1)).toMatch(/I\s+didn't\s+agree/);
-    // Diarization really ran: its word is there under the M5 speaker, and a replaced word is gone.
+    // Diarization ran: a slice holding an untimed Remote word keeps TalkMap's words whole; a slice
+    // with only Me words shows the M5's word too.
     const words = tokens.at(-1).filter(t => t.text.trim());
-    expect(words.some(t => t.speaker === 'Remote: SPEAKER_00')).toBe(true);
-    if (speaker === 'Remote') expect(words.filter(t => t.text.trim() === 'I')).toHaveLength(1);
+    if (speaker === 'Remote') expect(words.map(t => `${t.speaker}:${t.text.trim()}`)).toEqual(['Remote:I', 'Remote:didn\'t', 'Remote:agree']);
     else expect(words.map(t => t.text.trim())).toEqual(['them', 'I', 'didn\'t', 'agree']);
+    expect(mac.m5).toHaveBeenCalled();
     await session.stop();
+  });
+
+  // Round 15.
+  it('M5 words of a replaced slice keep their time order around TalkMap\'s other words', async () => {
+    const out = await diarizeWith([[{ text: 'don\'t', speaker: 'S', start: 1.0, end: 1.2 }, { text: 'go', speaker: 'S', start: 1.2, end: 1.5 }]], [
+      { text: 'you', speaker: 'Me', startMs: 500, endMs: 900 },
+      { text: 'go', speaker: 'Remote', startMs: 1250, endMs: 1500 },
+      { text: ' now', speaker: 'Me', startMs: 1600, endMs: 1800 },
+    ]);
+    expect(out.finalTokens.filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['you', 'don\'t', 'go', 'now']);
+  });
+
+  it('a late receipt after Cancel never publishes the cancelled conversation', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    const published = audios.length;
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const release = mac.delayReply(`POST ${STOP}`); // reconciliation's operation Stop
+    const resuming = session.resume().catch(() => {});
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2));
+    mac.drop.add(`POST ${STOP}`);
+    await session.stop(); // Stop during Resume: its own request is lost -> error, waits for a receipt
+    await vi.waitFor(() => expect(session.state).toBe('error'));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel(); // explicit Cancel: its request is lost too
+    await flush(); await flush();
+    release();
+    await resuming;
+    await flush(); await flush();
+    expect(audios.slice(published).filter(a => a.complete)).toHaveLength(0);
+    expect(session.state).not.toBe('stopped');
+  });
+
+  it('a late confirming receipt replaces an "earlier start may be recording" warning', async () => {
+    const mac = new FakeMac();
+    const { session, stages } = makeSession(mac);
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const release = mac.delayReply(`POST ${STOP}`);
+    const first = session.start().catch(() => {});
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel();
+    await flush(); await flush();
+    mac.drop.add(`POST ${STOP}`);
+    await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain' });
+    release();
+    await first;
+    await flush(); await flush();
+    expect(session.unresolved).toBeNull();
+    expect(stages.at(-1).message).toMatch(/confirmed capture is off/);
   });
 
   // Round 14.
@@ -1703,13 +1757,14 @@ describe('TalkMap live capture protocol', () => {
     expect(out.finalTokens.filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
   });
 
-  it('an untimed word inside one M5 span is replaced with it, not left dangling', async () => {
+  it('a slice holding an untimed Remote word is kept as TalkMap heard it', async () => {
     const out = await diarizeWith([[{ text: 'I did not agree', speaker: 'S', start: 1.0, end: 1.5 }]], [
       { text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 },
       { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
       { text: ' agree', speaker: 'Remote', startMs: 1300, endMs: 1500 },
     ]);
-    expect(out.finalTokens.filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I did not agree']);
+    // A slice with an untimed Remote word cannot be checked word by word, so TalkMap keeps it.
+    expect(out.finalTokens.filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
   });
 
   it.each([['我不同意'], ['yes—no']])('a token %s that may hold several words is kept unless fully covered', async text => {
@@ -1774,8 +1829,8 @@ describe('TalkMap live capture protocol', () => {
     ];
     await session._pollOnce();
     await session.diarizeQueue;
-    expect(tokens.at(-1).filter(t => t.text.trim()).map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
-    expect(tokens.at(-1).filter(t => t.speaker === 'Remote: S')).toHaveLength(2);
+    // Slice 0 (only "I", covered) is replaced; slice 1 holds the untimed word, so TalkMap keeps it.
+    expect(tokens.at(-1).filter(t => t.text.trim()).map(t => `${t.speaker}:${t.text.trim()}`)).toEqual(['Remote: S:I', 'Remote:didn\'t', 'Remote:agree']);
     await session.stop();
   });
 
@@ -1867,8 +1922,8 @@ describe('TalkMap live capture protocol', () => {
     await session._pollOnce();
     await session.diarizeQueue;
     const words = tokens.at(-1).filter(t => t.text.trim());
-    expect(words.filter(t => t.speaker === 'Remote').map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
-    expect(words.some(t => t.speaker === 'Remote: SPEAKER_00')).toBe(true);
+    expect(words.map(t => `${t.speaker}:${t.text.trim()}`)).toEqual(['Remote:I', 'Remote:didn\'t', 'Remote:agree']);
+    expect(mac.m5).toHaveBeenCalled();
     await session.stop();
   });
 
@@ -1908,7 +1963,8 @@ describe('TalkMap live capture protocol', () => {
     await session._pollOnce();
     await session.diarizeQueue;
     const words = tokens.at(-1).filter(t => t.text.trim()).map(t => `${t.speaker}:${t.text.trim()}`);
-    expect(words).toEqual(['Remote: S:I', 'Remote:didn\'t', 'Remote: S:agree']);
+    // The untimed word sits in slice 0 (after "I"), so slice 0 stays TalkMap's; slice 1 is replaced.
+    expect(words).toEqual(['Remote:I', 'Remote:didn\'t', 'Remote: S:agree']);
     await session.stop();
   });
 

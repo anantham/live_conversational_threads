@@ -1,3 +1,15 @@
+## 2026-12-22 · #344 fixes for the Codex review of d163ba2f (round 15)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head d163ba2f05d78e88b753bc34b54b0fade39707d1 · packet sha256 2e48a4fc015e304f949f4a85974c0508a88ce99b7663a7f088ee503cee8dac9a · verdict FINDINGS · 2026-12-22
+Design change (rounds 4-14 kept finding new word-interleaving orders): diarization now replaces
+whole slices or nothing. A slice's Remote words give way to the M5's segments only when every one
+is timed and inside one M5 span ±100 ms; otherwise TalkMap keeps the slice. Kept words are never
+reordered, M5 segments merge in by time, slice lookup is a binary search (no quadratic pass).
+Also: Cancel clears a pending Stop-during-Resume finish and a late receipt never publishes a
+cancelled conversation; a late receipt in an error state says capture is off. Two of the new
+tests (late receipt after Cancel; M5 time order) pass on d163ba2f too, so they are guards, not
+evidence of those fixes.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 70958293 (round 14)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 709582934464b60ab7ce776ded5dbe3f27a8fee9 · packet sha256 cefd22adacde6b0be50f9e27bd1123c4d4d531ca0ca7c9a9737f51d8182b949f · verdict FINDINGS · 2026-12-22
