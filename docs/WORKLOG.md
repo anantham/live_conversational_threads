@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of d64d3b19 (round 9)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head d64d3b193d9d0b00d2784b9253c2b6ab939a09c0 · packet sha256 065931aee25958dc0f9a2670250fa3f953b2de427c30eb5f07f04b8e00f38137 · verdict FINDINGS · 2026-12-22
+Fixes: every Start refusal except 400/404 is reconciled (a replay of a Start that recorded can get
+401/403 after a token rotation, or either 409), and the refusal only words the "did not start"
+message; untimed words keep their place relative to words diarization replaced; Stop after a
+failed Start claims no conversation; Stop publishes the archive after diarization so Cancel can
+still discard it (the recording itself is fetched first); attempts of slices cut short are given
+back when the batch is suspended, so Stop's rescheduling sees them. Contract: replay-refusal
+order and the Site summary. CI: one Sites CI run failed on a nuget download timeout (rerun).
+
 ## 2026-12-22 · #344 fixes for the Codex review of 54b816a0 (round 8)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 54b816a0f0395ba91f97779bfee41f8cadc83cc7 · packet sha256 0900e093e1aac43f6ad36558bb6cb34e04f043d7278500a98f52242095cc0e75 · verdict FINDINGS · 2026-12-22

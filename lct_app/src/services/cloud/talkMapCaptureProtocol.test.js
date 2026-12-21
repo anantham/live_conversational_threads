@@ -1069,9 +1069,12 @@ describe('TalkMap live capture protocol', () => {
     await session._pollOnce();
     await vi.waitFor(() => expect(mac.m5).toHaveBeenCalled());
     const stopping = session.stop();
-    await vi.waitFor(() => expect(audios).toHaveLength(1));
+    // Fetched before diarization finishes, published after it (so Cancel still discards it).
+    await vi.waitFor(() => expect(mac.log.some(e => e.path.endsWith('/audio'))).toBe(true));
+    expect(audios).toHaveLength(0);
     gate();
     await stopping;
+    expect(audios).toHaveLength(1);
     expect(session.state).toBe('stopped');
   });
 
@@ -1506,6 +1509,108 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
     expect(stages.at(-1).message).not.toMatch(/Conversation complete/);
     expect(mac.active.recording).toBe(false);
+  });
+
+  // Round 9.
+  it.each([
+    [401, { ok: false, error: 'unauthorized' }],
+    [409, { ok: false, error: 'capture_active', sessionId: 'other-1' }],
+  ])('a %i refusal of a Start that did record is reconciled, not taken as "nothing started"', async (status, body) => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    const real = mac.apply.bind(mac);
+    mac.apply = (method, path, b) => {
+      if (path !== START) return real(method, path, b);
+      real(method, path, b); // recorded, then stopped on the Mac; the page sees a replay's refusal
+      mac.stopActiveLocally();
+      return json(body, status);
+    };
+    await expect(session.resume()).rejects.toMatchObject({ code: 'stopped_after_uncertain_start' });
+    mac.apply = real;
+    await session.stop();
+    expect(audios.at(-1)).toMatchObject({ complete: false, missingParts: [2] });
+  });
+
+  it('a real capture_active refusal still says another conversation is recording', async () => {
+    const mac = new FakeMac();
+    mac.startOther();
+    const { session, warnings } = makeSession(mac);
+    await expect(session.start()).rejects.toMatchObject({ code: 'not_started' });
+    expect(warnings.at(-1)).toMatch(/already recording another conversation/);
+    expect(mac.active.sessionId).toMatch(/^other-/);
+    expect(mac.active.recording).toBe(true);
+  });
+
+  it('keeps an untimed Remote word after the timed word diarization replaced', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'I', speaker: 'SPEAKER_00', start: 1.0, end: 1.1 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [
+      { text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 },
+      { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Remote', startMs: 1500, endMs: 1600 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toMatch(/I\s+didn't\s+agree/);
+    await session.stop();
+  });
+
+  it('Stop after a Start that failed claims no saved conversation', async () => {
+    const mac = new FakeMac();
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const { session, stages } = makeSession(mac);
+    await expect(session.start()).rejects.toMatchObject({ code: 'stopped_after_uncertain_start' });
+    await session.stop();
+    expect(stages.at(-1).message).not.toMatch(/Conversation complete/);
+  });
+
+  it('Cancel while Stop waits for diarization publishes no archive', async () => {
+    const mac = new FakeMac();
+    let gate;
+    mac.m5 = vi.fn(() => new Promise(resolve => { gate = () => resolve(json({ segments: [] })); }));
+    const { session, audios } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    mac.media.get(session.captureId).slices.push(wav('s0', 6000));
+    await session._pollOnce();
+    await vi.waitFor(() => expect(mac.m5).toHaveBeenCalled());
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(mac.log.some(e => e.path.endsWith('/audio'))).toBe(true));
+    session.cancel();
+    gate();
+    await stopping;
+    await flush();
+    expect(audios).toHaveLength(0);
+  });
+
+  it('a slice whose attempt was cut short during WAV inspection is retried by Stop', async () => {
+    const mac = new FakeMac();
+    let calls = 0;
+    mac.m5 = vi.fn(async () => (++calls === 1 ? json({ ok: false }, 503) : json({ segments: [] })));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    const id = session.captureId;
+    mac.media.get(id).slices.push(wav('s0', 6000));
+    await session._pollOnce();
+    await session.diarizeQueue;
+    // The second attempt is running (its attempt counted) when the capture ends elsewhere.
+    const release = mac.delayReply(`GET ${BASE}/sessions/${id}/remote-slices/0`);
+    await session._pollOnce();
+    await vi.waitFor(() => expect(session.jobs.running.has(0)).toBe(true));
+    mac.stopActiveLocally();
+    await session._pollOnce();
+    expect(session.sliceAttempts.get(0)).toBe(1);
+    await session.stop();
+    release();
+    await flush();
+    expect(calls).toBe(2);
   });
 
   it('refuses a capture epoch that is not a string ID', async () => {

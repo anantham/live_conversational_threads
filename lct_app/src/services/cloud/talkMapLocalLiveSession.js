@@ -27,6 +27,8 @@ const DEFAULT_POLL_MS = 750;
 const AUDIO_TIMEOUT_MS = 60_000;
 const MAX_SLICE_ATTEMPTS = 2;
 const REPLACE_SLACK_MS = 250;
+// A batch of slice jobs: aborting it stops them; `running` holds slices whose attempt is counted.
+const newJobs = () => Object.assign(new AbortController(), { running: new Set() });
 const MAX_SLICES = 2400; // four hours of six-second slices
 // After Stop, diarization still waiting gets this long; the recording itself is fetched first.
 const FINALIZE_DIARIZE_MS = 120_000;
@@ -636,7 +638,7 @@ export class TalkMapLocalLiveSession {
     this.diarizeSessionId = globalThis.crypto?.randomUUID?.() ?? `tm-${Date.now()}`;
     this.diarizedSliceIndices = new Set();
     this.diarizedDone = new Set();
-    this.jobs = new AbortController();
+    this.jobs = newJobs();
     this.diarizedRemoteTokens = [];
     this.diarizeQueue = Promise.resolve();
     // Capture identity (TalkMap capture_id_v1, see docs/TALKMAP_BRIDGE_API.md "Live capture"):
@@ -714,27 +716,35 @@ export class TalkMapLocalLiveSession {
       return this.diarizedRanges.some(([from, to, sliceFrom, sliceTo]) => start >= Math.max(from - REPLACE_SLACK_MS, sliceFrom)
         && end <= Math.min(to + REPLACE_SLACK_MS, sliceTo));
     };
+    // Each word's place in time: its own start, or (untimed) just after the word before it in
+    // TalkMap's order, counted before any word is replaced.
+    let carried = 0;
+    const order = new Map();
     const bridgeFinal = rawFinal
-      .filter(t => !replaced(t))
-      .map(t => ({
-        text: tokenText(t.text),
-        speaker: t.speaker ?? null,
-        startMs: shiftTime(t.startMs, offset),
-        endMs: shiftTime(t.endMs, offset),
-      }));
+      .map(t => {
+        const start = shiftTime(t.startMs, offset);
+        if (Number.isFinite(start)) carried = start;
+        return { t, key: carried, after: Number.isFinite(start) ? 0 : 1 };
+      })
+      .filter(({ t }) => !replaced(t))
+      .map(({ t, key, after }) => {
+        const token = {
+          text: tokenText(t.text),
+          speaker: t.speaker ?? null,
+          startMs: shiftTime(t.startMs, offset),
+          endMs: shiftTime(t.endMs, offset),
+        };
+        order.set(token, { key, after });
+        return token;
+      });
 
     let currentSegmentFinal;
     if (hasDiarizedRemote) {
-      // An untimed word keeps its place after the word before it (sort is stable).
-      let carried = 0;
-      const keyed = bridgeFinal.filter(t => t.text !== '\n' && t.text.trim().length > 0).map(t => {
-        if (Number.isFinite(t.startMs)) carried = t.startMs;
-        return { t, key: carried };
-      });
+      // Sort is stable; an untimed word sorts after anything starting at its carried time.
       const spokenOnly = [
-        ...keyed,
-        ...this.diarizedRemoteTokens.map(t => ({ t, key: Number.isFinite(t.startMs) ? t.startMs : 0 })),
-      ].sort((a, b) => a.key - b.key).map(entry => entry.t);
+        ...bridgeFinal.filter(t => t.text !== '\n' && t.text.trim().length > 0).map(t => ({ t, ...order.get(t) })),
+        ...this.diarizedRemoteTokens.map(t => ({ t, key: Number.isFinite(t.startMs) ? t.startMs : 0, after: 0 })),
+      ].sort((a, b) => a.key - b.key || a.after - b.after).map(entry => entry.t);
       currentSegmentFinal = [];
       for (let i = 0; i < spokenOnly.length; i += 1) {
         if (i > 0) currentSegmentFinal.push({ text: '\n', speaker: null, startMs: null, endMs: null });
@@ -848,6 +858,7 @@ export class TalkMapLocalLiveSession {
       && this.jobs === jobs && !jobs.signal.aborted;
     if (!current()) return;
     this.sliceAttempts.set(index, (this.sliceAttempts.get(index) || 0) + 1); // counted when it runs
+    jobs.running.add(index);
     if (!current() || !this.url || !this.m5Url) return;
     try {
       const media = await this._readCaptureMedia(captureId, `remote-slices/${index}`, REQUEST_TIMEOUT_MS, jobs.signal);
@@ -908,38 +919,39 @@ export class TalkMapLocalLiveSession {
       // TalkMap's own Remote words stay for this range; the next snapshot may retry the slice.
       if (current()) this.diarizedSliceIndices.delete(index);
     } finally {
-      // A job cut short by suspension did not really try, so Stop may queue it again.
-      if (jobs.signal.aborted && !this.diarizedDone.has(index)) {
-        this.sliceAttempts.set(index, Math.max(0, (this.sliceAttempts.get(index) || 1) - 1));
-      }
+      jobs.running.delete(index);
     }
   }
 
-  async _fetchAndEmitSessionAudio(complete) {
+  // Fetch this part's recording at once; publish it now, or (publish: false) return a function
+  // that publishes it, so Stop can still be cancelled while diarization finishes.
+  async _fetchAndEmitSessionAudio(complete, { publish = true } = {}) {
     const captureId = this.captureId;
-    if (!this.url || !captureId) return;
+    if (!this.url || !captureId) return () => {};
     const part = this.segmentNumber;
     const media = await this._readCaptureMedia(captureId, 'audio', AUDIO_TIMEOUT_MS).catch(() => null);
-    if (this.state === 'cancelled' || this.captureId !== captureId) return;
+    if (this.state === 'cancelled' || this.captureId !== captureId) return () => {};
     const blob = media?.blob || null;
     // The part's length as recorded, so Resume places the next part after it, not after the time
     // spent stopping and downloading.
     this.partDurationMs = media ? media.durationMs : null;
-    if (!blob) {
-      // Never pass a later part off as the whole recording, and say so in the archive too.
-      this.missingAudioParts.push(part);
-      this.onFailure?.({
-        recoverable: true,
-        message: `TalkMap did not return the audio for part ${part}. The recording on this page is incomplete; the Mac may still have it.`,
-      });
+    const emit = () => {
+      if (!blob) {
+        // Never pass a later part off as the whole recording, and say so in the archive too.
+        this.missingAudioParts.push(part);
+        this.onFailure?.({
+          recoverable: true,
+          message: `TalkMap did not return the audio for part ${part}. The recording on this page is incomplete; the Mac may still have it.`,
+        });
+      } else {
+        const mimeType = 'audio/wav';
+        this.audioSegments.push({ number: part, blob, mimeType, complete: true });
+        this.onAudioChunk?.({ segment: part, index: 0, mimeType, blob });
+      }
       this._emitAudio(complete || this.finishRequested);
-      return;
-    }
-    const mimeType = 'audio/wav';
-    const seg = { number: part, blob, mimeType, complete: true };
-    this.audioSegments.push(seg);
-    this.onAudioChunk?.({ segment: part, index: 0, mimeType, blob });
-    this._emitAudio(complete || this.finishRequested);
+    };
+    if (publish) emit();
+    return publish ? () => {} : emit;
   }
 
   _emitAudio(complete) {
@@ -1036,7 +1048,7 @@ export class TalkMapLocalLiveSession {
       });
     }
     this.jobs.abort();
-    this.jobs = new AbortController();
+    this.jobs = newJobs();
     this.diarizedSliceIndices = new Set();
     this.diarizedDone = new Set();
     this.sliceAttempts = new Map();
@@ -1054,8 +1066,13 @@ export class TalkMapLocalLiveSession {
   // Abort every slice job in flight (downloads and M5 uploads) and forget the unfinished ones, so a
   // later Stop queues them again. Finished slices stay done.
   _suspendJobs() {
+    // Slices cut short did not really try: give their attempts back now, before Stop reschedules.
+    for (const index of this.jobs.running) {
+      if (!this.diarizedDone.has(index)) this.sliceAttempts.set(index, Math.max(0, (this.sliceAttempts.get(index) || 1) - 1));
+    }
+    this.jobs.running.clear();
     this.jobs.abort();
-    this.jobs = new AbortController();
+    this.jobs = newJobs();
     this.diarizedSliceIndices = new Set(this.diarizedDone);
     this.diarizeQueue = Promise.resolve();
   }
@@ -1153,19 +1170,21 @@ export class TalkMapLocalLiveSession {
     // this operation is recording. Anything else is reconciled.
     const claimsRecording = isObject(payload) && (payload.ok === true || payload.isRecording === true
       || payload.operationId === operationId);
-    const refusal = res && !claimsRecording && (
-      (res.status === 409 && payload?.ok === false && payload.error === 'capture_active')
-      || [400, 401, 403, 404].includes(res.status));
+    // A refusal can answer a replay of this Start that already recorded (a used ID, another capture
+    // now active, a token rotated since), so only a malformed request or a missing route is final;
+    // every other reply is reconciled, and the refusal only words the "did not start" message.
+    const refusal = res && !claimsRecording && [400, 404].includes(res.status);
     if (refusal) {
       this.unresolved = null;
-      const message = payload?.error === 'capture_active'
-        ? 'TalkMap is already recording another conversation. Stop it on the Mac first.'
-        : res.status === 404 ? OUTDATED_TALKMAP_MESSAGE
-          : res.status === 401 || res.status === 403 ? 'TalkMap on the Mac did not accept this page\'s bridge token. Nothing was started.'
-            : `TalkMap capture did not start (HTTP ${res.status}${payload?.error ? `, ${payload.error}` : ''}).`;
+      const message = res.status === 404 ? OUTDATED_TALKMAP_MESSAGE
+        : `TalkMap capture did not start (HTTP ${res.status}${payload?.error ? `, ${payload.error}` : ''}).`;
       return this._fail(message, 'not_started');
     }
-    return this._reconcileStart(generation, operationId);
+    const notStarted = res?.status === 409 && payload?.error === 'capture_active'
+      ? 'TalkMap is already recording another conversation. Stop it on the Mac first.'
+      : res?.status === 401 || res?.status === 403 ? 'TalkMap on the Mac did not accept this page\'s bridge token. Nothing was started.'
+        : 'TalkMap did not start recording. Try again.';
+    return this._reconcileStart(generation, operationId, notStarted);
   }
 
   _beginRecording(snapshot) {
@@ -1193,7 +1212,7 @@ export class TalkMapLocalLiveSession {
   // After an uncertain Start, ask the Mac about this operation only. Adopt the capture if the Mac
   // says the operation is recording; in every other case stop the operation. "Did not start" is
   // said only when the Mac states the operation never started.
-  async _reconcileStart(generation, operationId) {
+  async _reconcileStart(generation, operationId, notStarted = 'TalkMap did not start recording. Try again.') {
     this._emitStage('connecting', UNCERTAIN_START_MESSAGE);
     let op = null;
     try {
@@ -1216,7 +1235,7 @@ export class TalkMapLocalLiveSession {
       this.unresolved = null;
       this._noteUnsavedPart(outcome.started);
       return outcome.started === false
-        ? this._fail('TalkMap did not start recording. Try again.', 'not_started')
+        ? this._fail(notStarted, 'not_started')
         : this._fail('TalkMap confirmed capture is off. It may have recorded briefly first; nothing from it was saved on this page.', 'stopped_after_uncertain_start');
     }
     return this._fail('TalkMap may be recording on the Mac, but did not confirm it. Press Stop, or stop capture on the Mac.', 'start_uncertain', true);
@@ -1432,8 +1451,10 @@ export class TalkMapLocalLiveSession {
       try {
         this._emitStage('finalizing', 'Finalizing TalkMap transcript & audio…');
         if (!await this._stopBridge()) return;
-        await this._fetchAndEmitSessionAudio(true);
+        // Cancel stays possible until the archive is published, after diarization.
+        const publishArchive = await this._fetchAndEmitSessionAudio(true, { publish: false });
         await this._drainDiarization();
+        if (this.state !== 'cancelled') publishArchive();
       } finally {
         this.stopPending = false;
       }
@@ -1442,6 +1463,11 @@ export class TalkMapLocalLiveSession {
       this._clearPoll();
       // Stopping from paused marks the parts already captured complete, unless one is missing.
       if (this.state === 'paused' || (this.state === 'error' && this.conversationOpen)) this._emitAudio(true);
+    }
+    if (!this.conversationOpen) {
+      // Nothing was recorded on this page (for example a Start that failed); claim nothing.
+      this._emitStage('stopped', 'Nothing was recorded on this page.');
+      return;
     }
     this._finish();
   }
