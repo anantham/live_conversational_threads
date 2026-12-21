@@ -1,3 +1,19 @@
+## 2026-12-22 · #344 fixes for the Codex review of 5f5e31ad (round 4)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 5f5e31ad14b7aa895c6ddae3fb6bf5109374391b · packet sha256 6230daa63c5630f8ca39db841fee3db702b91868105a0c4575c78f42225df253 · verdict FINDINGS · 2026-12-22
+(Recovery window, contradictory refusals, pause offsets and stale terminal polls confirmed fixed.) Fixes:
+- Start IDs are issued by the Mac (`POST /api/v2/capture/operations`, 60 s by the Mac's clock, used
+  up by any Start), closing the browser-clock and refused-ID replay gaps; the Mac's Stop control
+  expires outstanding IDs.
+- Slice jobs carry the generation, so a cancelled capture's audio is never sent while a later Start
+  resolves. One shared settlement per unresolved capture, so Cancel and a Stop retry cannot report
+  different outcomes.
+- WAV: integer PCM only with consistent rate/align/bits. Diarization replaces a word only when one
+  returned span covers all of it, within the slice's real length.
+- 410 must state `isRecording:false` (and this ID if named). Terminal polls update words only;
+  polls are serialized and honour a `revision`. Part numbers count recorded parts; a resumed part
+  that may have recorded but was not saved is listed as missing. Probe trims the token once.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 0a562af8 (round 3)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 0a562af8c605f46f56bbfa1dd7cc69f59ae9daf7 · packet sha256 0ceea56f1658c581e4f1f2ec3570a1d27039a481d269f351c214b2ac4f15d13a · verdict FINDINGS · 2026-12-22

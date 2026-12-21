@@ -1915,6 +1915,7 @@ describe('TalkMap recording consent integration', () => {
     return (url, init) => {
       if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['capture_id_v1'] });
       const body = init.body ? JSON.parse(init.body) : {};
+      if (url === `${bridge}/api/v2/capture/operations`) return jsonResponse({ ok: true, operationId: 'op-1', expiresInMs: 60000 });
       if (url === `${bridge}/api/v2/capture/start`) {
         capture = { sessionId: 'cap-1', operationId: body.operationId };
         return jsonResponse({ ...capture, isRecording: true, finalTokens: [], partialTokens: [] });

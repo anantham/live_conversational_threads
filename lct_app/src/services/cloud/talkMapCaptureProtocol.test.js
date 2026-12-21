@@ -87,14 +87,20 @@ class FakeMac {
     if (path === '/health') {
       return json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: this.authenticated, capabilities: this.capabilities });
     }
+    if (method === 'POST' && path === `${BASE}/operations`) {
+      const operationId = `op-${++this.count}`;
+      this.ops.set(operationId, 'issued');
+      return json({ ok: true, operationId, expiresInMs: 60_000 });
+    }
     if (method === 'POST' && path === `${BASE}/start`) {
-      if (!body.operationId || !Number.isFinite(body.issuedAt)) return json({ ok: false, error: 'invalid_request' }, 400);
+      if (!body.operationId) return json({ ok: false, error: 'invalid_request' }, 400);
       const seen = this.ops.get(body.operationId);
+      if (seen === 'issued') this.ops.set(body.operationId, 'used'); // any Start uses up its ID
       // A repeated operation never starts a second capture.
       if (seen && seen !== 'cancelled' && this.active?.sessionId === seen && this.active.recording) {
         return json({ ...this.snapshot(seen), operationId: body.operationId });
       }
-      if (seen) return json({ ok: false, error: 'operation_cancelled' }, 409);
+      if (seen !== 'issued') return json({ ok: false, error: 'operation_cancelled' }, 409);
       if (this.active?.recording) return json({ ok: false, error: 'capture_active', sessionId: this.active.sessionId }, 409);
       const sessionId = `cap-${++this.count}`;
       if (!this.retainMedia) this.media.clear();
@@ -106,9 +112,9 @@ class FakeMac {
     if (method === 'POST' && path === `${BASE}/stop`) {
       if (body.operationId) {
         const owned = this.ops.get(body.operationId);
-        if (owned && owned !== 'cancelled' && this.active?.sessionId === owned) this.active.recording = false;
-        if (!owned) this.ops.set(body.operationId, 'cancelled');
-        const started = Boolean(owned && owned !== 'cancelled');
+        const started = Boolean(owned && !['cancelled', 'issued', 'used'].includes(owned));
+        if (started && this.active?.sessionId === owned) this.active.recording = false;
+        if (!started) this.ops.set(body.operationId, 'cancelled');
         return json({ ok: true, operationId: body.operationId, isRecording: false, started, ...(started ? { sessionId: owned } : {}) });
       }
       if (!this.media.has(body.sessionId)) return json({ ok: false, error: 'capture_unknown', isRecording: false }, 410);
@@ -119,7 +125,8 @@ class FakeMac {
     if (op) {
       const owned = this.ops.get(op[1]);
       if (!owned) return json({ ok: false, error: 'operation_unknown' }, 404);
-      if (owned === 'cancelled') return json({ operationId: op[1], state: 'cancelled', isRecording: false });
+      if (owned === 'issued') return json({ operationId: op[1], state: 'pending', isRecording: false });
+      if (['cancelled', 'used'].includes(owned)) return json({ operationId: op[1], state: 'cancelled', isRecording: false });
       const snap = this.snapshot(owned);
       return json({ ...snap, operationId: op[1], state: snap.isRecording ? 'recording' : 'stopped' });
     }
@@ -231,16 +238,27 @@ describe('TalkMap live capture protocol', () => {
     expect(mac.active).toBeNull();
   });
 
-  it('refuses to start without a safe start ID', async () => {
+  it.each([
+    [() => json({ ok: true, operationId: '  ' })],
+    [() => json({ ok: false, error: 'busy' }, 503)],
+  ])('starts nothing when the Mac does not issue a valid start ID (%#)', async reply => {
     const mac = new FakeMac();
-    vi.stubGlobal('crypto', { ...globalThis.crypto, randomUUID: undefined });
-    try {
-      const { session } = makeSession(mac);
-      await expect(session.start()).rejects.toMatchObject({ code: 'unsupported' });
-      expect(mac.log).toEqual([]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    replyFor(mac, (m, path) => path === `${BASE}/operations`, reply);
+    const { session } = makeSession(mac);
+    await expect(session.start()).rejects.toMatchObject({ code: 'not_started' });
+    expect(mac.sent(START)).toHaveLength(0);
+  });
+
+  it('a refused Start uses up its ID, so replaying it later cannot record', async () => {
+    const mac = new FakeMac();
+    mac.startOther();
+    const { session } = makeSession(mac);
+    await expect(session.start()).rejects.toMatchObject({ code: 'not_started' });
+    const refused = mac.sent(START)[0].body;
+    mac.stopActiveLocally();
+    const replay = mac.apply('POST', START, refused);
+    expect(replay.status).toBe(409);
+    expect(mac.active.sessionId).toMatch(/^other-/);
   });
 
   it('names its capture in every request and exports only that capture\'s audio', async () => {
@@ -248,7 +266,7 @@ describe('TalkMap live capture protocol', () => {
     const { session, audios, last } = makeSession(mac);
     await session.start();
     const captureId = mac.active.sessionId;
-    expect(mac.sent(START)[0].body.operationId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(mac.sent(START)[0].body.operationId).toBe(mac.sent(`${BASE}/operations`).length ? 'op-1' : null);
     await session._pollOnce();
     await session.stop();
     expect(last()).toBe('stopped');
@@ -456,17 +474,19 @@ describe('TalkMap live capture protocol', () => {
     }
   });
 
-  it('a late confirmation of an old cancel does not overwrite a newer recording', async () => {
+  it('a Start after Cancel waits for that cancel, and its late confirmation does not overwrite the new recording', async () => {
     const mac = new FakeMac();
     const { session, last } = makeSession(mac);
     await session.start();
     const release = mac.delayReply(`POST ${STOP}`);
     session.cancel();
     await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
-    await session.start();
-    expect(last()).toBe('recording');
+    const next = session.start();
+    await flush();
+    expect(mac.sent(STOP)).toHaveLength(1); // one request, shared
     release();
-    await flush(); await flush();
+    await next;
+    await flush();
     expect(last()).toBe('recording');
   });
 
@@ -484,7 +504,7 @@ describe('TalkMap live capture protocol', () => {
       mac.m5 = vi.fn(async () => json({ segments: [] }));
       const { session, audios, warnings, last } = makeSession(mac, { m5Url: M5_STT, m5Token: 'm5-tok' });
       await session.start();
-      mac.media.get(session.captureId).slices.push(wav('slice'));
+      mac.media.get(session.captureId).slices.push(wav('slice', 6000));
       await session._pollOnce();
       await session.stop();
       expect(mac.m5).not.toHaveBeenCalled();
@@ -520,7 +540,7 @@ describe('TalkMap live capture protocol', () => {
     const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
     await session.start();
     const media = mac.media.get(session.captureId);
-    media.slices.push(wav('slice-0'), wav('slice-1'));
+    media.slices.push(wav('slice-0', 6000), wav('slice-1', 6000));
     media.finalTokens = [
       { text: 'raw one', speaker: 'Remote', startMs: 500, endMs: 900 },
       { text: 'raw three', speaker: 'Remote', startMs: 5000, endMs: 5500 },
@@ -548,7 +568,7 @@ describe('TalkMap live capture protocol', () => {
     const samples = [];
     const { session } = makeSession(mac, { m5Url: M5_STT, m5Token: 'm5-tok', onVoiceSamples: value => samples.push(...value) });
     await session.start();
-    mac.media.get(session.captureId).slices.push(wav('slice-0'));
+    mac.media.get(session.captureId).slices.push(wav('slice-0', 6000));
     await session._pollOnce();
     await session.diarizeQueue;
     expect(mac.log.find(e => e.path === 'M5').auth).toBe('Bearer m5-tok');
@@ -562,7 +582,7 @@ describe('TalkMap live capture protocol', () => {
     const transcripts = [];
     const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value) });
     await session.start();
-    mac.media.get(session.captureId).slices.push(wav('slice-0'));
+    mac.media.get(session.captureId).slices.push(wav('slice-0', 6000));
     await session._pollOnce();
     await session.diarizeQueue;
     await session.pause();
@@ -596,7 +616,7 @@ describe('TalkMap live capture protocol', () => {
     const { session } = makeSession(mac, { m5Url: M5_STT });
     await session.start();
     const first = session.captureId;
-    mac.media.get(first).slices.push(wav('a0'), wav('a1'));
+    mac.media.get(first).slices.push(wav('a0', 6000), wav('a1', 6000));
     await session._pollOnce();
     await vi.waitFor(() => expect(mac.m5).toHaveBeenCalledTimes(1));
     const oldQueue = session.diarizeQueue;
@@ -604,7 +624,7 @@ describe('TalkMap live capture protocol', () => {
     await vi.waitFor(() => expect(mac.active.recording).toBe(false));
     await session.start();
     const second = session.captureId;
-    mac.media.get(second).slices.push(wav('b0'), wav('b1'));
+    mac.media.get(second).slices.push(wav('b0', 6000), wav('b1', 6000));
     gate();
     await oldQueue;
     const sliceReads = mac.log.filter(e => e.path.includes('/remote-slices/')).map(e => e.path);
@@ -744,22 +764,23 @@ describe('TalkMap live capture protocol', () => {
     expect(stages.at(-1).message).toMatch(/confirmed capture is off/);
   });
 
-  it('a late failure of an old cancel does not warn into a newer recording', async () => {
+  it('a cancel that fails while a new Start waits for it is reported once, by that Start', async () => {
     const mac = new FakeMac();
-    const { session, warnings, last } = makeSession(mac);
+    const { session, warnings } = makeSession(mac);
     await session.start();
     const release = mac.delayReply(`POST ${STOP}`);
     let stops = 0;
     replyFor(mac, (m, path) => path === STOP, res => (++stops === 1 ? json({ ok: false, error: 'busy' }, 503) : res));
     session.cancel();
     await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
-    await session.start();
-    expect(last()).toBe('recording');
+    const next = session.start();
     const before = warnings.length;
     release();
-    await flush(); await flush();
-    expect(warnings).toHaveLength(before);
-    expect(last()).toBe('recording');
+    await expect(next).rejects.toMatchObject({ code: 'start_uncertain' });
+    await flush();
+    expect(warnings.slice(before)).toHaveLength(1);
+    await session.start();
+    expect(session.state).toBe('recording');
   });
 
   it('reconciles a refusal that also claims this operation is recording', async () => {
@@ -776,22 +797,17 @@ describe('TalkMap live capture protocol', () => {
   });
 
   it.each([
-    [false, /did not start recording/],
-    [true, /may have recorded briefly/],
-  ])('after an unknown start, says "did not start" only when the Mac says so (started: %s)', async (started, message) => {
+    ['never reached the Mac', 'drop', /did not start recording/, false],
+    ['started, then its reply was lost', 'lose', /may have recorded briefly/, true],
+  ])('after a Start that %s, says what the Mac reports about it', async (label, how, message, recorded) => {
     const mac = new FakeMac();
     const { session, warnings } = makeSession(mac);
-    mac.lose.add(`POST ${START}`);
+    mac[how].add(`POST ${START}`);
     replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
-    const real = mac.apply.bind(mac);
-    const prior = mac.apply;
-    mac.apply = (method, path, body) => {
-      const res = prior(method, path, body);
-      return path === STOP && body.operationId ? json({ ok: true, operationId: body.operationId, isRecording: false, started }) : res;
-    };
-    void real;
     await expect(session.start()).rejects.toThrow();
     expect(warnings.at(-1)).toMatch(message);
+    expect(Boolean(mac.active)).toBe(recorded);
+    if (recorded) expect(mac.active.recording).toBe(false);
   });
 
   it('places a resumed part after the recorded audio, not after time spent stopping', async () => {
@@ -806,7 +822,7 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
-  it('a poll reply that arrives after a terminal reply changes nothing', async () => {
+  it('a poll reply that arrives after Stop changes nothing, and polls never overlap', async () => {
     const mac = new FakeMac();
     const transcripts = [];
     const { session } = makeSession(mac, { onTranscript: value => transcripts.push(value.finalText) });
@@ -816,14 +832,109 @@ describe('TalkMap live capture protocol', () => {
     mac.media.get(id).finalTokens = [{ text: 'stale', speaker: 'Me', startMs: 0, endMs: 1 }];
     const old = session._pollOnce();
     await vi.waitFor(() => expect(mac.sent(`${BASE}/sessions/${id}/snapshot`)).toHaveLength(1));
-    mac.media.get(id).finalTokens = [{ text: 'final', speaker: 'Me', startMs: 0, endMs: 1 }];
-    mac.stopActiveLocally();
     await session._pollOnce();
+    expect(mac.sent(`${BASE}/sessions/${id}/snapshot`)).toHaveLength(1);
+    mac.media.get(id).finalTokens = [{ text: 'final', speaker: 'Me', startMs: 0, endMs: 1 }];
+    await session.stop();
     release();
     await old;
     expect(transcripts.at(-1)).toContain('final');
     expect(transcripts.join(' ')).not.toContain('stale');
-    expect(session.endedElsewhere).toBe(true);
+  });
+
+  it('skips a snapshot older than one already shown', async () => {
+    const mac = new FakeMac();
+    const transcripts = [];
+    const { session } = makeSession(mac, { onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    let revision = 5;
+    replyFor(mac, (m, path) => path.endsWith('/snapshot'), async res => {
+      const body = await res.json();
+      return json({ ...body, revision: revision--, finalTokens: [{ text: `rev${revision + 1}`, speaker: 'Me', startMs: 0, endMs: 1 }] });
+    });
+    await session._pollOnce();
+    await session._pollOnce();
+    expect(transcripts.at(-1)).toContain('rev5');
+    await session.stop();
+  });
+
+  it('a terminal snapshot fetches and sends no audio', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [] }));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    mac.media.get(session.captureId).slices.push(wav('late', 6000));
+    mac.stopActiveLocally();
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(mac.log.some(e => e.path.includes('/remote-slices/'))).toBe(false);
+    expect(mac.m5).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ ok: false, error: 'capture_unknown' }],
+    [{ ok: false, error: 'capture_unknown', isRecording: 'true' }],
+    [{ ok: false, error: 'capture_unknown', isRecording: false, sessionId: 'someone-else' }],
+  ])('a malformed 410 %j never confirms Stop', async reply => {
+    const mac = new FakeMac();
+    const { session, last } = makeSession(mac);
+    await session.start();
+    const real = mac.apply.bind(mac);
+    mac.apply = (method, path, body) => (path === STOP ? json(reply, 410) : real(method, path, body));
+    await session.stop();
+    expect(mac.active.recording).toBe(true);
+    expect(last()).toBe('recording');
+  });
+
+  it('a Resume that may have recorded but was not saved leaves the archive incomplete', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    await expect(session.resume()).rejects.toMatchObject({ code: 'stopped_after_uncertain_start' });
+    mac.apply = FakeMac.prototype.apply.bind(mac);
+    await session.start();
+    await session.stop();
+    expect(audios.at(-1)).toMatchObject({ complete: false, missingParts: [2] });
+  });
+
+  it('a TalkMap word that runs past the span the M5 heard keeps its speech', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'yes', speaker: 'SPEAKER_00', start: 0.1, end: 1 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('slice-0', 6000));
+    media.finalTokens = [{ text: 'yes and then we left', speaker: 'Remote', startMs: 500, endMs: 4500 }];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toContain('yes and then we left');
+    await session.stop();
+  });
+
+  it('a slice job from a cancelled capture sends nothing while a later Start is still resolving', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'late', speaker: 'S', start: 0, end: 1 }] }));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    const id = session.captureId;
+    mac.media.get(id).slices.push(wav('a0', 6000));
+    const releaseSlice = mac.delayReply(`GET ${BASE}/sessions/${id}/remote-slices/0`);
+    await session._pollOnce();
+    await vi.waitFor(() => expect(mac.sent(`${BASE}/sessions/${id}/remote-slices/0`)).toHaveLength(1));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel();
+    await flush(); await flush();
+    const releaseStop = mac.holdNext(`POST ${STOP}`);
+    const next = session.start();
+    releaseSlice();
+    await flush(); await flush();
+    expect(mac.m5).not.toHaveBeenCalled();
+    releaseStop();
+    await next;
   });
 
   it('survives malformed tokens in a snapshot', async () => {

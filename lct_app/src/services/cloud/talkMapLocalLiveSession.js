@@ -27,6 +27,7 @@ const DEFAULT_POLL_MS = 750;
 const SLICE_DURATION_MS = 6000;
 const AUDIO_TIMEOUT_MS = 60_000;
 const MAX_SLICE_ATTEMPTS = 2;
+const REPLACE_SLACK_MS = 250;
 // Live capture protocol (docs/TALKMAP_BRIDGE_API.md, "Live capture"). TalkMap lists it in /health capabilities.
 export const CAPTURE_PROTOCOL = 'capture_id_v1';
 export const CAPTURE_HEADER = 'X-TalkMap-Session-Id';
@@ -69,9 +70,15 @@ async function wholeWavInfo(blob) {
     const id = tag(at);
     const size = view.getUint32(at + 4, true);
     if (id === 'fmt ' && size >= 16 && at + 24 <= head.length) {
-      fmt = { format: view.getUint16(at + 8, true), channels: view.getUint16(at + 10, true), byteRate: view.getUint32(at + 16, true), blockAlign: view.getUint16(at + 20, true) };
+      fmt = {
+        format: view.getUint16(at + 8, true), channels: view.getUint16(at + 10, true), sampleRate: view.getUint32(at + 12, true),
+        byteRate: view.getUint32(at + 16, true), blockAlign: view.getUint16(at + 20, true), bits: view.getUint16(at + 22, true),
+      };
     } else if (id === 'data') {
-      const ok = fmt && [1, 3, 0xfffe].includes(fmt.format) && fmt.channels > 0 && fmt.blockAlign > 0 && fmt.byteRate > 0
+      // Integer PCM only (format 1), with every field consistent with the others.
+      const ok = fmt && fmt.format === 1 && fmt.channels >= 1 && fmt.channels <= 8
+        && fmt.sampleRate >= 8000 && fmt.sampleRate <= 192000 && [8, 16, 24, 32].includes(fmt.bits)
+        && fmt.blockAlign === fmt.channels * (fmt.bits / 8) && fmt.byteRate === fmt.sampleRate * fmt.blockAlign
         && size > 0 && size % fmt.blockAlign === 0 && at + 8 + size <= blob.size;
       return ok ? { durationMs: (size / fmt.byteRate) * 1000 } : null;
     }
@@ -187,7 +194,9 @@ function healthAccess(origin, data, token = '') {
   return { reachable: true, authRequired, authenticated };
 }
 
-async function probeSingleOrigin(origin, { token = '', fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS, signal } = {}) {
+async function probeSingleOrigin(origin, { token: rawToken = '', fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS, signal } = {}) {
+  // One normalized token for the header and for judging what the Mac could have authenticated.
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
   const startedAt = Date.now();
   try {
     const { res, data } = await fetchWithTimeout(
@@ -638,6 +647,8 @@ export class TalkMapLocalLiveSession {
     this.conversationOpen = false;
     this.pollSeq = 0;
     this.lastAppliedPoll = 0;
+    this.pollInFlight = false;
+    this.lastRevision = -Infinity;
     this.pollEpoch = 0;
     this.endedElsewhere = false;
     this.partDurationMs = null;
@@ -679,8 +690,14 @@ export class TalkMapLocalLiveSession {
     const hasDiarizedRemote = this.diarizedRemoteTokens.length > 0;
     // Replace TalkMap's own Remote words only where a slice was diarized; keep them elsewhere,
     // so one failed slice never deletes speech. Untimed words cannot be placed and are kept.
-    const replaced = t => t.speaker === 'Remote' && t.startMs != null
-      && this.diarizedRanges.some(([from, to]) => Number(t.startMs) + offset >= from && Number(t.startMs) + offset < to);
+    // A TalkMap Remote word is replaced only when one span the M5 heard covers all of it (within
+    // REPLACE_SLACK_MS); a word that runs past that span keeps its speech. Untimed words stay.
+    const replaced = t => {
+      if (t.speaker !== 'Remote' || !Number.isFinite(Number(t.startMs))) return false;
+      const start = Number(t.startMs) + offset;
+      const end = Number.isFinite(Number(t.endMs)) ? Number(t.endMs) + offset : start;
+      return this.diarizedRanges.some(([from, to]) => start >= from - REPLACE_SLACK_MS && end <= to + REPLACE_SLACK_MS);
+    };
     const bridgeFinal = rawFinal
       .filter(t => !replaced(t))
       .map(t => ({
@@ -727,20 +744,21 @@ export class TalkMapLocalLiveSession {
     };
   }
 
-  _applySnapshot(snapshot) {
+  // `schedule: false` updates the transcript without fetching or sending any audio.
+  _applySnapshot(snapshot, { schedule = true } = {}) {
     if (!snapshot || typeof snapshot !== 'object') return;
     this.lastBridgeSnapshot = snapshot;
 
     const remoteSliceCount = Number(snapshot.remoteSliceCount) || 0;
     const sliceMs = Number.isFinite(snapshot.sliceDurationMs) && snapshot.sliceDurationMs > 0 ? snapshot.sliceDurationMs : SLICE_DURATION_MS;
-    if (this.m5Url && this.mode === 'meeting' && remoteSliceCount > 0 && this.captureId) {
+    if (schedule && this.m5Url && this.mode === 'meeting' && remoteSliceCount > 0 && this.captureId) {
       // Each job is bound to the capture it was queued for, never to whatever runs when it executes.
       const captureId = this.captureId;
       for (let idx = 0; idx < remoteSliceCount; idx += 1) {
         if (!this.diarizedSliceIndices.has(idx) && (this.sliceAttempts.get(idx) || 0) < MAX_SLICE_ATTEMPTS) {
           this.diarizedSliceIndices.add(idx);
           this.sliceAttempts.set(idx, (this.sliceAttempts.get(idx) || 0) + 1);
-          const job = { index: idx, captureId, fromMs: this.elapsedOffsetMs + idx * sliceMs, sliceMs };
+          const job = { index: idx, captureId, generation: this.generation, fromMs: this.elapsedOffsetMs + idx * sliceMs, sliceMs };
           this.diarizeQueue = this.diarizeQueue.then(() => this._diarizeRemoteSlice(job));
         }
       }
@@ -796,14 +814,18 @@ export class TalkMapLocalLiveSession {
     return info ? { blob, durationMs: info.durationMs } : null;
   }
 
-  async _diarizeRemoteSlice({ index, captureId, fromMs, sliceMs }) {
-    const current = () => this.state !== 'cancelled' && this.captureId === captureId;
+  async _diarizeRemoteSlice({ index, captureId, generation, fromMs, sliceMs }) {
+    // Cancel and every Start bump the generation, so a job from a cancelled or earlier capture
+    // never sends audio or changes anything, even while a later Start is still resolving.
+    const current = () => this.state !== 'cancelled' && this.generation === generation && this.captureId === captureId;
     if (!current() || !this.url || !this.m5Url) return;
     try {
       const media = await this._readCaptureMedia(captureId, `remote-slices/${index}`, REQUEST_TIMEOUT_MS);
       if (!current()) return;
       if (!media) throw new Error('slice unavailable');
       const wavBlob = media.blob;
+      // Speech can only be placed inside the audio that was actually sent.
+      const heardMs = Math.min(sliceMs, media.durationMs);
 
       const form = new FormData();
       form.append('file', wavBlob, `remote-slice-${index}.wav`);
@@ -833,12 +855,12 @@ export class TalkMapLocalLiveSession {
         const text = String(seg.text || '').trim();
         const from = Number(seg.startMs);
         const to = Number(seg.endMs);
-        if (!text || !Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to < from || from >= sliceMs) continue;
+        if (!text || !Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from || to > heardMs + REPLACE_SLACK_MS) continue;
         if (seg.speaker) visibleSpeakers.add(seg.speaker);
         const startMs = fromMs + from;
-        const endMs = fromMs + Math.min(to, sliceMs);
+        const endMs = fromMs + Math.min(to, heardMs);
         tokens.push({ text, speaker: seg.speaker ? `Remote: ${seg.speaker}` : 'Remote', startMs, endMs });
-        ranges.push([startMs, Math.max(endMs, startMs + 1)]);
+        ranges.push([startMs, endMs]);
       }
       // No usable speech is not a replacement: TalkMap's own Remote words stay.
       if (!tokens.length) throw new Error('no diarized speech');
@@ -895,10 +917,12 @@ export class TalkMapLocalLiveSession {
   }
 
   async _pollOnce() {
-    if (this.state !== 'recording' || !this.url || !this.captureId || this.stopPending || this.stopUnconfirmed || this.endedElsewhere) return;
+    // One poll at a time, so replies arrive in the order the Mac produced them.
+    if (this.pollInFlight || this.state !== 'recording' || !this.url || !this.captureId || this.stopPending || this.stopUnconfirmed || this.endedElsewhere) return;
     const captureId = this.captureId;
     const epoch = this.pollEpoch;
     const seq = ++this.pollSeq;
+    this.pollInFlight = true;
     try {
       const { res, data: snap } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, 'snapshot'), {
         method: 'GET',
@@ -907,11 +931,17 @@ export class TalkMapLocalLiveSession {
       // A reply from before Stop, a terminal reply or a newer poll changes nothing.
       if (epoch !== this.pollEpoch || seq < this.lastAppliedPoll || this.captureId !== captureId) return;
       if (this.state !== 'recording' || this.stopPending || this.stopUnconfirmed) return;
-      const gone = res.status === 410 && snap?.error === 'capture_unknown';
+      const gone = TalkMapLocalLiveSession._unknownCapture(res, snap, captureId);
       if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) return;
+      // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
+      const revision = Number(snap?.revision);
+      if (!gone && Number.isFinite(revision) && revision < this.lastRevision) return;
       this.lastAppliedPoll = seq;
-      if (!gone) this._applySnapshot(snap);
-      if (gone || snap.isRecording === false) {
+      if (Number.isFinite(revision)) this.lastRevision = revision;
+      const terminal = gone || snap.isRecording === false;
+      // A terminal snapshot updates the words only; audio is fetched when the person presses Stop.
+      if (!gone) this._applySnapshot(snap, { schedule: !terminal });
+      if (terminal) {
         // Stop asking; send nothing on the user's behalf. Stop still saves what was captured.
         this.endedElsewhere = true;
         this._clearPoll();
@@ -921,6 +951,8 @@ export class TalkMapLocalLiveSession {
       if (snap.error) this.onFailure?.({ recoverable: true, message: `TalkMap: ${snap.error}` });
     } catch {
       // Transient poll error; keep session alive until Stop or next poll.
+    } finally {
+      this.pollInFlight = false;
     }
   }
 
@@ -993,13 +1025,24 @@ export class TalkMapLocalLiveSession {
       if (this.generation !== generation) { done(); return { ok: false, cancelled: true }; }
       if (!off) { done(); return this._fail(EARLIER_START_MESSAGE, 'start_uncertain', true); }
     }
-    const operationId = globalThis.crypto?.randomUUID?.();
-    if (!validId(operationId)) { done(); return this._fail('This browser cannot create a safe start ID. Nothing was sent to the Mac.', 'unsupported'); }
     this._resetForStart(newConversation);
-    this.segmentNumber += 1;
     this.startedAt = Date.now();
+    let operationId = null;
     try {
       await this._requireCaptureProtocol(controller);
+      if (this.generation !== generation) { done(); return { ok: false, cancelled: true }; }
+      // The Mac issues the start ID and lets it expire within a minute by its own clock, so a Start
+      // delayed past that can never run, whatever this browser's clock says.
+      const { res, data } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/operations`, {
+        method: 'POST',
+        headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ mode: this.mode }),
+      }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readJson });
+      if (res.status === 404) throw Object.assign(new Error(OUTDATED_TALKMAP_MESSAGE), { code: 'not_started' });
+      if (res.status !== 200 || !isObject(data) || data.ok === false || !validId(data.operationId)) {
+        throw Object.assign(new Error('TalkMap did not issue a start ID. Nothing was started.'), { code: 'not_started' });
+      }
+      operationId = data.operationId;
     } catch (err) {
       done();
       if (this.generation !== generation) return { ok: false, cancelled: true };
@@ -1015,7 +1058,7 @@ export class TalkMapLocalLiveSession {
       ({ res, data: payload } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/start`, {
         method: 'POST',
         headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ mode: this.mode, operationId, issuedAt: Date.now() }),
+        body: JSON.stringify({ mode: this.mode, operationId }),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readAnyJson }));
     } catch {
       res = null;
@@ -1054,7 +1097,10 @@ export class TalkMapLocalLiveSession {
     this.unresolved = null;
     this.stopUnconfirmed = false;
     this.endedElsewhere = false;
+    this.lastRevision = -Infinity;
     this.conversationOpen = true;
+    // Part numbers count recorded parts only.
+    this.segmentNumber += 1;
     this.recordingSince = Date.now();
     this._emitStage(
       'recording',
@@ -1091,6 +1137,7 @@ export class TalkMapLocalLiveSession {
     if (this.generation !== generation) return { ok: false, cancelled: true };
     if (outcome.off) {
       this.unresolved = null;
+      this._noteUnsavedPart(outcome.started);
       return outcome.started === false
         ? this._fail('TalkMap did not start recording. Try again.', 'not_started')
         : this._fail('TalkMap confirmed capture is off. It may have recorded briefly first; nothing from it was saved on this page.', 'stopped_after_uncertain_start');
@@ -1101,9 +1148,15 @@ export class TalkMapLocalLiveSession {
   // A stop receipt for one capture: 200 says it is off (with its final snapshot); 410
   // capture_unknown says the Mac no longer has it, which can only be a capture that ended.
   static _sessionOff(res, data, captureId) {
-    if (!res || !isObject(data) || data.isRecording === true) return false;
+    if (!res || !isObject(data)) return false;
     if (res.status === 200) return data.ok !== false && data.sessionId === captureId && data.isRecording === false;
-    return res.status === 410 && data.ok === false && data.error === 'capture_unknown';
+    return TalkMapLocalLiveSession._unknownCapture(res, data, captureId);
+  }
+
+  // 410 capture_unknown exactly as documented: not recording, and about this capture if it names one.
+  static _unknownCapture(res, data, captureId) {
+    return Boolean(res?.status === 410 && isObject(data) && data.ok === false && data.error === 'capture_unknown'
+      && data.isRecording === false && (data.sessionId === undefined || data.sessionId === captureId));
   }
 
   // An operation stop receipt: the operation is off and can never start later. `started: false`
@@ -1123,21 +1176,42 @@ export class TalkMapLocalLiveSession {
     }
   }
 
-  // Stops whatever this page could not confirm as off; true once the Mac confirms.
-  async _settleUnresolved() {
+  // A part of an open conversation that may have recorded but was never saved here: the archive
+  // must say a part is missing rather than look complete.
+  _noteUnsavedPart(started) {
+    if (!this.conversationOpen || started === false) return;
+    this.segmentNumber += 1;
+    this.missingAudioParts.push(this.segmentNumber);
+  }
+
+  // Stops whatever this page could not confirm as off; true once the Mac confirms. Concurrent
+  // callers share one request, so they cannot report different outcomes for the same capture.
+  _settleUnresolved() {
     const pending = this.unresolved;
-    if (!pending) return true;
-    let off = false;
-    try {
-      const { res, data } = await this._post('stop', pending);
-      off = pending.sessionId
-        ? TalkMapLocalLiveSession._sessionOff(res, data, pending.sessionId)
-        : TalkMapLocalLiveSession._operationOff(res, data, pending.operationId).off;
-    } catch {
-      off = false;
-    }
-    if (off && this.unresolved === pending) this.unresolved = null;
-    return off;
+    if (!pending) return Promise.resolve(true);
+    if (this.settling?.pending === pending) return this.settling.promise;
+    const promise = (async () => {
+      let off = false;
+      let started;
+      try {
+        const { res, data } = await this._post('stop', pending);
+        if (pending.sessionId) {
+          off = TalkMapLocalLiveSession._sessionOff(res, data, pending.sessionId);
+        } else {
+          ({ off, started } = TalkMapLocalLiveSession._operationOff(res, data, pending.operationId));
+        }
+      } catch {
+        off = false;
+      }
+      if (this.settling?.promise === promise) this.settling = null;
+      if (off && this.unresolved === pending) {
+        this.unresolved = null;
+        if (pending.operationId) this._noteUnsavedPart(started);
+      }
+      return off;
+    })();
+    this.settling = { pending, promise };
+    return promise;
   }
 
   // Returns true only when the Mac confirmed that this capture is off. Otherwise the session
@@ -1233,7 +1307,7 @@ export class TalkMapLocalLiveSession {
         this.stopPending = false;
       }
       if (this.generation !== generation || this.state !== from) return;
-      if (!off) {
+      if (!off && this.unresolved) {
         this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
         return;
       }
