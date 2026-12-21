@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of f00e3c49 (round 20)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head f00e3c49921f3d3406dc2df572a468ce518065d6 · packet sha256 1aadf626cb575bb910488d46d552e94c2ab60c2f8cac8a4438533dcc85ece040 · verdict FINDINGS · 2026-12-22
+Fixes: slice holding is a fixed point (a covered word kept because its slice stays TalkMap's
+holds its neighbour); Cancel releases a Stop still waiting for its reply (the request keeps
+running so its receipt is still remembered; only the Stop that owns the mark clears it), so
+the next Start is not skipped; a poll's 401/403 is read from the status without waiting for a
+body. Contract: in_person is microphone-only (no system audio captured or archived), and the
+slice-holding rule names non-"Me" words. 3 new tests, each failing on f00e3c49. (Aborting the
+first Stop was tried and dropped: two existing tests showed its late receipt must be kept.)
+
 ## 2026-12-22 · #344 fixes for the Codex review of 49c4cc80 (round 19)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 49c4cc80df9ddf64741f0263b5b9f4d24b5bbca1 · packet sha256 fca40cc203701e913c8910db7f921c545b28705af331fd8b1fde53c219025b5d · verdict FINDINGS · 2026-12-22

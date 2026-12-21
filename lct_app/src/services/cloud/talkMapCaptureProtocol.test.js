@@ -1678,6 +1678,51 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 20.
+  it('a covered word kept because its own slice stays TalkMap\'s holds the next slice too', async () => {
+    const out = await diarizeWith([
+      [{ text: 'go', speaker: 'S', start: 5.8, end: 6.0 }],
+      [{ text: 'go', speaker: 'S', start: 0.0, end: 0.1 }],
+    ], [
+      { text: 'please', speaker: 'Remote', startMs: 5000, endMs: 5300 },
+      { text: ' go', speaker: 'Remote', startMs: 5800, endMs: 6100 },
+    ]);
+    expect(out.finalText.match(/go/g)).toHaveLength(1);
+  });
+
+  it('a confirmed Cancel lets the next Start run while the first Stop still waits for its reply', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    const release = mac.delayReply(`POST ${STOP}`); // the first Stop: applied, reply slow
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    session.cancel();
+    await vi.waitFor(() => expect(session.state).toBe('cancelled'));
+    const started = await session.start();
+    expect(started).not.toMatchObject({ skipped: true });
+    expect(session.state).toBe('recording');
+    const second = session.captureId;
+    release();
+    await stopping;
+    expect(session.captureId).toBe(second);
+    expect(session.state).toBe('recording');
+    await session.stop();
+    expect(session.state).toBe('stopped');
+  });
+
+  it('a refused token is reported even when the refusal body never arrives', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    const real = mac.fetch;
+    session.fetchImpl = async (url, init = {}) => (new URL(url).pathname.endsWith('/snapshot')
+      ? new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { status: 401 })
+      : real(url, init));
+    await session._pollOnce();
+    expect(warnings.filter(w => /refused this page's access token/.test(w))).toHaveLength(1);
+  });
+
   // Round 19.
   it('a kept word crossing into a slice that failed diarization keeps the neighbouring slice too', async () => {
     const out = await diarizeWith([

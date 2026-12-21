@@ -147,7 +147,11 @@ with the same grammar. Tokens in `finalTokens`/`partialTokens` are objects `{"te
 own leading space, as spoken), "speaker": "Me" | "Remote" | another label, "startMs": number | null,
 "endMs": number | null}`; times are JSON numbers of milliseconds from this capture's start, `null`
 when unknown. Only `"Remote"` (exact case) words are eligible for replacement by diarization. In a meeting
-capture, every word heard on system audio carries `"Remote"` and every microphone word `"Me"`. Times in snapshots are milliseconds from
+capture, every word heard on system audio carries `"Remote"` and every microphone word `"Me"`;
+the archive holds both. An `in_person` capture records the microphone only: no system audio is
+captured, transcribed, sliced or kept in the archive (`remoteSliceCount` stays 0). Acceptance:
+with a synthetic tone on system audio and silence on the microphone, an `in_person` archive is
+silent and has no Remote slices. Times in snapshots are milliseconds from
 the capture's start.
 
 | Request | TalkMap must |
@@ -209,9 +213,9 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   the M5's segments for that slice only when every one of them (placed by its middle, or an untimed
   word by the end of the word before it) is timed, has its middle inside one span the M5 heard,
   and lies within that span (give or take 100 ms for a token that is one plain word in a
-  space-separated script, apostrophes allowed; any other token must lie fully inside it). Any word
-  not replaced (final or partial) keeps every slice it touches TalkMap's, whether or not that
-  slice was diarized. A slice also stays TalkMap's while it holds an
+  space-separated script, apostrophes allowed; any other token must lie fully inside it). Any
+  non-`"Me"` word not replaced (final or partial) keeps every slice it touches TalkMap's, whether
+  or not that slice was diarized; `"Me"` words never affect which slices are replaced. A slice also stays TalkMap's while it holds an
   untimed word, a word under a label other than `"Me"`/`"Remote"`, or a word TalkMap has not
   finalized (`partialTokens`). Otherwise TalkMap keeps the whole slice. TalkMap's kept words are never reordered;
   the M5's segments are merged in by time (a tie goes to the TalkMap word). Slice jobs from a

@@ -225,6 +225,10 @@ const bodyJson = (res, progress) => (res.body?.getReader
 const readJson = async (res, progress) => ({ res, data: res.ok ? await bodyJson(res, progress) : null });
 // Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
 const readAnyJson = async (res, progress) => ({ res, data: await bodyJson(res, progress) });
+// A refused token needs no body: the status alone says so, even if the body never arrives.
+const readPollReply = (res, progress) => (res.status === 401 || res.status === 403
+  ? Promise.resolve({ res, data: null })
+  : readAnyJson(res, progress));
 const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
 // Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
 // The browser keeps the body (it may spill to disk); chunks pass through a counter on their way,
@@ -818,7 +822,7 @@ export class TalkMapLocalLiveSession {
       const covered = slice && t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
         && start >= from - slack && end <= to + slack);
       if (t.speaker !== 'Me' && !covered) holdSlices(timed ? start : key, timed ? end : key);
-      return { t, key, slice: t.speaker === 'Remote' ? slice : null };
+      return { t, key, timed, start, end, slice: t.speaker === 'Remote' ? slice : null };
     });
     // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
     // the same speech twice.
@@ -831,6 +835,17 @@ export class TalkMapLocalLiveSession {
       if (t.speaker === 'Me') continue;
       if (Number.isFinite(start) && Number.isFinite(end) && end >= start) holdSlices(start, end);
       else holdSlices(key, key);
+    }
+    // A covered word kept because its slice stays TalkMap's holds every slice it touches as well;
+    // repeat until nothing changes, so no kept word sits beside a replacement of itself.
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const e of entries) {
+        if (!e.slice || e.slice.ok || !e.timed) continue;
+        for (const other of sorted) {
+          if (other.ok && other.from < e.end && other.to > e.start) { other.ok = false; changed = true; }
+        }
+      }
     }
     const order = new Map();
     const bridgeFinal = entries
@@ -1120,7 +1135,7 @@ export class TalkMapLocalLiveSession {
       const { res, data: snap } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, 'snapshot'), {
         method: 'GET',
         headers: bridgeHeaders(this.token),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: poll.signal, read: readAnyJson });
+      }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: poll.signal, read: readPollReply });
       // A reply from before Stop, a terminal reply or a newer poll changes nothing.
       if (epoch !== this.pollEpoch || seq < this.lastAppliedPoll || this.captureId !== captureId) return;
       if (this.state !== 'recording' || this.stopPending || this.stopUnconfirmed) return;
@@ -1641,6 +1656,8 @@ export class TalkMapLocalLiveSession {
     } else if (this.state === 'cancelled') {
       return;
     } else if (this.state === 'recording') {
+      const finalizing = {};
+      this.finalizing = finalizing;
       this.stopPending = true;
       try {
         this._emitStage('finalizing', 'Finalizing TalkMap transcript & audio…');
@@ -1650,7 +1667,8 @@ export class TalkMapLocalLiveSession {
         await this._drainDiarization();
         if (this.state !== 'cancelled') publishArchive();
       } finally {
-        this.stopPending = false;
+        // Cancel already released this Stop if it came meanwhile.
+        if (this.finalizing === finalizing) { this.finalizing = null; this.stopPending = false; }
       }
       if (this.state === 'cancelled') return;
     } else {
@@ -1701,6 +1719,9 @@ export class TalkMapLocalLiveSession {
     // Nothing from a cancelled conversation carries into the next one.
     if (!finish) { this.conversationOpen = false; this.finishWhenSettled = false; }
     this.download?.abort();
+    // A Stop still waiting for its reply keeps running (its receipt is still remembered), but it
+    // no longer holds up the next Start; it cannot touch a newer capture.
+    if (this.finalizing) { this.finalizing = null; this.stopPending = false; }
     this.jobs.abort();
     this.startController?.abort();
     this.startController = null;
