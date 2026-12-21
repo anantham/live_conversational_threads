@@ -101,9 +101,15 @@ function RecordingsForPairing() {
       setM5Url(probe.url);
       setM5Sessions(rows);
       setM5Status('connected');
-    } catch {
-      setM5Status('offline');
+    } catch (failure) {
+      if (signal.aborted) return;
+      // A refused or unreadable list is not an empty library: say so, show nothing.
       setM5Sessions([]);
+      if (failure?.code === 'unauthorized') {
+        setM5Status('token_required');
+      } else {
+        setM5Status('unlisted');
+      }
     }
   }, [configuredBridgeUrl, bridgeToken]);
 
@@ -180,6 +186,8 @@ function RecordingsForPairing() {
       setRenameDraft('');
     } catch (failure) {
       setError(`Could not rename M5 session: ${String(failure?.message || failure)}`);
+      // The rename may or may not have happened: show the library as the Mac has it.
+      if (failure?.code === 'unconfirmed' || failure?.code === 'aborted') void loadM5Library();
     } finally {
       setMutatingId(null);
     }
@@ -197,6 +205,7 @@ function RecordingsForPairing() {
       setM5Notice(`Moved “${label}” to macOS Trash on M5.`);
     } catch (failure) {
       setError(`Could not remove M5 session: ${String(failure?.message || failure)}`);
+      if (failure?.code === 'unconfirmed' || failure?.code === 'aborted') void loadM5Library();
     } finally {
       setMutatingId(null);
     }
@@ -290,6 +299,11 @@ function RecordingsForPairing() {
         {m5Status === 'offline' && (
           <p role="status" className="mt-2 text-xs text-slate-500">
             M5 Mac is unreachable. Connect Tailscale or open TalkMap on your M5, then retry.
+          </p>
+        )}
+        {m5Status === 'unlisted' && (
+          <p role="status" className="mt-2 text-xs text-amber-800">
+            The M5 answered but did not return its library list. It may not be empty. Retry, or check TalkMap on the Mac.
           </p>
         )}
         {m5Status === 'connected' && m5Sessions.length === 0 && (

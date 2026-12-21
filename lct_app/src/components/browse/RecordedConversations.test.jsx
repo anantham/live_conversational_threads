@@ -103,7 +103,7 @@ describe('RecordedConversations Shared M5 Library', () => {
     expect(container.textContent).toContain('Add token in Settings');
   });
 
-  it('loads M5 sessions when authenticated, opens .threads with audioFile for playback, renames, and trashes', async () => {
+  it('loads M5 sessions when authenticated, opens .threads with the fetched audio file attached, renames, and trashes', async () => {
     const calls = [];
     fetch.mockImplementation(async (url, init = {}) => {
       calls.push({ url: String(url), method: init.method || 'GET', auth: init.headers?.Authorization, body: init.body });
@@ -122,7 +122,7 @@ describe('RecordedConversations Shared M5 Library', () => {
         return Response.json({ ok: true, id: 'm5-sess-1', title: 'Design Review v2' });
       }
       if (url === `${BRIDGE}/api/v1/sessions/m5-sess-2` && init.method === 'DELETE') {
-        return Response.json({ ok: true });
+        return Response.json({ ok: true, id: 'm5-sess-2', trashed: true });
       }
       if (url === `${BRIDGE}/api/v1/sessions/m5-sess-1.threads`) {
         return Response.json(VALID_THREADS);
@@ -185,7 +185,7 @@ it('clears the old session and ignores an in-flight open when the bridge changes
   let deliver;
   const pending = new Promise(resolve => { deliver = resolve; });
   fetch.mockImplementation(async url => {
-    if (url === BRIDGE + '/health') return Response.json({ ok: true, service: 'TalkMap', authenticated: true });
+    if (url === BRIDGE + '/health') return Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true });
     if (url === BRIDGE + '/api/v1/sessions') return Response.json({ sessions: [{ id: 'm5-sess-1', title: 'Prior library', hasAudio: true }] });
     if (url === BRIDGE + '/api/v1/sessions/m5-sess-1.threads') return pending;
     throw new Error('Unexpected request');
@@ -216,4 +216,43 @@ it.each(['offline', 'locked'])('keeps an %s remote selection on localhost withou
   expect(container.textContent).not.toContain('Wrong library');
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([BRIDGE + '/health']);
   expect(container.textContent).toContain(state === 'offline' ? 'M5 Offline' : 'Token Required');
+});
+
+// Test intent: a library that could not be listed is never shown as empty, and an unconfirmed
+// Trash or rename leaves the row in place and re-reads the library from the Mac.
+describe('M5 library failures are reported, not hidden', () => {
+  const runtime = { credentialsReady: true, preferences: { talkMapBridgeUrl: BRIDGE }, keys: { talkmap_bridge: TOKEN } };
+  const health = () => Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true });
+
+  it.each([
+    [() => new Response('<html>', { status: 200 })],
+    [() => Response.json({ ok: true })],
+    [() => Response.json({ ok: false }, { status: 500 })],
+  ])('says the list is unavailable instead of empty (%#)', async reply => {
+    fetch.mockImplementation(async url => (url === `${BRIDGE}/health` ? health() : reply()));
+    await renderWithRuntime(runtime);
+    expect(container.textContent).toContain('did not return its library list');
+    expect(container.textContent).not.toContain('No conversations in your M5 TalkMap library yet');
+  });
+
+  it('keeps a session whose Trash was not confirmed and re-reads the library', async () => {
+    let lists = 0;
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (url === `${BRIDGE}/health`) return health();
+      if (url === `${BRIDGE}/api/v1/sessions` && (init.method || 'GET') === 'GET') {
+        lists += 1;
+        return Response.json({ sessions: [{ id: 'm5-sess-2', title: 'Quick Note', hasAudio: false }] });
+      }
+      if (init.method === 'DELETE') return Response.json({ ok: false, error: 'trash failed' });
+      return new Response('not found', { status: 404 });
+    });
+    await renderWithRuntime(runtime);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await act(async () => container.querySelector('button[aria-label="Move Quick Note to M5 Trash"]').click());
+    await act(async () => {});
+    expect(container.querySelector('button[aria-label="Move Quick Note to M5 Trash"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('Moved “Quick Note”');
+    expect(container.textContent).toContain('did not confirm the move to Trash');
+    expect(lists).toBe(2);
+  });
 });

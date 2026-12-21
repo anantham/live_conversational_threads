@@ -14,7 +14,7 @@ vi.hoisted(() => {
 const BRIDGE = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
 const TOKEN = 'm5-sync-token';
 const runtime = (url = BRIDGE, token = TOKEN) => ({ preferences: { talkMapBridgeUrl: url }, keys: { talkmap_bridge: token } });
-const recording = { id: 'rec-sync-1', startedAt: Date.UTC(2026, 11, 16, 11) };
+const recording = { id: '7a1c3c52-5f0e-4f55-9d5a-2b8f1f3a9c01', startedAt: Date.UTC(2026, 11, 16, 11) };
 const bundle = { format: 'lct.threads', format_version: 2, conversation_id: recording.id, utterances: [{ id: 'u-1', text: 'Hello' }], graph_data: [] };
 const audio = { complete: true, blob: new NodeBlob(['synthetic'], { type: 'audio/webm' }), mimeType: 'audio/webm' };
 const health = () => Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true });
@@ -61,6 +61,13 @@ describe('useM5SessionSync', () => {
     expect(fetch.mock.calls).toEqual([]);
   });
 
+  // TalkMap replaces a non-UUID ID with its own, so the shared copy could not be completed or found.
+  it.each(['rec-sync-1', '', 'not-a-uuid-at-all'])('offers no export for recording ID %j, before any request', async id => {
+    await render({ recording: { ...recording, id }, bundle: { ...bundle, conversation_id: id } });
+    expect(button()).toBeNull();
+    expect(fetch.mock.calls).toEqual([]);
+  });
+
   it('uses the default trusted bridge origin when a token is saved without an explicit URL override', async () => {
     await render({ runtime: runtime('') });
     expect(button().textContent).toContain(`to the shared M5 Library at ${BRIDGE}`);
@@ -87,7 +94,7 @@ describe('useM5SessionSync', () => {
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ ...bundle, id: recording.id });
     expect(fetch.mock.calls[2][1].body).toBe(audio.blob);
     expect(container.textContent).toContain('Sent to the shared M5 Library');
-    await render({ recording: { ...recording, id: 'next' }, bundle: null });
+    await render({ recording: { ...recording, id: '0b9e4a51-2f7d-4c1e-8a53-6d0f2c4b7e12' }, bundle: null });
     expect(container.textContent).not.toContain('Sent to');
     expect(fetch.mock.calls).toHaveLength(3);
   });
@@ -96,7 +103,7 @@ describe('useM5SessionSync', () => {
     let resolve;
     fetch.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
     await render(); await send();
-    await render(change === 'new recording' ? { recording: { ...recording, id: 'next' }, bundle: null }
+    await render(change === 'new recording' ? { recording: { ...recording, id: '0b9e4a51-2f7d-4c1e-8a53-6d0f2c4b7e12' }, bundle: null }
       : { runtime: change === 'change host' ? runtime('https://another.tail4741ad.ts.net') : runtime(BRIDGE, '') });
     await act(async () => resolve(health()));
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([`${BRIDGE}/health`]);
@@ -147,7 +154,9 @@ describe('useM5SessionSync', () => {
     expect(container.textContent).toContain('A copy may already exist');
   });
 
-  it.each(['POST', 'PUT'])('retains a confirmed %s receipt after cancellation', async method => {
+  // Cancelling stops waiting for the reply (the request is aborted), so its outcome is unknown:
+  // an unanswered session POST blocks another POST, and an unanswered PUT keeps "Retry audio only".
+  it.each(['POST', 'PUT'])('treats a %s cancelled before its receipt as uncertain', async method => {
     let resolve;
     fetch.mockImplementation(async (url, init) => {
       if (init.method === 'GET') return health();
@@ -161,14 +170,15 @@ describe('useM5SessionSync', () => {
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(method === 'POST' ? ['GET', 'POST'] : ['GET', 'POST', 'PUT']);
     await render();
     if (method === 'POST') {
+      expect(container.textContent).toContain('did not confirm the session');
+      await send();
+      expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
+    } else {
       expect(button().textContent).toContain('Retry audio only');
       fetch.mockImplementation(async (url, init) => init.method === 'GET' ? health() : Response.json({ ok: true, id: recording.id, bytes: init.body.size }));
       await send();
-      expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET', 'PUT']);
-    } else {
+      expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'PUT', 'GET', 'PUT']);
       expect(container.textContent).toContain('Sent to');
-      await send();
-      expect(fetch.mock.calls).toHaveLength(3);
     }
   });
 

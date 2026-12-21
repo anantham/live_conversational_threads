@@ -1074,7 +1074,21 @@ describe('M5TailnetLiveSession Malayalam / Manglish via M5 TalkMap Bridge', () =
     vi.unstubAllGlobals();
   });
 
-  it('probes /api/v1/stt/status with Bearer auth and fails closed on 401 or unready SraVaani', async () => {
+  it.each([
+    [{}],
+    [{ ok: true, engines: {} }],
+    [{ ok: true, engines: { sravaani: { languages: ['ml'] } } }],
+    [{ ok: true, engines: { sravaani: { ready: false } } }],
+  ])('does not send Malayalam audio when SraVaani readiness is %j', async status => {
+    vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
+    const fetchSpy = vi.fn(async () => Response.json(status));
+    vi.stubGlobal('fetch', fetchSpy);
+    const session = new M5TailnetLiveSession({ url: 'https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/stt/transcriptions?language=ml', token: 'tok', language: 'ml' });
+    await expect(session.start()).rejects.toThrow(/not ready/i);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('probes /api/v1/stt/status with Bearer auth and fails closed on 401', async () => {
     vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
     const bridgeSttUrl = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/stt/transcriptions?language=ml';
     const seen = [];

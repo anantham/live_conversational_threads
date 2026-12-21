@@ -31,6 +31,10 @@ async function wholeAudio(audio, signal) {
   return joined.cutShort ? null : joined.blob;
 }
 
+// TalkMap assigns its own ID to a missing or non-UUID one, which would leave a shared copy the
+// browser cannot address. Only a UUID recording is exported, and that is checked before any write.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // TalkMap SiteSyncService considers a request complete at this many body bytes.
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const idle = { state: 'idle', message: '' };
@@ -46,7 +50,7 @@ export function useM5SessionSync({ recording, stage, quiet = false, bundle, audi
   const token = runtime?.keys?.[TALKMAP_BRIDGE_CREDENTIAL_ID]?.trim();
   const id = recording?.id;
   const key = JSON.stringify([origin, id]);
-  const eligible = Boolean(Number.isFinite(new Date(recording?.startedAt).getTime()) && stage === 'stopped' && !quiet && id && audio && origin && token
+  const eligible = Boolean(Number.isFinite(new Date(recording?.startedAt).getTime()) && stage === 'stopped' && !quiet && typeof id === 'string' && UUID.test(id) && audio && origin && token
     && runtime.credentialsReady !== false && (!bundle || bundle.conversation_id === id));
 
   // A replacement recording, credential or destination invalidates pending work, including

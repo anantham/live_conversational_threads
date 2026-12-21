@@ -144,7 +144,8 @@ async function probeBridgeSttEndpoint(url, { token = '', language = 'ml', timeou
     if (!payload || typeof payload !== 'object') {
       return { ok: false, message: 'M5 Bridge STT status returned an unreadable reply. Your audio was not sent to it.' };
     }
-    if ((language === 'ml' || language === 'manglish') && payload?.engines?.sravaani?.ready === false) {
+    if ((language === 'ml' || language === 'manglish') && payload?.engines?.sravaani?.ready !== true) {
+      // Ready only when the bridge says so; a missing field is not readiness.
       return { ok: false, message: 'SraVaani Malayalam/Manglish STT is not ready on your M5 Mac.' };
     }
     return { ok: true };
