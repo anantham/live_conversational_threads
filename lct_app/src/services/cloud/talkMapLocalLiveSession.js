@@ -24,7 +24,6 @@ export { LOCAL_TALKMAP_BRIDGE_URL };
 const PROBE_TIMEOUT_MS = 2500;
 const REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_MS = 750;
-const SLICE_DURATION_MS = 6000;
 const AUDIO_TIMEOUT_MS = 60_000;
 const MAX_SLICE_ATTEMPTS = 2;
 const REPLACE_SLACK_MS = 250;
@@ -44,6 +43,11 @@ const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversatio
 // protocol answers 404 instead of running an unscoped start or stop.
 const CAPTURE_BASE = '/api/v2/capture';
 // Capture and operation IDs: non-blank, header-safe, compared exactly.
+// A snapshot's revision: a finite JSON number, or NaN (never coerced from other types).
+const revisionOf = snapshot => (isObject(snapshot) && typeof snapshot.revision === 'number' && Number.isFinite(snapshot.revision) ? snapshot.revision : NaN);
+// A token time: a finite number, or a numeric string with digits; anything else is unknown.
+const timeOf = value => (typeof value === 'number' ? value
+  : typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : NaN);
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const START_REFUSALS = new Set(['capture_active', 'operation_cancelled']);
 
@@ -73,13 +77,13 @@ async function wholeWavInfo(blob) {
   for (let at = 12; at + 8 <= head.length;) {
     const id = tag(at);
     const size = view.getUint32(at + 4, true);
-    if (id === 'fmt ' && size >= 16 && at + 24 <= head.length) {
+    if (id === 'fmt ' && !fmt && size >= 16 && at + 24 <= head.length) {
       fmt = {
         format: view.getUint16(at + 8, true), channels: view.getUint16(at + 10, true), sampleRate: view.getUint32(at + 12, true),
         byteRate: view.getUint32(at + 16, true), blockAlign: view.getUint16(at + 20, true), bits: view.getUint16(at + 22, true),
       };
     } else if (id === 'fmt ') {
-      return null;
+      return null; // a second or short fmt chunk is ambiguous
     } else if (id === 'data') {
       // Integer PCM only (format 1), with every field consistent with the others.
       const ok = fmt && fmt.format === 1 && fmt.channels >= 1 && fmt.channels <= 8
@@ -690,8 +694,8 @@ export class TalkMapLocalLiveSession {
         ? snapshot.utterances.filter(isObject).map((u, i) => ({
             text: `${i ? '\n' : ''}${String(u.text || '').trim()}`,
             speaker: u.speaker || 'Speaker 1',
-            startMs: Number.isFinite(u.startMs) ? u.startMs : 0,
-            endMs: Number.isFinite(u.endMs) ? u.endMs : 0,
+            startMs: Number.isFinite(u.startMs) ? u.startMs : null,
+            endMs: Number.isFinite(u.endMs) ? u.endMs : null,
           })).filter(t => t.text.trim())
         : [];
     const rawPartial = Array.isArray(snapshot?.partialTokens) ? snapshot.partialTokens.filter(isObject) : [];
@@ -701,7 +705,7 @@ export class TalkMapLocalLiveSession {
     // so one failed slice never deletes speech. Untimed words cannot be placed and are kept.
     // A TalkMap Remote word is replaced only when one span the M5 heard covers all of it (within
     // REPLACE_SLACK_MS); a word that runs past that span keeps its speech. Untimed words stay.
-    const time = value => (value == null || value === '' ? NaN : Number(value));
+    const time = timeOf;
     const replaced = t => {
       const start = time(t.startMs) + offset;
       const end = time(t.endMs) + offset;
@@ -763,16 +767,16 @@ export class TalkMapLocalLiveSession {
 
     // A count or length outside what a real recording can have schedules nothing.
     const count = snapshot.remoteSliceCount;
-    const remoteSliceCount = Number.isSafeInteger(count) && count >= 0 && count <= MAX_SLICES ? count : 0;
-    const sliceMs = Number.isFinite(snapshot.sliceDurationMs) && snapshot.sliceDurationMs >= 1000 && snapshot.sliceDurationMs <= 60_000
-      ? snapshot.sliceDurationMs : SLICE_DURATION_MS;
+    const sliceMs = snapshot.sliceDurationMs;
+    const validSlices = Number.isSafeInteger(count) && count >= 0 && count <= MAX_SLICES
+      && Number.isFinite(sliceMs) && sliceMs >= 1000 && sliceMs <= 60_000;
+    const remoteSliceCount = validSlices ? count : 0;
     if (schedule && this.m5Url && this.mode === 'meeting' && remoteSliceCount > 0 && this.captureId) {
       // Each job is bound to the capture it was queued for, never to whatever runs when it executes.
       const captureId = this.captureId;
       for (let idx = 0; idx < remoteSliceCount; idx += 1) {
         if (!this.diarizedSliceIndices.has(idx) && (this.sliceAttempts.get(idx) || 0) < MAX_SLICE_ATTEMPTS) {
           this.diarizedSliceIndices.add(idx);
-          this.sliceAttempts.set(idx, (this.sliceAttempts.get(idx) || 0) + 1);
           const job = { index: idx, captureId, generation: this.generation, jobs: this.jobs, fromMs: this.elapsedOffsetMs + idx * sliceMs, sliceMs };
           this.diarizeQueue = this.diarizeQueue.then(() => this._diarizeRemoteSlice(job));
         }
@@ -836,6 +840,8 @@ export class TalkMapLocalLiveSession {
     // of time; Stop queues what is left again.
     const current = () => this.state !== 'cancelled' && this.generation === generation && this.captureId === captureId
       && this.jobs === jobs && !jobs.signal.aborted;
+    if (!current()) return;
+    this.sliceAttempts.set(index, (this.sliceAttempts.get(index) || 0) + 1); // counted when it runs
     if (!current() || !this.url || !this.m5Url) return;
     try {
       const media = await this._readCaptureMedia(captureId, `remote-slices/${index}`, REQUEST_TIMEOUT_MS, jobs.signal);
@@ -928,12 +934,21 @@ export class TalkMapLocalLiveSession {
   _emitAudio(complete) {
     const last = this.audioSegments[this.audioSegments.length - 1];
     if (!last) return;
+    this.lastArchiveComplete = Boolean(complete);
     this.onAudio?.({
       ...last,
       complete: Boolean(complete) && this.missingAudioParts.length === 0,
       missingParts: [...this.missingAudioParts],
       segments: [...this.audioSegments],
     });
+  }
+
+  // A snapshot no older than the one shown; once the Mac sends revisions, every snapshot must carry one.
+  _fresh(snapshot) {
+    const revision = revisionOf(snapshot);
+    if (Number.isFinite(revision) ? revision < this.lastRevision : Number.isFinite(this.lastRevision)) return false;
+    if (Number.isFinite(revision)) this.lastRevision = revision;
+    return true;
   }
 
   async _pollOnce() {
@@ -955,21 +970,20 @@ export class TalkMapLocalLiveSession {
       if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) return;
       // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
       // Once the Mac sends revisions (from the accepted Start on), every snapshot must carry one.
-      const revision = snap?.revision == null ? NaN : Number(snap.revision);
-      if (!gone && (Number.isFinite(revision) ? revision < this.lastRevision : Number.isFinite(this.lastRevision))) return;
+      if (!gone && !this._fresh(snap)) return;
       this.lastAppliedPoll = seq;
-      if (Number.isFinite(revision)) this.lastRevision = revision;
       const terminal = gone || snap.isRecording === false;
-      // A terminal snapshot updates the words only; audio is fetched when the person presses Stop.
-      if (!gone) this._applySnapshot(snap, { schedule: !terminal });
       if (terminal) {
-        // Stop asking; send nothing on the user's behalf. Stop still saves what was captured.
+        // Stop asking and retire audio work first; send nothing on the user's behalf. A terminal
+        // snapshot updates the words only; audio is fetched when the person presses Stop.
         this.endedElsewhere = true;
         this._suspendJobs();
         this._clearPoll();
         this.onFailure?.({ recoverable: true, message: ENDED_ELSEWHERE_MESSAGE });
+        if (!gone) this._applySnapshot(snap, { schedule: false });
         return;
       }
+      this._applySnapshot(snap);
       if (snap.error) this.onFailure?.({ recoverable: true, message: `TalkMap: ${snap.error}` });
     } catch {
       // Transient poll error; keep session alive until Stop or next poll.
@@ -1145,7 +1159,7 @@ export class TalkMapLocalLiveSession {
     this.unresolved = null;
     this.stopUnconfirmed = false;
     this.endedElsewhere = false;
-    const revision = snapshot.revision == null ? NaN : Number(snapshot.revision);
+    const revision = revisionOf(snapshot);
     this.lastRevision = Number.isFinite(revision) ? revision : -Infinity;
     this.conversationOpen = true;
     // Part numbers count recorded parts only.
@@ -1294,7 +1308,7 @@ export class TalkMapLocalLiveSession {
     // A stop receipt that carries the final transcript updates it; a bare receipt (for example
     // after a retry) must not replace the last transcript with nothing.
     // Either way, slices not yet labelled (for example after a capture ended elsewhere) are queued.
-    const final = res.status === 200 && (Array.isArray(data.finalTokens) || Array.isArray(data.utterances));
+    const final = res.status === 200 && (Array.isArray(data.finalTokens) || Array.isArray(data.utterances)) && this._fresh(data);
     if (final) this._applySnapshot(data);
     else if (this.lastBridgeSnapshot) this._applySnapshot(this.lastBridgeSnapshot);
     return this.state !== 'cancelled';
@@ -1313,6 +1327,8 @@ export class TalkMapLocalLiveSession {
     }
     if (this.state === 'cancelled') return;
     if (this.finishRequested) {
+      // Stop pressed while pausing: publish the archive as complete unless that already happened.
+      if (!this.lastArchiveComplete) this._emitAudio(true);
       this._finish();
       return;
     }
@@ -1368,7 +1384,8 @@ export class TalkMapLocalLiveSession {
         return;
       }
       // Ending a conversation whose last Resume failed: publish the archive with its missing part.
-      this._emitAudio(true);
+      // A cancelled conversation's audio is never published.
+      if (this.conversationOpen) this._emitAudio(true);
     } else if (this.state === 'cancelled') {
       return;
     } else if (this.state === 'recording') {
@@ -1385,7 +1402,7 @@ export class TalkMapLocalLiveSession {
     } else {
       this._clearPoll();
       // Stopping from paused marks the parts already captured complete, unless one is missing.
-      if (this.state === 'paused' || this.state === 'error') this._emitAudio(true);
+      if (this.state === 'paused' || (this.state === 'error' && this.conversationOpen)) this._emitAudio(true);
     }
     this._finish();
   }

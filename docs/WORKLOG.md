@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 421ece1d (round 6)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 421ece1d910929fc8647b481c7b1f422f0a0f654 · packet sha256 2b85b593f9de0449e78c8e03c72689778cf72d625cc0806ebeaa361ee0edc0c1 · verdict FINDINGS · 2026-12-22
+Fixes: a cancelled conversation's audio is never published by a later Stop; Stop during a Pause's
+diarization wait publishes the archive as complete; revisions are read only from JSON numbers (a
+malformed one no longer strands a recording) and a Stop snapshot older than the one shown is not
+applied; a terminal poll retires audio work before rendering words; slice attempts count when a
+job runs; an invalid slice length schedules nothing; untimed or blank-timed Remote words are never
+replaced; a second fmt chunk is refused. Contract: forgotten operations answer `started:null`
+forever and lookup 404 means unknown; the exact WAV layout; ID and epoch grammar; slice length range.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 3ecc6c39 (round 5)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 3ecc6c3989f6dfe6367fd63049ce23c1c8b39e08 · packet sha256 7a645107f23951ff52629537a09216e7e1d3468060c5285b49fd1c418b7c6335 · verdict FINDINGS · 2026-12-22

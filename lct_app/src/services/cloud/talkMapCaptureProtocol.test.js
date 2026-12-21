@@ -88,6 +88,7 @@ class FakeMac {
       finalTokens: media?.finalTokens || [],
       partialTokens: [],
       remoteSliceCount: media?.slices.length || 0,
+      sliceDurationMs: 6000,
     };
   }
 
@@ -1078,7 +1079,10 @@ describe('TalkMap live capture protocol', () => {
     const { session } = makeSession(mac, { m5Url: M5_STT });
     await session.start();
     for (const count of [Number.POSITIVE_INFINITY, 'Infinity', 1e9, -1, 2.5]) {
-      session._applySnapshot({ sessionId: session.captureId, isRecording: true, finalTokens: [], remoteSliceCount: count });
+      session._applySnapshot({ sessionId: session.captureId, isRecording: true, finalTokens: [], remoteSliceCount: count, sliceDurationMs: 6000 });
+    }
+    for (const sliceDurationMs of [undefined, 500, 61_000, '6000']) {
+      session._applySnapshot({ sessionId: session.captureId, isRecording: true, finalTokens: [], remoteSliceCount: 1, sliceDurationMs });
     }
     expect(session.diarizedSliceIndices.size).toBe(0);
     await session.stop();
@@ -1153,6 +1157,143 @@ describe('TalkMap live capture protocol', () => {
     await session.start();
     await session.stop();
     expect(audios.at(-1)?.complete).not.toBe(true);
+    expect(warnings.at(-1)).toMatch(/did not return the audio/);
+  });
+
+  // Round 6.
+  it('Stop after a cancelled conversation\'s failed recovery publishes none of its audio', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    const published = audios.length;
+    await session.resume();
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel();
+    await flush(); await flush();
+    mac.drop.add(`POST ${STOP}`);
+    await expect(session.start()).rejects.toThrow();
+    await session.stop();
+    expect(audios.slice(published)).toHaveLength(0);
+  });
+
+  it('Stop while a Pause waits for diarization publishes the archive as complete', async () => {
+    const mac = new FakeMac();
+    let gate;
+    mac.m5 = vi.fn(() => new Promise(resolve => { gate = () => resolve(json({ segments: [] })); }));
+    const { session, audios, last } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    mac.media.get(session.captureId).slices.push(wav('s0', 6000));
+    await session._pollOnce();
+    await vi.waitFor(() => expect(mac.m5).toHaveBeenCalled());
+    const pausing = session.pause();
+    await vi.waitFor(() => expect(audios).toHaveLength(1));
+    expect(audios[0].complete).toBe(false);
+    await session.stop();
+    gate();
+    await pausing;
+    expect(last()).toBe('stopped');
+    expect(audios.at(-1).complete).toBe(true);
+  });
+
+  it('a Start reply with a non-number revision still leaves a stoppable recording', async () => {
+    const mac = new FakeMac();
+    replyFor(mac, (m, path) => path === START, async res => json({ ...(await res.json()), revision: { toString: null } }));
+    const { session } = makeSession(mac);
+    await session.start();
+    expect(session.state).toBe('recording');
+    await session.stop();
+    expect(mac.active.recording).toBe(false);
+  });
+
+  it('a final Stop snapshot older than the one shown does not replace it', async () => {
+    const mac = new FakeMac();
+    const transcripts = [];
+    let rev = 5;
+    replyFor(mac, (m, path) => path === START || path.endsWith('/snapshot'), async res => json({ ...(await res.json()), revision: rev, finalTokens: [{ text: `rev${rev}`, speaker: 'Me', startMs: 0, endMs: 1 }] }));
+    replyFor(mac, (m, path) => path === STOP, async res => json({ ...(await res.json()), revision: 6, finalTokens: [{ text: 'older', speaker: 'Me', startMs: 0, endMs: 1 }] }));
+    const { session } = makeSession(mac, { onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    rev = 8;
+    await session._pollOnce();
+    await session.stop();
+    expect(session.state).toBe('stopped');
+    expect(transcripts.at(-1)).toContain('rev8');
+  });
+
+  it('a terminal snapshot with unreadable words still retires queued audio work', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [] }));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    const id = session.captureId;
+    mac.media.get(id).slices.push(wav('s0', 6000));
+    const release = mac.delayReply(`GET ${BASE}/sessions/${id}/remote-slices/0`);
+    await session._pollOnce();
+    await vi.waitFor(() => expect(mac.sent(`${BASE}/sessions/${id}/remote-slices/0`)).toHaveLength(1));
+    replyFor(mac, (m, path) => path.endsWith('/snapshot'), async res => json({ ...(await res.json()), isRecording: false, finalTokens: [{ text: { toString: null }, speaker: 'Me' }] }));
+    await session._pollOnce();
+    release();
+    await flush(); await flush();
+    expect(mac.m5).not.toHaveBeenCalled();
+  });
+
+  it('a retry that suspension aborted before it ran is still tried after Stop', async () => {
+    const mac = new FakeMac();
+    let calls = 0;
+    mac.m5 = vi.fn(async () => (++calls === 1 ? json({ ok: false }, 503) : json({ segments: [] })));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    const id = session.captureId;
+    mac.media.get(id).slices.push(wav('s0', 6000));
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(calls).toBe(1);
+    mac.stopActiveLocally();
+    for (let i = 0; i < 3; i += 1) session._applySnapshot({ ...session.lastBridgeSnapshot }), session._suspendJobs();
+    await session._pollOnce();
+    await session.stop();
+    expect(calls).toBe(2);
+  });
+
+  it.each([
+    ['an untimed fallback utterance', { utterances: [{ text: 'kept words', speaker: 'Remote' }] }],
+    ['a whitespace time', { finalTokens: [{ text: 'kept words', speaker: 'Remote', startMs: ' ', endMs: ' ' }] }],
+  ])('keeps %s that the M5 cannot be shown to cover', async (label, words) => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'm5', speaker: 'S', start: 0.1, end: 1 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    replyFor(mac, (m, path) => path.endsWith('/snapshot'), async res => {
+      const body = await res.json();
+      delete body.finalTokens;
+      return json({ ...body, ...words });
+    });
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toContain('kept words');
+    await session.stop();
+  });
+
+  it('rejects audio with two fmt chunks', async () => {
+    const mac = new FakeMac({ audioMs: 1000 });
+    const real = mac.apply.bind(mac);
+    mac.apply = (method, path, body) => {
+      const res = real(method, path, body);
+      if (!path.endsWith('/audio')) return res;
+      const one = wav('x', 1000);
+      const fmt = one.slice(12, 36);
+      const out = new Uint8Array(one.length + 24);
+      out.set(one.slice(0, 36)); out.set(fmt, 36); out.set(one.slice(36), 60);
+      new DataView(out.buffer).setUint32(4, out.length - 8, true);
+      return new Response(out, { status: 200, headers: { [CAPTURE_HEADER]: res.headers.get(CAPTURE_HEADER) } });
+    };
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    await session.stop();
     expect(warnings.at(-1)).toMatch(/did not return the audio/);
   });
 
