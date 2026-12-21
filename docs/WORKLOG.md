@@ -1,3 +1,13 @@
+## 2026-12-22 · #344 fixes for the Codex review of 5fcd0343 (round 21)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 5fcd0343aef5783a923cb28b346dc7135492edca · packet sha256 0726145abc6e1268cffc834afabb66ced7a0a41e7d6d70b1c2c8c56fab698783 · verdict FINDINGS · 2026-12-22
+Blocker introduced by round 20 and fixed: releasing a waiting Stop on Cancel let that Stop's
+continuation finish the next capture. Pause and Stop now record the generation they started in;
+after Cancel or a newer Start they only leave their receipt (no archive, no finish), and both
+use one finalizing mark that Cancel releases (Pause previously kept blocking Start). Also: slice
+holding visits each slice once (was quadratic per pass); a word with only one known time is
+placed at it; a refused poll's body is cancelled. 3 new tests, each failing on 5fcd0343.
+
 ## 2026-12-22 · #344 fixes for the Codex review of f00e3c49 (round 20)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head f00e3c49921f3d3406dc2df572a468ce518065d6 · packet sha256 1aadf626cb575bb910488d46d552e94c2ab60c2f8cac8a4438533dcc85ece040 · verdict FINDINGS · 2026-12-22

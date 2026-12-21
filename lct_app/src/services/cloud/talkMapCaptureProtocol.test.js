@@ -1678,6 +1678,64 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 21.
+  it('an old Stop whose reply lands while the next Start is resolving never finishes the new capture', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    const first = session.captureId;
+    const releaseFirst = mac.delayReply(`POST ${STOP}`); // Stop: applied, reply slow
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    const releaseCancel = mac.delayReply(`POST ${STOP}`); // Cancel's Stop: reply slow too
+    session.cancel();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2));
+    const starting = session.start(); // waits for Cancel's Stop to settle
+    await flush();
+    const releaseAudio = mac.delayReply(`GET ${BASE}/sessions/${first}/audio`); // A's archive: slow
+    releaseFirst();
+    await flush(); await flush();
+    releaseCancel();
+    await starting;
+    expect(session.captureId).not.toBe(first);
+    releaseAudio();
+    await stopping;
+    await flush(); await flush();
+    expect(session.state).toBe('recording');
+    expect(mac.active?.recording).toBe(true);
+    await session.stop();
+    expect(session.state).toBe('stopped');
+    expect(mac.active?.recording).toBeFalsy();
+  });
+
+  it('a confirmed Cancel lets the next Start run while a Pause still waits for its reply', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    const release = mac.delayReply(`POST ${STOP}`); // Pause: applied, reply slow
+    const pausing = session.pause();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    session.cancel();
+    await vi.waitFor(() => expect(session.state).toBe('cancelled'));
+    const started = await session.start();
+    expect(started).not.toMatchObject({ skipped: true });
+    expect(session.state).toBe('recording');
+    release();
+    await pausing;
+    expect(session.state).toBe('recording');
+    await session.stop();
+  });
+
+  it('a Remote word with only its end time holds the slice it ends in', async () => {
+    const out = await diarizeWith([
+      [],
+      [{ text: 'go', speaker: 'S', start: 0.2, end: 0.5 }],
+    ], [
+      { text: 'go', speaker: 'Remote', startMs: null, endMs: 6500 },
+    ]);
+    expect(out.finalText.match(/go/g)).toHaveLength(1);
+  });
+
   // Round 20.
   it('a covered word kept because its own slice stays TalkMap\'s holds the next slice too', async () => {
     const out = await diarizeWith([

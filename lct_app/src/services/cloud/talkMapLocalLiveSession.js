@@ -226,9 +226,11 @@ const readJson = async (res, progress) => ({ res, data: res.ok ? await bodyJson(
 // Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
 const readAnyJson = async (res, progress) => ({ res, data: await bodyJson(res, progress) });
 // A refused token needs no body: the status alone says so, even if the body never arrives.
-const readPollReply = (res, progress) => (res.status === 401 || res.status === 403
-  ? Promise.resolve({ res, data: null })
-  : readAnyJson(res, progress));
+const readPollReply = (res, progress) => {
+  if (res.status !== 401 && res.status !== 403) return readAnyJson(res, progress);
+  res.body?.cancel?.().catch?.(() => {}); // nothing in it is needed
+  return Promise.resolve({ res, data: null });
+};
 const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
 // Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
 // The browser keeps the body (it may spill to disk); chunks pass through a counter on their way,
@@ -797,11 +799,17 @@ export class TalkMapLocalLiveSession {
     };
     // A word that is not replaced keeps TalkMap's words in every slice it touches (an untimed one:
     // the slice at its place), so the same speech is never shown twice.
-    const holdSlices = (from, to) => {
-      const at = sliceAt(from);
-      if (at) at.ok = false;
-      for (const other of sorted) if (other.from < to && other.to > from) other.ok = false;
+    const touching = (from, to) => { // slices overlapping [from, to], or holding a point
+      let lo = 0;
+      let hi = sorted.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid].to <= from) lo = mid + 1; else hi = mid; }
+      const out = [];
+      for (let i = lo; i < sorted.length && (sorted[i].from < to || (from === to && sorted[i].from <= from)); i += 1) out.push(sorted[i]);
+      return out;
     };
+    const holdSlices = (from, to) => { for (const slice of touching(from, to)) slice.ok = false; };
+    // A word with one known time is placed at that time; with none, after the word before it.
+    const anchorOf = (start, end, key) => (Number.isFinite(start) ? start : Number.isFinite(end) ? end : key);
     // Each TalkMap word: a place in time that never decreases along TalkMap's order (its start,
     // or for an untimed word the end of the word before it).
     let lastKey = offset;
@@ -813,7 +821,7 @@ export class TalkMapLocalLiveSession {
       const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
-      const slice = t.speaker === 'Me' ? null : sliceAt(timed ? (start + end) / 2 : key);
+      const slice = t.speaker === 'Me' ? null : sliceAt(timed ? (start + end) / 2 : anchorOf(start, end, key));
       // Covered: a Remote word whose middle lies inside one span the M5 heard, and the whole word
       // within that span give or take COVER_SLACK_MS. Any other word placed in the slice (an
       // untimed one, or system-audio speech under another label) keeps the slice TalkMap's.
@@ -821,7 +829,8 @@ export class TalkMapLocalLiveSession {
       const slack = ONE_WORD.test(tokenText(t.text).trim()) ? COVER_SLACK_MS : 0;
       const covered = slice && t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
         && start >= from - slack && end <= to + slack);
-      if (t.speaker !== 'Me' && !covered) holdSlices(timed ? start : key, timed ? end : key);
+      const anchor = anchorOf(start, end, key);
+      if (t.speaker !== 'Me' && !covered) holdSlices(timed ? start : anchor, timed ? end : anchor);
       return { t, key, timed, start, end, slice: t.speaker === 'Remote' ? slice : null };
     });
     // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
@@ -834,17 +843,18 @@ export class TalkMapLocalLiveSession {
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
       if (t.speaker === 'Me') continue;
       if (Number.isFinite(start) && Number.isFinite(end) && end >= start) holdSlices(start, end);
-      else holdSlices(key, key);
+      else { const anchor = anchorOf(start, end, key); holdSlices(anchor, anchor); }
     }
     // A covered word kept because its slice stays TalkMap's holds every slice it touches as well;
     // repeat until nothing changes, so no kept word sits beside a replacement of itself.
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const e of entries) {
-        if (!e.slice || e.slice.ok || !e.timed) continue;
-        for (const other of sorted) {
-          if (other.ok && other.from < e.end && other.to > e.start) { other.ok = false; changed = true; }
-        }
+    // Each slice is visited once: when it stops being replaced, its timed Remote words hold the
+    // slices they touch.
+    const wordsIn = new Map();
+    for (const e of entries) if (e.slice && e.timed) (wordsIn.get(e.slice) || wordsIn.set(e.slice, []).get(e.slice)).push(e);
+    const held = sorted.filter(slice => !slice.ok);
+    while (held.length) {
+      for (const e of wordsIn.get(held.pop()) || []) {
+        for (const other of touching(e.start, e.end)) if (other.ok) { other.ok = false; held.push(other); }
       }
     }
     const order = new Map();
@@ -1464,6 +1474,21 @@ export class TalkMapLocalLiveSession {
     }
   }
 
+  // Pause and Stop hold the finalizing mark while they end the capture. Cancel releases it (the
+  // request keeps running so its receipt is remembered, but a newer generation ignores the rest).
+  _holdFinalizing() {
+    const finalizing = {};
+    this.finalizing = finalizing;
+    this.stopPending = true;
+    return finalizing;
+  }
+
+  _releaseFinalizing(finalizing) {
+    if (this.finalizing !== finalizing) return;
+    this.finalizing = null;
+    this.stopPending = false;
+  }
+
   _confirmOff(sessionId) {
     this.confirmedOff.add(sessionId);
     if (this.unresolved?.sessionId === sessionId) {
@@ -1507,7 +1532,7 @@ export class TalkMapLocalLiveSession {
   // Returns true only when the Mac confirmed that this capture is off. Otherwise the session
   // stays in 'recording' with a recoverable warning and exports nothing; Stop may retry,
   // because the Mac applies the stop only to this capture.
-  async _stopBridge() {
+  async _stopBridge(generation = this.generation) {
     this._clearPoll();
     const captureId = this.captureId;
     if (!this.url || !captureId) return this.state !== 'cancelled';
@@ -1521,7 +1546,8 @@ export class TalkMapLocalLiveSession {
     }
     // A valid receipt is remembered even if Cancel came meanwhile: the capture is off.
     if (TalkMapLocalLiveSession._sessionOff(res, data, captureId)) this._confirmOff(captureId);
-    if (this.state === 'cancelled' || this.captureId !== captureId) return false;
+    // After Cancel (or a newer Start) this Stop only leaves its receipt; it changes nothing else.
+    if (this.generation !== generation || this.state === 'cancelled' || this.captureId !== captureId) return false;
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId) && this.confirmedOff.has(captureId)) {
       // The Mac already said this capture is off; only the final snapshot is missing.
       const message = 'TalkMap did not answer Stop. This conversation is already no longer recording; press Stop again to save what it recorded.';
@@ -1557,20 +1583,22 @@ export class TalkMapLocalLiveSession {
 
   async pause() {
     if (this.state !== 'recording' || this.stopPending) return;
-    this.stopPending = true;
+    const generation = this.generation;
+    const finalizing = this._holdFinalizing();
     this.finishRequested = false;
     let publishArchive = null;
     try {
-      if (!await this._stopBridge()) return;
+      if (!await this._stopBridge(generation)) return;
       // A paused part is published at once (incomplete); if Stop was pressed meanwhile, the
       // complete archive waits for diarization so Cancel can still discard it.
       publishArchive = await this._fetchAndEmitSessionAudio(false, { publish: false });
+      if (this.generation !== generation) return;
       if (!this.finishRequested) { publishArchive(); publishArchive = null; }
       await this._drainDiarization();
     } finally {
-      this.stopPending = false;
+      this._releaseFinalizing(finalizing);
     }
-    if (this.state === 'cancelled') return;
+    if (this.state === 'cancelled' || this.generation !== generation) return;
     if (this.finishRequested) {
       if (publishArchive) publishArchive();
       else if (!this.lastArchiveComplete) this._emitAudio(true);
@@ -1656,21 +1684,19 @@ export class TalkMapLocalLiveSession {
     } else if (this.state === 'cancelled') {
       return;
     } else if (this.state === 'recording') {
-      const finalizing = {};
-      this.finalizing = finalizing;
-      this.stopPending = true;
+      const generation = this.generation;
+      const finalizing = this._holdFinalizing();
       try {
         this._emitStage('finalizing', 'Finalizing TalkMap transcript & audio…');
-        if (!await this._stopBridge()) return;
+        if (!await this._stopBridge(generation)) return;
         // Cancel stays possible until the archive is published, after diarization.
         const publishArchive = await this._fetchAndEmitSessionAudio(true, { publish: false });
         await this._drainDiarization();
-        if (this.state !== 'cancelled') publishArchive();
+        if (this.state !== 'cancelled' && this.generation === generation) publishArchive();
       } finally {
-        // Cancel already released this Stop if it came meanwhile.
-        if (this.finalizing === finalizing) { this.finalizing = null; this.stopPending = false; }
+        this._releaseFinalizing(finalizing);
       }
-      if (this.state === 'cancelled') return;
+      if (this.state === 'cancelled' || this.generation !== generation) return;
     } else {
       this._clearPoll();
       // Stopping from paused marks the parts already captured complete, unless one is missing.
