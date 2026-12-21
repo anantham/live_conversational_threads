@@ -228,11 +228,34 @@ describe('M5 library failures are reported, not hidden', () => {
     [() => new Response('<html>', { status: 200 })],
     [() => Response.json({ ok: true })],
     [() => Response.json({ ok: false }, { status: 500 })],
+    [() => Response.json({ ok: false, error: 'library_unavailable', sessions: [] })],
+    [() => Response.json({ sessions: [{ title: 'Missing identity' }] })],
   ])('says the list is unavailable instead of empty (%#)', async reply => {
     fetch.mockImplementation(async url => (url === `${BRIDGE}/health` ? health() : reply()));
     await renderWithRuntime(runtime);
     expect(container.textContent).toContain('did not return its library list');
     expect(container.textContent).not.toContain('No conversations in your M5 TalkMap library yet');
+  });
+
+  it.each([
+    ['a lost connection', () => { throw new TypeError('Failed to fetch'); }],
+    ['an unconfirmed receipt', () => Response.json({ ok: false, error: 'trash failed' })],
+  ])('re-reads the library after %s, because the Trash may or may not have happened', async (label, reply) => {
+    let lists = 0;
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (url === `${BRIDGE}/health`) return health();
+      if (url === `${BRIDGE}/api/v1/sessions` && (init.method || 'GET') === 'GET') {
+        lists += 1;
+        return Response.json({ sessions: [{ id: 'm5-sess-2', title: 'Quick Note', hasAudio: false }] });
+      }
+      if (init.method === 'DELETE') return reply();
+      return new Response('not found', { status: 404 });
+    });
+    await renderWithRuntime(runtime);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await act(async () => container.querySelector('button[aria-label="Move Quick Note to M5 Trash"]').click());
+    await act(async () => {});
+    expect(lists).toBe(2);
   });
 
   it('keeps a session whose Trash was not confirmed and re-reads the library', async () => {

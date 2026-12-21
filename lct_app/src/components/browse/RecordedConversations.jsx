@@ -180,14 +180,16 @@ function RecordingsForPairing() {
     setMutatingId(session.id);
     setError('');
     try {
-      await renameTalkMapSession(session.id, { title: nextTitle }, { url: m5Url, token: bridgeToken });
-      setM5Sessions(rows => rows.map(row => (row.id === session.id ? { ...row, title: nextTitle } : row)));
+      const receipt = await renameTalkMapSession(session.id, { title: nextTitle }, { url: m5Url, token: bridgeToken });
+      // Show the title the Mac stored, which it may have tidied.
+      setM5Sessions(rows => rows.map(row => (row.id === session.id ? { ...row, title: receipt.title } : row)));
       setRenamingId(null);
       setRenameDraft('');
     } catch (failure) {
       setError(`Could not rename M5 session: ${String(failure?.message || failure)}`);
-      // The rename may or may not have happened: show the library as the Mac has it.
-      if (failure?.code === 'unconfirmed' || failure?.code === 'aborted') void loadM5Library();
+      // Any failure after sending (no reply, a lost connection, an unconfirmed receipt) leaves the
+      // outcome unknown, so show the library as the Mac has it. Only a refused token is certain.
+      if (failure?.code !== 'unauthorized') void loadM5Library();
     } finally {
       setMutatingId(null);
     }
@@ -205,7 +207,9 @@ function RecordingsForPairing() {
       setM5Notice(`Moved “${label}” to macOS Trash on M5.`);
     } catch (failure) {
       setError(`Could not remove M5 session: ${String(failure?.message || failure)}`);
-      if (failure?.code === 'unconfirmed' || failure?.code === 'aborted') void loadM5Library();
+      // Any failure after sending (no reply, a lost connection, an unconfirmed receipt) leaves the
+      // outcome unknown, so show the library as the Mac has it. Only a refused token is certain.
+      if (failure?.code !== 'unauthorized') void loadM5Library();
     } finally {
       setMutatingId(null);
     }
