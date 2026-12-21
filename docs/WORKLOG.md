@@ -1,3 +1,12 @@
+## 2026-12-22 · #344 fixes for the Codex review of fd3cba80 (round 11)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head fd3cba80e2981abe59c6dbfdf3d8109cc4eacc54 · packet sha256 a243457944a1cdea463d7e5f8656229636c4e446dea7cc3564ab8c6a364f7bc6 · verdict FINDINGS · 2026-12-22
+Fixes: a diarized word takes the place in TalkMap's order of the first word it replaced (so a
+replacement starting up to 250 ms late no longer jumps past the untimed word after it); a
+successful recovery Stop counts as a confirmed stop for later Cancels; Cancel aborts the
+recording download so a new Start is not held up; ordering tests now prove diarization ran.
+Contract: the OPTIONS-preflight exception to per-request authentication is cross-referenced.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 1b1d71d3 (round 10)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 1b1d71d341efc8c7a2f1c3ee4771816a59878cc6 · packet sha256 a5551e73643f2455f045cf47aab5bf7b5d776d404714578b2d12be3eb2d34c2c · verdict FINDINGS · 2026-12-22

@@ -722,41 +722,58 @@ export class TalkMapLocalLiveSession {
     let lastKey = 0;
     let lastEnd = 0;
     const order = new Map();
+    const removed = []; // replaced words: where they were in TalkMap's order, and when
     const bridgeFinal = rawFinal
-      .map(t => {
+      .map((t, i) => {
         const start = shiftTime(t.startMs, offset);
         const end = shiftTime(t.endMs, offset);
         const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
         lastKey = key;
         lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
-        return { t, key };
+        return { t, i, key, start, end };
       })
-      .filter(({ t }) => !replaced(t))
-      .map(({ t, key }) => {
+      .filter(entry => {
+        if (!replaced(entry.t)) return true;
+        removed.push(entry);
+        return false;
+      })
+      .map(({ t, i, key }) => {
         const token = {
           text: tokenText(t.text),
           speaker: t.speaker ?? null,
           startMs: shiftTime(t.startMs, offset),
           endMs: shiftTime(t.endMs, offset),
         };
-        order.set(token, key);
+        order.set(token, { key, i });
         return token;
       });
 
     let currentSegmentFinal;
     if (hasDiarizedRemote) {
-      const diarized = [...this.diarizedRemoteTokens]
-        .sort((a, b) => (Number.isFinite(a.startMs) ? a.startMs : 0) - (Number.isFinite(b.startMs) ? b.startMs : 0));
+      // A diarized word takes the place in TalkMap's order of the first word it replaced; one that
+      // replaced nothing goes before the first kept word placed after it in time.
+      const kept = bridgeFinal.filter(word => word.text !== '\n' && word.text.trim().length > 0);
+      const at = d => {
+        const start = Number.isFinite(d.startMs) ? d.startMs : 0;
+        const end = Number.isFinite(d.endMs) ? d.endMs : start;
+        const slot = removed.find(r => r.start >= start - REPLACE_SLACK_MS && r.end <= end + REPLACE_SLACK_MS);
+        if (slot) return slot.i - 0.5;
+        const after = kept.find(word => order.get(word).key > start);
+        return after ? order.get(after).i - 0.5 : Infinity;
+      };
+      const diarized = this.diarizedRemoteTokens
+        .map(d => ({ d, pos: at(d), start: Number.isFinite(d.startMs) ? d.startMs : 0 }))
+        .sort((a, b) => a.pos - b.pos || a.start - b.start);
       const spokenOnly = [];
       let next = 0;
-      for (const t of bridgeFinal.filter(word => word.text !== '\n' && word.text.trim().length > 0)) {
-        while (next < diarized.length && (Number.isFinite(diarized[next].startMs) ? diarized[next].startMs : 0) < order.get(t)) {
-          spokenOnly.push(diarized[next]);
+      for (const t of kept) {
+        while (next < diarized.length && diarized[next].pos < order.get(t).i) {
+          spokenOnly.push(diarized[next].d);
           next += 1;
         }
         spokenOnly.push(t);
       }
-      spokenOnly.push(...diarized.slice(next));
+      spokenOnly.push(...diarized.slice(next).map(entry => entry.d));
       currentSegmentFinal = [];
       for (let i = 0; i < spokenOnly.length; i += 1) {
         if (i > 0) currentSegmentFinal.push({ text: '\n', speaker: null, startMs: null, endMs: null });
@@ -941,8 +958,12 @@ export class TalkMapLocalLiveSession {
     const captureId = this.captureId;
     if (!this.url || !captureId) return () => {};
     const part = this.segmentNumber;
-    const media = await this._readCaptureMedia(captureId, 'audio', AUDIO_TIMEOUT_MS).catch(() => null);
-    if (this.state === 'cancelled' || this.captureId !== captureId) return () => {};
+    // Cancel aborts this download, so a new Start is not held up by it.
+    const download = new AbortController();
+    this.download = download;
+    const media = await this._readCaptureMedia(captureId, 'audio', AUDIO_TIMEOUT_MS, download.signal).catch(() => null);
+    if (this.download === download) this.download = null;
+    if (this.state === 'cancelled' || download.signal.aborted || this.captureId !== captureId) return () => {};
     const blob = media?.blob || null;
     // The part's length as recorded, so Resume places the next part after it, not after the time
     // spent stopping and downloading.
@@ -1304,6 +1325,10 @@ export class TalkMapLocalLiveSession {
       if (this.settling?.promise === promise) this.settling = null;
       if (off && this.unresolved === pending) {
         this.unresolved = null;
+        if (pending.sessionId) {
+          this.confirmedOff = pending.sessionId;
+          if (this.captureId === pending.sessionId) this.stopUnconfirmed = false;
+        }
         if (pending.operationId) this._noteUnsavedPart(started);
       }
       return off;
@@ -1510,6 +1535,7 @@ export class TalkMapLocalLiveSession {
     const generation = ++this.generation;
     // Nothing from a cancelled conversation carries into the next one.
     if (!finish) this.conversationOpen = false;
+    this.download?.abort();
     this.jobs.abort();
     this.startController?.abort();
     this.startController = null;

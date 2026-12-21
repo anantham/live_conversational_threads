@@ -123,7 +123,7 @@ started through `/api/v2/capture` (answer 409 `capture_owned`). The Mac's own St
 or window, not HTTP) always stops any capture: it is the emergency stop the Site points people to.
 
 Authority: every client holding the bridge token may read and stop any capture. IDs target a
-capture; they do not authorize. TalkMap authenticates every request, including on loopback once a
+capture; they do not authorize. TalkMap authenticates every request (except an allowed-origin OPTIONS preflight, which is answered 204 as described at the top, and whose error replies also carry the CORS headers), including on loopback once a
 token is configured.
 
 Terms · `captureEpoch`: `/health` lists it beside `capture_id_v1`; it changes (durably) whenever
