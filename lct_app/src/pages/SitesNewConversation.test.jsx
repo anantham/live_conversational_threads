@@ -1915,12 +1915,16 @@ describe('TalkMap recording consent integration', () => {
     return (url, init) => {
       if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['capture_id_v1'] });
       const body = init.body ? JSON.parse(init.body) : {};
-      if (url === `${bridge}/api/v1/session/start`) {
+      if (url === `${bridge}/api/v2/capture/start`) {
         capture = { sessionId: 'cap-1', operationId: body.operationId };
         return jsonResponse({ ...capture, isRecording: true, finalTokens: [], partialTokens: [] });
       }
-      if (url === `${bridge}/api/v1/session/stop`) return jsonResponse({ sessionId: body.sessionId, isRecording: false, finalTokens: [], partialTokens: [] });
-      if (url.startsWith(`${bridge}/api/v1/session/audio`)) return new Response('wav', { status: 200, headers: { 'X-TalkMap-Session-Id': 'cap-1' } });
+      if (url === `${bridge}/api/v2/capture/stop`) return jsonResponse({ sessionId: body.sessionId, isRecording: false, finalTokens: [], partialTokens: [] });
+      if (url.endsWith('/audio')) {
+        const bytes = new Uint8Array(48);
+        bytes.set([82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69]);
+        return new Response(bytes, { status: 200, headers: { 'X-TalkMap-Session-Id': 'cap-1' } });
+      }
       return jsonResponse({ sessionId: capture?.sessionId, isRecording: true, finalTokens: [], partialTokens: [] });
     };
   }
@@ -1931,7 +1935,7 @@ describe('TalkMap recording consent integration', () => {
     runtime.preferences.talkMapBridgeUrl = bridge;
     runtime.keys.talkmap_bridge = 'frozen-bridge-token';
     const calls = await connectHelper(runtime, capableMac());
-    const commands = () => calls.filter(([url]) => url.includes('/api/v1/session/'));
+    const commands = () => calls.filter(([url]) => url.includes('/api/v2/capture/'));
 
     await click('Start session');
     expect(destination()).toContain(bridge);
@@ -1944,11 +1948,11 @@ describe('TalkMap recording consent integration', () => {
     runtime.preferences.m5TailnetUrl = m5Second;
     await consent();
     await click('Start transcription');
-    const start = commands().find(([url]) => url === `${bridge}/api/v1/session/start`);
+    const start = commands().find(([url]) => url === `${bridge}/api/v2/capture/start`);
     expect(start[1].headers.Authorization).toBe('Bearer frozen-bridge-token');
     expect(start[1].redirect).toBe('error');
     await click('Stop recording');
-    const stop = commands().find(([url]) => url === `${bridge}/api/v1/session/stop`);
+    const stop = commands().find(([url]) => url === `${bridge}/api/v2/capture/stop`);
     expect(JSON.parse(stop[1].body)).toEqual({ sessionId: 'cap-1' });
     expect(container.textContent).not.toContain('may still be recording');
   });
@@ -1964,7 +1968,24 @@ describe('TalkMap recording consent integration', () => {
     await mountSites(runtime);
     await click('More options'); await click('Settings');
     expect(container.textContent).not.toContain('Use TalkMap Mac helper (Mic + System Audio)');
-    expect(calls.some(([url]) => url.includes('/api/v1/session/start'))).toBe(false);
+    expect(calls.some(([url]) => url.includes('/capture/start'))).toBe(false);
+  });
+
+  it.each([
+    ['the token is replaced', runtime => ({ ...runtime, keys: { ...runtime.keys, talkmap_bridge: 'new-token' } })],
+    ['the token is removed', runtime => ({ ...runtime, keys: {} })],
+    ['the address changes', runtime => ({ ...runtime, preferences: { ...runtime.preferences, talkMapBridgeUrl: 'https://other-mac.tail4741ad.ts.net:5449' } })],
+  ])('closes an open consent dialog that named the Mac when %s, and starts nothing', async (label, change) => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'old-token';
+    const calls = await connectHelper(runtime, capableMac());
+    await click('Start session');
+    expect(destination()).toContain(bridge);
+    await mountSites(change(runtime));
+    expect(container.querySelector('#recording-consent-destination')).toBeNull();
+    expect(calls.some(([url]) => url.includes('/session/start') || url.includes('/capture/start'))).toBe(false);
   });
 
   it('refuses live capture through a TalkMap that cannot scope Stop to one recording', async () => {
@@ -1978,7 +1999,7 @@ describe('TalkMap recording consent integration', () => {
     await click('Start session');
     await consent();
     await click('Start transcription');
-    expect(calls.some(([url]) => url.includes('/api/v1/session/start'))).toBe(false);
+    expect(calls.some(([url]) => url.includes('/capture/start'))).toBe(false);
     expect(container.textContent).toContain('Update TalkMap');
   });
 });

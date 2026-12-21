@@ -237,6 +237,9 @@ describe('TalkMap replies are validated, not assumed', () => {
     [503, { ok: false }, 'unreadable'],
     [200, { ok: true }, 'unreadable'],
     [200, null, 'unreadable'],
+    [200, { ok: false, error: 'library_unavailable', sessions: [] }, 'unreadable'],
+    [200, { sessions: [{ title: 'Missing identity' }] }, 'unreadable'],
+    [200, { sessions: [{ id: 's-1' }, { id: '  ' }] }, 'unreadable'],
   ])('reports a library list that failed (%i %j) instead of an empty library', async (status, body, code) => {
     const fetchImpl = vi.fn(async () => (body ? Response.json(body, { status }) : new Response('<html>', { status })));
     await expect(listTalkMapSessions(opts(fetchImpl))).rejects.toMatchObject({ code });
@@ -246,6 +249,7 @@ describe('TalkMap replies are validated, not assumed', () => {
     ['PATCH', { ok: false, error: 'locked' }],
     ['PATCH', { ok: true, id: 'other' }],
     ['PATCH', null],
+    ['PATCH', { ok: true, id: 's-1' }],
     ['DELETE', { ok: true, id: 's-1' }],
     ['DELETE', { ok: false, id: 's-1', trashed: true }],
     ['DELETE', null],
@@ -262,6 +266,8 @@ describe('TalkMap replies are validated, not assumed', () => {
     [{ ok: true }],
     [{ ok: true, models: [] }],
     [{ models: ['qwen3:14b'] }],
+    [{ ok: true, models: [''] }],
+    [{ ok: true, models: [{ id: '  ' }] }],
   ])('does not report Ollama available for %j', async body => {
     const fetchImpl = vi.fn(async () => (body ? Response.json(body) : new Response('nope')));
     expect((await fetchTalkMapLlmModels(opts(fetchImpl))).ok).toBe(false);
@@ -292,8 +298,11 @@ describe('TalkMap replies are validated, not assumed', () => {
 
   it('lets the caller cancel a stalled body read', async () => {
     const controller = new AbortController();
-    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }));
+    let reading;
+    const started = new Promise(resolve => { reading = resolve; });
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: () => { reading(); return new Promise(() => {}); } }));
     const pending = renameTalkMapSession('s-1', 'New', { ...opts(fetchImpl), signal: controller.signal });
+    await started; // the body read has begun; only now cancel
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'aborted' });
   });

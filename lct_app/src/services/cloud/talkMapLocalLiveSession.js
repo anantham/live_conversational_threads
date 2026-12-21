@@ -34,7 +34,36 @@ export const OUTDATED_TALKMAP_MESSAGE = 'This TalkMap version cannot tie Stop to
 const UNCERTAIN_START_MESSAGE = 'TalkMap did not confirm the start. Checking what the Mac is doing…';
 const STOP_UNCONFIRMED_MESSAGE = 'TalkMap may still be recording. Check the Mac and stop capture there if needed.';
 const CANCEL_PENDING_MESSAGE = 'Cancelled here. Waiting for the Mac to confirm capture is off; check the Mac if this does not clear.';
-const newOperationId = () => globalThis.crypto?.randomUUID?.() ?? `op-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const EARLIER_START_MESSAGE = 'TalkMap may still be recording from an earlier start on this page. Stop capture on the Mac, then try again.';
+const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
+// Live capture routes (capture_id_v1). They are new paths on purpose: a TalkMap that predates the
+// protocol answers 404 instead of running an unscoped start or stop.
+const CAPTURE_BASE = '/api/v2/capture';
+// Capture and operation IDs: non-blank, header-safe, compared exactly.
+const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const START_REFUSALS = new Set(['capture_active', 'operation_cancelled']);
+
+async function blobBytes(blob, count) {
+  const part = blob.slice(0, count);
+  if (typeof part.arrayBuffer === 'function') return new Uint8Array(await part.arrayBuffer());
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(part);
+  });
+}
+
+// A whole WAV file: RIFF/WAVE header whose declared size matches the bytes received, so a
+// truncated, partial (206) or error body is never archived or exported as audio.
+async function isWholeWav(blob) {
+  if (!blob || blob.size < 44) return false;
+  const head = await blobBytes(blob, 12).catch(() => null);
+  if (!head || head.length < 12) return false;
+  const tag = (from) => String.fromCharCode(...head.slice(from, from + 4));
+  const declared = head[4] | (head[5] << 8) | (head[6] << 16) | (head[7] * 2 ** 24);
+  return tag(0) === 'RIFF' && tag(8) === 'WAVE' && declared + 8 === blob.size;
+}
 
 function bridgeHeaders(token, extra = {}) {
   const trimmed = typeof token === 'string' ? token.trim() : '';
@@ -127,6 +156,19 @@ const isObject = value => Boolean(value) && typeof value === 'object' && !Array.
 // TalkMap sanitizes IDs and may change their case, so compare case-insensitively.
 const sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 
+// What a TalkMap /health reply says about this browser's access. Authentication must be stated,
+// not inferred from missing fields; only the loopback helper may run without a token, and then
+// it must say so (authRequired: false). Used by discovery and again before every live capture.
+function healthAccess(origin, data) {
+  if (data?.ok !== true || data?.service !== 'TalkMap') return { reachable: false };
+  if (typeof data.authRequired !== 'boolean' || typeof data.authenticated !== 'boolean') {
+    return { reachable: false, message: 'This TalkMap did not state whether it requires a token. Update TalkMap.' };
+  }
+  const authRequired = data.authRequired || origin !== LOCAL_TALKMAP_BRIDGE_URL;
+  const authenticated = data.authenticated || (!authRequired && origin === LOCAL_TALKMAP_BRIDGE_URL);
+  return { reachable: true, authRequired, authenticated };
+}
+
 async function probeSingleOrigin(origin, { token = '', fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS, signal } = {}) {
   const startedAt = Date.now();
   try {
@@ -137,16 +179,9 @@ async function probeSingleOrigin(origin, { token = '', fetchImpl = globalThis.fe
       { timeoutMs, signal, read: readJson },
     );
     if (!res.ok) return { ok: false, status: 'offline', url: origin, httpStatus: res.status };
-    if (data?.ok !== true || data?.service !== 'TalkMap') {
-      return { ok: false, status: 'offline', url: origin };
-    }
-    // Authentication must be stated, not inferred from missing fields. Only the loopback helper may
-    // run without a token, and then it must say so (authRequired: false).
-    if (typeof data.authRequired !== 'boolean' || typeof data.authenticated !== 'boolean') {
-      return { ok: false, status: 'offline', url: origin, message: 'This TalkMap did not state whether it requires a token. Update TalkMap.' };
-    }
-    const authRequired = data.authRequired || origin !== LOCAL_TALKMAP_BRIDGE_URL;
-    const authenticated = data.authenticated || (!authRequired && origin === LOCAL_TALKMAP_BRIDGE_URL);
+    const access = healthAccess(origin, data);
+    if (!access.reachable) return { ok: false, status: 'offline', url: origin, ...(access.message ? { message: access.message } : {}) };
+    const { authRequired, authenticated } = access;
     const status = authenticated ? 'connected' : 'token_required';
     return {
       ok: true,
@@ -233,10 +268,14 @@ export async function listTalkMapSessions({
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new Error('M5 Bridge token is missing or invalid.'), { status: res.status, code: 'unauthorized' });
   }
-  if (!res.ok || !Array.isArray(data?.sessions)) {
-    throw Object.assign(new Error(`The M5 library did not return a list (HTTP ${res.status}).`), { status: res.status, code: 'unreadable' });
+  // A failure envelope, a missing list or any row without an ID is not a library listing:
+  // showing it as empty (or as fewer recordings) would hide recordings that exist.
+  const rows = data?.sessions;
+  if (!res.ok || data?.ok === false || !Array.isArray(rows)
+    || !rows.every(row => isObject(row) && typeof row.id === 'string' && row.id.trim())) {
+    throw Object.assign(new Error(`The M5 library did not return a readable list (HTTP ${res.status}).`), { status: res.status, code: 'unreadable' });
   }
-  return data.sessions.filter(row => isObject(row) && typeof row.id === 'string' && row.id);
+  return rows;
 }
 
 /**
@@ -401,7 +440,9 @@ export async function renameTalkMapSession(
   if (!res.ok) {
     throw Object.assign(new Error(`Could not rename TalkMap session (HTTP ${res.status}).`), { status: res.status });
   }
-  if (data?.ok !== true || !sameId(data.id, sessionId)) {
+  // TalkMap echoes the title it stored (it may tidy it); no title means the rename did not happen.
+  const titleConfirmed = body.title === undefined || (typeof data?.title === 'string' && data.title.trim());
+  if (data?.ok !== true || !sameId(data.id, sessionId) || !titleConfirmed) {
     throw Object.assign(new Error('The M5 did not confirm the rename. Refresh the library to see its current state.'), { code: 'unconfirmed' });
   }
   return data;
@@ -459,8 +500,8 @@ export async function fetchTalkMapLlmModels({
     const rawModels = data.models;
     const models = rawModels
       .map(item => {
-        if (typeof item === 'string') return { id: item, label: item };
-        const id = typeof item?.id === 'string' ? item.id : typeof item?.name === 'string' ? item.name : '';
+        if (typeof item === 'string') return item.trim() ? { id: item.trim(), label: item.trim() } : null;
+        const id = typeof item?.id === 'string' ? item.id.trim() : typeof item?.name === 'string' ? item.name.trim() : '';
         return id ? { id, label: typeof item?.label === 'string' && item.label.trim() ? item.label.trim() : id } : null;
       })
       .filter(Boolean);
@@ -544,7 +585,6 @@ export class TalkMapLocalLiveSession {
     Object.assign(this, { onStage, onTranscript, onAudio, onAudioChunk, onVoiceSamples, onMetrics, onFailure });
     this.state = 'idle';
     this.pollTimer = null;
-    this.startMark = null;
     this.startController = null;
     this.startedAt = 0;
     this.elapsedOffsetMs = 0;
@@ -570,6 +610,10 @@ export class TalkMapLocalLiveSession {
     // Ranges [startMs, endMs) whose Remote speech was replaced by M5 diarization.
     this.diarizedRanges = [];
     this.sliceAttempts = new Map();
+    // Bumped by every start and cancel; a late reply from an older one changes nothing.
+    this.generation = 0;
+    // { sessionId } or { operationId } the Mac has not confirmed as off. Resolved before any new start.
+    this.unresolved = null;
     // Set when a recorded part's audio could not be downloaded: the archive is then incomplete.
     this.missingAudioParts = [];
   }
@@ -661,13 +705,16 @@ export class TalkMapLocalLiveSession {
     this.lastBridgeSnapshot = snapshot;
 
     const remoteSliceCount = Number(snapshot.remoteSliceCount) || 0;
-    if (this.m5Url && this.mode === 'meeting' && remoteSliceCount > 0) {
+    const sliceMs = Number.isFinite(snapshot.sliceDurationMs) && snapshot.sliceDurationMs > 0 ? snapshot.sliceDurationMs : SLICE_DURATION_MS;
+    if (this.m5Url && this.mode === 'meeting' && remoteSliceCount > 0 && this.captureId) {
+      // Each job is bound to the capture it was queued for, never to whatever runs when it executes.
+      const captureId = this.captureId;
       for (let idx = 0; idx < remoteSliceCount; idx += 1) {
         if (!this.diarizedSliceIndices.has(idx) && (this.sliceAttempts.get(idx) || 0) < MAX_SLICE_ATTEMPTS) {
           this.diarizedSliceIndices.add(idx);
           this.sliceAttempts.set(idx, (this.sliceAttempts.get(idx) || 0) + 1);
-          const sliceOffsetMs = this.elapsedOffsetMs + idx * SLICE_DURATION_MS;
-          this.diarizeQueue = this.diarizeQueue.then(() => this._diarizeRemoteSlice(idx, sliceOffsetMs));
+          const job = { index: idx, captureId, fromMs: this.elapsedOffsetMs + idx * sliceMs, sliceMs };
+          this.diarizeQueue = this.diarizeQueue.then(() => this._diarizeRemoteSlice(job));
         }
       }
     }
@@ -697,26 +744,36 @@ export class TalkMapLocalLiveSession {
     }
   }
 
-  // Path for a request about this capture only; the Mac refuses it for any other capture.
-  _capturePath(path) {
-    return `${this.url}/api/v1/session/${path}?sessionId=${encodeURIComponent(this.captureId)}`;
+  _post(path, body, read = readAnyJson) {
+    return fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/${path}`, {
+      method: 'POST',
+      headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    }, { timeoutMs: REQUEST_TIMEOUT_MS, read });
   }
 
-  // Media must say which capture it belongs to; bytes from another capture are never used.
-  _mediaBelongsHere(res) {
-    return res.headers?.get?.(CAPTURE_HEADER) === this.captureId;
+  // Path for a request about one capture only; the Mac refuses it for any other capture.
+  _capturePath(captureId, path) {
+    return `${this.url}${CAPTURE_BASE}/sessions/${encodeURIComponent(captureId)}/${path}`;
   }
 
-  async _diarizeRemoteSlice(index, sliceOffsetMs) {
-    if (this.state === 'cancelled' || !this.url || !this.m5Url || !this.captureId) return;
-    const captureId = this.captureId;
+  // Media is used only when it names its capture and is one whole WAV file.
+  async _readCaptureMedia(captureId, path, timeoutMs) {
+    const { res, blob } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, path), {
+      method: 'GET',
+      headers: bridgeHeaders(this.token),
+    }, { timeoutMs, read: readBlob });
+    const ok = res.status === 200 && res.headers?.get?.(CAPTURE_HEADER) === captureId && await isWholeWav(blob);
+    return ok ? blob : null;
+  }
+
+  async _diarizeRemoteSlice({ index, captureId, fromMs, sliceMs }) {
+    const current = () => this.state !== 'cancelled' && this.captureId === captureId;
+    if (!current() || !this.url || !this.m5Url) return;
     try {
-      const { res: sliceRes, blob: wavBlob } = await fetchWithTimeout(this.fetchImpl, this._capturePath(`remote-slices/${index}`), {
-        method: 'GET',
-        headers: bridgeHeaders(this.token),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readBlob });
-      if (this.state === 'cancelled' || this.captureId !== captureId) return;
-      if (!sliceRes.ok || !this._mediaBelongsHere(sliceRes) || !wavBlob?.size) throw new Error('slice unavailable');
+      const wavBlob = await this._readCaptureMedia(captureId, `remote-slices/${index}`, REQUEST_TIMEOUT_MS);
+      if (!current()) return;
+      if (!wavBlob) throw new Error('slice unavailable');
 
       const form = new FormData();
       form.append('file', wavBlob, `remote-slice-${index}.wav`);
@@ -734,53 +791,42 @@ export class TalkMapLocalLiveSession {
         body: form,
         headers,
       }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson });
-      if (this.state === 'cancelled' || this.captureId !== captureId) return;
-      if (!m5Res.ok || !payload) throw new Error('diarization unavailable');
+      if (!current()) return;
+      if (!m5Res.ok || !isObject(payload) || payload.ok === false) throw new Error('diarization unavailable');
 
-      const segments = parseM5Segments(payload);
+      const tokens = [];
       const visibleSpeakers = new Set();
-      for (const seg of segments) {
+      for (const seg of parseM5Segments(payload)) {
         const text = String(seg.text || '').trim();
         if (!text) continue;
         if (seg.speaker) visibleSpeakers.add(seg.speaker);
-        const speakerLabel = seg.speaker ? `Remote: ${seg.speaker}` : 'Remote';
-        const startMs = seg.startMs != null ? sliceOffsetMs + seg.startMs : sliceOffsetMs;
-        const endMs = seg.endMs != null ? sliceOffsetMs + seg.endMs : startMs;
-        this.diarizedRemoteTokens.push({ text, speaker: speakerLabel, startMs, endMs });
+        const startMs = seg.startMs != null ? fromMs + seg.startMs : fromMs;
+        const endMs = seg.endMs != null ? fromMs + seg.endMs : startMs;
+        tokens.push({ text, speaker: seg.speaker ? `Remote: ${seg.speaker}` : 'Remote', startMs, endMs });
       }
-      // Only a slice the M5 answered replaces TalkMap's own Remote words for its time range.
-      this.diarizedRanges.push([sliceOffsetMs, sliceOffsetMs + SLICE_DURATION_MS]);
+      // No usable speech is not a replacement: TalkMap's own Remote words stay for this range.
+      if (!tokens.length) throw new Error('no diarized speech');
+      this.diarizedRemoteTokens.push(...tokens);
+      this.diarizedRanges.push([fromMs, fromMs + sliceMs]);
       if (this.onVoiceSamples) {
         const qualified = readQualifiedVoiceSamples(payload)
           .filter(sample => visibleSpeakers.has(sample.speaker))
           .map(sample => ({ ...sample, speaker: `Remote: ${sample.speaker}` }));
-        if (qualified.length) {
-          this.onVoiceSamples(qualified);
-        }
+        if (qualified.length) this.onVoiceSamples(qualified);
       }
-      if (this.lastBridgeSnapshot && this.state !== 'cancelled') {
-        this._emitTranscriptIfChanged(this.lastBridgeSnapshot);
-      }
+      if (this.lastBridgeSnapshot) this._emitTranscriptIfChanged(this.lastBridgeSnapshot);
     } catch {
       // TalkMap's own Remote words stay for this range; the next snapshot may retry the slice.
-      if (this.captureId === captureId) this.diarizedSliceIndices.delete(index);
+      if (current()) this.diarizedSliceIndices.delete(index);
     }
   }
 
   async _fetchAndEmitSessionAudio(complete) {
-    if (!this.url || !this.captureId) return;
+    const captureId = this.captureId;
+    if (!this.url || !captureId) return;
     const part = this.segmentNumber;
-    let blob = null;
-    try {
-      const fetched = await fetchWithTimeout(this.fetchImpl, this._capturePath('audio'), {
-        method: 'GET',
-        headers: bridgeHeaders(this.token),
-      }, { timeoutMs: AUDIO_TIMEOUT_MS, read: readBlob });
-      if (fetched.res.ok && this._mediaBelongsHere(fetched.res) && fetched.blob?.size) blob = fetched.blob;
-    } catch {
-      blob = null;
-    }
-    if (this.state === 'cancelled') return;
+    const blob = await this._readCaptureMedia(captureId, 'audio', AUDIO_TIMEOUT_MS).catch(() => null);
+    if (this.state === 'cancelled' || this.captureId !== captureId) return;
     if (!blob) {
       // Never pass a later part off as the whole recording.
       this.missingAudioParts.push(part);
@@ -812,39 +858,69 @@ export class TalkMapLocalLiveSession {
     if (this.state !== 'recording' || !this.url || !this.captureId || this.stopPending || this.stopUnconfirmed) return;
     const captureId = this.captureId;
     try {
-      const { res, data: snap } = await fetchWithTimeout(this.fetchImpl, this._capturePath('snapshot'), {
+      const { res, data: snap } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, 'snapshot'), {
         method: 'GET',
         headers: bridgeHeaders(this.token),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson });
-      if (!res.ok || !isObject(snap)) return;
+      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readAnyJson });
       if (this.state !== 'recording' || this.stopPending || this.stopUnconfirmed || this.captureId !== captureId) return;
-      // Apply only snapshots of the capture this session started.
-      if (snap.sessionId !== captureId) return;
-      this._applySnapshot(snap);
-      if (snap.isRecording === false) {
-        this.onFailure?.({ recoverable: true, message: 'TalkMap reports this recording has stopped on the Mac.' });
+      const replaced = res.status === 409 && snap?.error === 'capture_mismatch';
+      if (!replaced && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) return;
+      if (!replaced) this._applySnapshot(snap);
+      if (replaced || snap.isRecording === false) {
+        // Stop asking; send nothing on the user's behalf. Stop still saves what was captured.
+        this._clearPoll();
+        this.onFailure?.({ recoverable: true, message: ENDED_ELSEWHERE_MESSAGE });
+        return;
       }
-      if (snap.error) {
-        this.onFailure?.({ recoverable: true, message: `TalkMap: ${snap.error}` });
-      }
+      if (snap.error) this.onFailure?.({ recoverable: true, message: `TalkMap: ${snap.error}` });
     } catch {
       // Transient poll error; keep session alive until Stop or next poll.
     }
   }
 
-  // Live capture needs a TalkMap that scopes every command to one capture (capture_id_v1).
-  // An older TalkMap cannot refuse a Stop meant for another capture, so it is refused here.
+  // Live capture needs a TalkMap that scopes every command to one capture (capture_id_v1), and
+  // this browser must be authorized right now; an earlier discovery does not prove either.
   async _requireCaptureProtocol(controller) {
     const { res, data } = await fetchWithTimeout(this.fetchImpl, `${this.url}/health`, {
       method: 'GET',
       headers: bridgeHeaders(this.token),
     }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readJson });
-    if (!res.ok || data?.ok !== true || data?.service !== 'TalkMap') {
-      throw Object.assign(new Error('Could not reach TalkMap on the Mac.'), { code: 'offline' });
+    const access = res.ok ? healthAccess(this.url, data) : { reachable: false };
+    if (!access.reachable) {
+      throw Object.assign(new Error(access.message || 'Could not reach TalkMap bridge.'), { code: 'offline' });
+    }
+    if (!access.authenticated) {
+      throw Object.assign(new Error('TalkMap on the Mac did not accept this page\'s bridge token. Pair again in Settings; nothing was started.'), { code: 'unauthorized' });
     }
     if (!Array.isArray(data.capabilities) || !data.capabilities.includes(CAPTURE_PROTOCOL)) {
       throw Object.assign(new Error(OUTDATED_TALKMAP_MESSAGE), { code: 'talkmap_outdated' });
     }
+  }
+
+  // Per-capture state: reset for every part. Conversation state: reset only for a new conversation.
+  _resetForStart() {
+    if (['idle', 'stopped', 'cancelled'].includes(this.state)) {
+      Object.assign(this, {
+        baseFinalTokens: [], lastFinalTokens: [], lastSignature: '', ttftMs: null, elapsedOffsetMs: 0,
+        segmentNumber: 0, audioSegments: [], missingAudioParts: [], finishRequested: false,
+        diarizeSessionId: globalThis.crypto?.randomUUID?.() ?? `tm-${Date.now()}`,
+      });
+    }
+    this.diarizedSliceIndices = new Set();
+    this.sliceAttempts = new Map();
+    this.diarizedRemoteTokens = [];
+    this.diarizedRanges = [];
+    this.diarizeQueue = Promise.resolve();
+    this.lastBridgeSnapshot = null;
+    this.captureId = null;
+    this.operationId = null;
+    this.stopUnconfirmed = false;
+  }
+
+  _fail(message, code, recoverable = false) {
+    this._emitStage('error', message);
+    this.onFailure?.({ recoverable, message });
+    throw Object.assign(new Error(message), { code });
   }
 
   async start() {
@@ -855,36 +931,34 @@ export class TalkMapLocalLiveSession {
       this.onFailure?.({ recoverable: false, message: err.message });
       throw err;
     }
-    const startMark = {};
-    this.startMark = startMark;
+    // A capture or operation this page could not confirm as off is resolved before anything new.
+    if (this.unresolved) {
+      if (!await this._settleUnresolved()) return this._fail(EARLIER_START_MESSAGE, 'start_uncertain', true);
+    }
+    const operationId = globalThis.crypto?.randomUUID?.();
+    if (!validId(operationId)) return this._fail('This browser cannot create a safe start ID. Nothing was sent to the Mac.', 'unsupported');
+    this._resetForStart();
+    const generation = ++this.generation;
     const controller = new AbortController();
     this.startController = controller;
     this.segmentNumber += 1;
     this.startedAt = Date.now();
-    this.diarizedSliceIndices.clear();
-    this.sliceAttempts.clear();
-    this.captureId = null;
-    this.operationId = null;
-    this.startUncertain = false;
-    this.stopUnconfirmed = false;
     this._emitStage('connecting', 'Connecting to TalkMap bridge…');
     try {
       await this._requireCaptureProtocol(controller);
     } catch (err) {
       if (this.startController === controller) this.startController = null;
-      if (this.startMark !== startMark) return { ok: false, cancelled: true };
-      const message = err?.code === 'talkmap_outdated' ? err.message : 'Could not reach TalkMap bridge.';
-      this._emitStage('error', message);
-      this.onFailure?.({ recoverable: false, message });
-      throw Object.assign(new Error(message), { code: err?.code || 'offline' });
+      if (this.generation !== generation) return { ok: false, cancelled: true };
+      return this._fail(err?.message || 'Could not reach TalkMap bridge.', err?.code || 'offline');
     }
-    if (this.startMark !== startMark) return { ok: false, cancelled: true };
-    const operationId = newOperationId();
+    if (this.generation !== generation) return { ok: false, cancelled: true };
     this.operationId = operationId;
+    // From here until confirmed off or adopted, this operation may be recording.
+    this.unresolved = { operationId };
     let res = null;
     let payload = null;
     try {
-      ({ res, data: payload } = await fetchWithTimeout(this.fetchImpl, `${this.url}/api/v1/session/start`, {
+      ({ res, data: payload } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/start`, {
         method: 'POST',
         headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ mode: this.mode, operationId }),
@@ -895,28 +969,31 @@ export class TalkMapLocalLiveSession {
       if (this.startController === controller) this.startController = null;
     }
     // cancel() already asked the Mac to stop this operation; never send a second command here.
-    if (this.startMark !== startMark) return { ok: false, cancelled: true };
-    const confirmed = res?.ok && isObject(payload) && payload.operationId === operationId
-      && typeof payload.sessionId === 'string' && payload.sessionId && payload.isRecording === true;
-    if (confirmed) {
+    if (this.generation !== generation) return { ok: false, cancelled: true };
+    if (res?.status === 200 && isObject(payload) && payload.ok !== false && payload.operationId === operationId
+      && validId(payload.sessionId) && payload.isRecording === true) {
       this._beginRecording(payload);
       return { ok: true };
     }
-    if (res && !res.ok && payload?.ok === false) {
-      // An explicit refusal: the Mac did not start this operation.
-      const message = payload.error === 'capture_active'
+    // Only replies that guarantee nothing started end here: a documented refusal, a rejected
+    // request or token, or a route this TalkMap does not have. Anything else is reconciled.
+    const refusal = res && ((res.status === 409 && START_REFUSALS.has(payload?.error))
+      || [400, 401, 403, 404].includes(res.status));
+    if (refusal) {
+      this.unresolved = null;
+      const message = payload?.error === 'capture_active'
         ? 'TalkMap is already recording another conversation. Stop it on the Mac first.'
-        : payload.error || `TalkMap capture could not start (HTTP ${res.status}).`;
-      this._emitStage('error', message);
-      this.onFailure?.({ recoverable: false, message });
-      throw new Error(message);
+        : res.status === 404 ? OUTDATED_TALKMAP_MESSAGE
+          : res.status === 401 || res.status === 403 ? 'TalkMap on the Mac did not accept this page\'s bridge token. Nothing was started.'
+            : `TalkMap capture did not start (HTTP ${res.status}${payload?.error ? `, ${payload.error}` : ''}).`;
+      return this._fail(message, 'not_started');
     }
-    // No reply, or one that does not describe this operation: the Mac may be recording.
-    return this._reconcileStart(startMark);
+    return this._reconcileStart(generation, operationId);
   }
 
   _beginRecording(snapshot) {
     this.captureId = snapshot.sessionId;
+    this.unresolved = null;
     this.stopUnconfirmed = false;
     this._emitStage(
       'recording',
@@ -929,49 +1006,73 @@ export class TalkMapLocalLiveSession {
     this.pollTimer = globalThis.setInterval(() => { void this._pollOnce(); }, this.pollMs);
   }
 
-  // After an uncertain Start, ask the Mac what it runs. Adopt the capture only if it reports
-  // this operation; otherwise make sure the operation can no longer start, and say so.
-  async _reconcileStart(startMark) {
-    const operationId = this.operationId;
+  // After an uncertain Start, ask the Mac about this operation only. Adopt the capture if the Mac
+  // says the operation is recording; in every other case stop the operation, and claim "not
+  // started" only when the Mac confirms it can no longer record.
+  async _reconcileStart(generation, operationId) {
     this._emitStage('connecting', UNCERTAIN_START_MESSAGE);
-    let snap = null;
+    let op = null;
     try {
-      ({ data: snap } = await fetchWithTimeout(this.fetchImpl, `${this.url}/api/v1/session/snapshot`, {
+      ({ data: op } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/operations/${encodeURIComponent(operationId)}`, {
         method: 'GET',
         headers: bridgeHeaders(this.token),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson }));
     } catch {
-      snap = null;
+      op = null;
     }
-    if (this.startMark !== startMark) return { ok: false, cancelled: true };
-    if (isObject(snap) && snap.operationId === operationId && typeof snap.sessionId === 'string' && snap.sessionId && snap.isRecording === true) {
-      this._beginRecording(snap);
+    if (this.generation !== generation) return { ok: false, cancelled: true };
+    if (isObject(op) && op.ok !== false && op.operationId === operationId && op.state === 'recording'
+      && validId(op.sessionId) && op.isRecording === true) {
+      this._beginRecording(op);
       return { ok: true, reconciled: true };
     }
-    const off = isObject(snap) && (snap.operationId !== operationId || snap.isRecording === false)
-      && await this._cancelOperation(operationId);
-    if (this.startMark !== startMark) return { ok: false, cancelled: true };
-    const message = off
-      ? 'TalkMap did not start recording. Try again.'
-      : 'TalkMap may be recording on the Mac, but did not confirm it. Check the Mac and stop capture there if needed.';
-    this.startUncertain = !off;
-    this._emitStage('error', message);
-    this.onFailure?.({ recoverable: !off, message });
-    throw Object.assign(new Error(message), { code: off ? 'not_started' : 'start_uncertain' });
+    const off = await this._cancelOperation(operationId);
+    if (this.generation !== generation) return { ok: false, cancelled: true };
+    if (off) {
+      this.unresolved = null;
+      return this._fail('TalkMap did not start recording. Try again.', 'not_started');
+    }
+    return this._fail('TalkMap may be recording on the Mac, but did not confirm it. Press Stop, or stop capture on the Mac.', 'start_uncertain', true);
   }
 
-  // Asks the Mac to stop (or refuse, if it has not run yet) one start operation.
+  // A stop receipt for one capture: this capture is off, or (409) a different one is running.
+  static _sessionOff(res, data, captureId) {
+    if (!res || !isObject(data)) return false;
+    if (res.status === 200) return data.ok !== false && data.sessionId === captureId && data.isRecording === false;
+    return res.status === 409 && data.error === 'capture_mismatch' && validId(data.activeSessionId) && data.activeSessionId !== captureId;
+  }
+
+  // An operation stop receipt: the operation is off and can never start later. Another capture
+  // running says nothing about this operation, so there is no mismatch case.
+  static _operationOff(res, data, operationId) {
+    return Boolean(res?.status === 200 && isObject(data) && data.ok !== false
+      && data.operationId === operationId && data.isRecording === false);
+  }
+
   async _cancelOperation(operationId) {
     try {
-      const { res, data } = await fetchWithTimeout(this.fetchImpl, `${this.url}/api/v1/session/stop`, {
-        method: 'POST',
-        headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ operationId }),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson });
-      return Boolean(res.ok && data?.operationId === operationId && data.isRecording === false);
+      const { res, data } = await this._post('stop', { operationId });
+      return TalkMapLocalLiveSession._operationOff(res, data, operationId);
     } catch {
       return false;
     }
+  }
+
+  // Stops whatever this page could not confirm as off; true once the Mac confirms.
+  async _settleUnresolved() {
+    const pending = this.unresolved;
+    if (!pending) return true;
+    let off = false;
+    try {
+      const { res, data } = await this._post('stop', pending);
+      off = pending.sessionId
+        ? TalkMapLocalLiveSession._sessionOff(res, data, pending.sessionId)
+        : TalkMapLocalLiveSession._operationOff(res, data, pending.operationId);
+    } catch {
+      off = false;
+    }
+    if (off && this.unresolved === pending) this.unresolved = null;
+    return off;
   }
 
   // Returns true only when the Mac confirmed that this capture is off. Otherwise the session
@@ -979,38 +1080,31 @@ export class TalkMapLocalLiveSession {
   // because the Mac applies the stop only to this capture.
   async _stopBridge() {
     this._clearPoll();
-    if (!this.url || !this.captureId) {
+    const captureId = this.captureId;
+    if (!this.url || !captureId) {
       await this.diarizeQueue;
       return this.state !== 'cancelled';
     }
-    let confirmed = false;
-    let snap = null;
+    let res = null;
+    let data = null;
     try {
-      const { res, data } = await fetchWithTimeout(this.fetchImpl, `${this.url}/api/v1/session/stop`, {
-        method: 'POST',
-        headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ sessionId: this.captureId }),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readAnyJson });
-      if (res.ok && isObject(data) && data.sessionId === this.captureId && data.isRecording === false && data.ok !== false) {
-        confirmed = true;
-        snap = data;
-      } else if (res.status === 409 && data?.error === 'capture_mismatch') {
-        // The Mac runs a different capture, so this one is no longer recording. Its media stays
-        // addressable by its ID.
-        confirmed = true;
-      }
+      ({ res, data } = await this._post('stop', { sessionId: captureId }));
     } catch {
-      confirmed = false;
+      res = null;
     }
-    if (this.state === 'cancelled') return false;
-    if (!confirmed) {
+    if (this.state === 'cancelled' || this.captureId !== captureId) return false;
+    if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId)) {
       this.stopUnconfirmed = true;
+      this.unresolved = { sessionId: captureId };
       this._emitStage('recording', STOP_UNCONFIRMED_MESSAGE);
       this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
       return false;
     }
     this.stopUnconfirmed = false;
-    if (snap) this._applySnapshot(snap);
+    this.unresolved = null;
+    // A stop receipt that carries the final transcript updates it; a bare receipt (for example
+    // after a retry) must not replace the last transcript with nothing.
+    if (res.status === 200 && (Array.isArray(data.finalTokens) || Array.isArray(data.utterances))) this._applySnapshot(data);
     await this.diarizeQueue;
     return this.state !== 'cancelled';
   }
@@ -1049,14 +1143,22 @@ export class TalkMapLocalLiveSession {
     }
     if (this.state === 'connecting') { this.cancel(); return; }
     if (this.state === 'stopped' || this.state === 'cancelled') return;
-    if (this.state === 'error' && this.startUncertain) {
+    if (this.state === 'error' && this.unresolved) {
       // The Mac may have started this operation without telling us. Stop it by operation;
-      // claim nothing until the Mac confirms.
-      if (!await this._cancelOperation(this.operationId)) {
+      // claim nothing until the Mac confirms, and let a newer start win.
+      const generation = this.generation;
+      this.stopPending = true;
+      let off = false;
+      try {
+        off = await this._settleUnresolved();
+      } finally {
+        this.stopPending = false;
+      }
+      if (this.generation !== generation || this.state !== 'error') return;
+      if (!off) {
         this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
         return;
       }
-      this.startUncertain = false;
     } else if (this.state === 'recording') {
       this.stopPending = true;
       try {
@@ -1076,29 +1178,26 @@ export class TalkMapLocalLiveSession {
   }
 
   cancel() {
-    const wasActive = this.state === 'recording' || this.state === 'connecting' || this.state === 'finalizing'
-      || this.stopUnconfirmed || this.startUncertain;
-    const captureId = this.captureId;
-    const operationId = this.operationId;
-    this.startMark = null;
+    const pending = this.captureId && (this.state === 'recording' || this.state === 'finalizing' || this.stopUnconfirmed)
+      ? { sessionId: this.captureId }
+      : this.unresolved;
+    const generation = ++this.generation;
     this.startController?.abort();
     this.startController = null;
     this._clearPoll();
-    this._emitStage('cancelled', wasActive ? CANCEL_PENDING_MESSAGE : 'TalkMap capture cancelled.');
-    if (!this.url || !wasActive) return;
+    if (!this.url || !pending) {
+      this._emitStage('cancelled', 'TalkMap capture cancelled. Nothing was recording on the Mac for this page.');
+      return;
+    }
     // Scoped to this capture (or, before the Mac answered Start, to this start operation), so it
-    // can never stop another client's capture. The warning stays until the Mac confirms.
-    const body = captureId ? { sessionId: captureId } : operationId ? { operationId } : null;
-    if (!body) return;
-    void fetchWithTimeout(this.fetchImpl, `${this.url}/api/v1/session/stop`, {
-      method: 'POST',
-      headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify(body),
-    }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readAnyJson }).then(({ res, data }) => {
-      const off = res.ok && data?.isRecording === false
-        && (captureId ? data.sessionId === captureId : data.operationId === operationId);
-      const elsewhere = res.status === 409 && data?.error === 'capture_mismatch';
-      if (!off && !elsewhere) throw new Error('unconfirmed');
+    // can never stop another client's capture. The warning stays until the Mac confirms, and an
+    // unconfirmed cancel is resolved before this page starts anything new.
+    this.unresolved = pending;
+    this._emitStage('cancelled', CANCEL_PENDING_MESSAGE);
+    void this._settleUnresolved().then(off => {
+      if (!off) throw new Error('unconfirmed');
+      // A newer start on this page owns the status line now.
+      if (this.generation !== generation) return;
       this.onStage?.({ stage: 'cancelled', startedAt: this.startedAt || Date.now(), elapsedOffsetMs: this.elapsedOffsetMs, message: 'TalkMap capture cancelled. The Mac confirmed capture is off.' });
     }).catch(() => {
       this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });

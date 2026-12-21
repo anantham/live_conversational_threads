@@ -23,17 +23,34 @@ import {
 
 const TOKEN = 'm5-secret-token-123';
 const M5_STT = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions';
+const BASE = '/api/v2/capture';
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+// A whole WAV file whose payload is `label`, so tests can tell whose audio they got.
+function wav(label) {
+  const data = new TextEncoder().encode(label.padEnd(8, ' '));
+  const bytes = new Uint8Array(44 + data.length);
+  const view = new DataView(bytes.buffer);
+  const put = (at, text) => [...text].forEach((c, i) => { bytes[at + i] = c.charCodeAt(0); });
+  put(0, 'RIFF'); view.setUint32(4, bytes.length - 8, true); put(8, 'WAVE'); put(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  put(36, 'data'); view.setUint32(40, data.length, true); bytes.set(data, 44);
+  return bytes;
+}
+
+// The capture_id_v1 contract (docs/TALKMAP_BRIDGE_API.md, "Live capture") as a fake Mac.
 class FakeMac {
-  constructor({ capabilities = [CAPTURE_PROTOCOL] } = {}) {
-    this.capabilities = capabilities;
+  constructor({ capabilities = [CAPTURE_PROTOCOL], authenticated = true, retainMedia = true } = {}) {
+    Object.assign(this, { capabilities, authenticated, retainMedia });
     this.active = null; // { sessionId, operationId, recording }
-    this.cancelledOps = new Set();
+    this.ops = new Map(); // operationId -> 'cancelled' | sessionId
     this.media = new Map(); // sessionId -> { audio, slices, finalTokens }
     this.log = [];
     this.lose = new Set(); // "METHOD path": apply, then lose the reply once
-    this.hold = new Map(); // "METHOD path": deliver the request only when released
+    this.drop = new Set(); // "METHOD path": lose the request once, before the Mac sees it
+    this.hold = new Map(); // "METHOD path": apply only when released
+    this.delay = new Map(); // "METHOD path": apply now, deliver the reply when released
     this.count = 0;
     this.m5 = null; // optional M5 handler
   }
@@ -42,65 +59,73 @@ class FakeMac {
   startOther() {
     const sessionId = `other-${++this.count}`;
     this.active = { sessionId, operationId: 'other-op', recording: true };
-    this.media.set(sessionId, { audio: `audio:${sessionId}`, slices: [`slice:${sessionId}`], finalTokens: [] });
+    this.media.set(sessionId, { audio: wav(`audio:${sessionId}`), slices: [wav(`slice:${sessionId}`)], finalTokens: [] });
     return sessionId;
   }
 
   stopActiveLocally() { if (this.active) this.active.recording = false; }
 
-  snapshot(id = this.active?.sessionId) {
+  snapshot(id) {
     const media = this.media.get(id);
+    const active = this.active?.sessionId === id;
     return {
       sessionId: id,
-      operationId: this.active?.sessionId === id ? this.active.operationId : undefined,
-      isRecording: Boolean(this.active?.sessionId === id && this.active.recording),
+      operationId: active ? this.active.operationId : undefined,
+      isRecording: Boolean(active && this.active.recording),
       finalTokens: media?.finalTokens || [],
       partialTokens: [],
       remoteSliceCount: media?.slices.length || 0,
     };
   }
 
-  apply(method, path, query, body) {
+  apply(method, path, body) {
     if (path === '/health') {
-      return json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: this.capabilities });
+      return json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: this.authenticated, capabilities: this.capabilities });
     }
-    if (method === 'POST' && path === '/api/v1/session/start') {
-      if (this.cancelledOps.has(body.operationId)) return json({ ok: false, error: 'operation_cancelled' }, 409);
+    if (method === 'POST' && path === `${BASE}/start`) {
+      if (!body.operationId) return json({ ok: false, error: 'invalid_request' }, 400);
+      if (this.ops.get(body.operationId) === 'cancelled') return json({ ok: false, error: 'operation_cancelled' }, 409);
       if (this.active?.recording) return json({ ok: false, error: 'capture_active', sessionId: this.active.sessionId }, 409);
       const sessionId = `cap-${++this.count}`;
+      if (!this.retainMedia) this.media.clear();
       this.active = { sessionId, operationId: body.operationId, recording: true };
-      this.media.set(sessionId, { audio: `audio:${sessionId}`, slices: [], finalTokens: [{ text: 'hello', speaker: 'Me', startMs: 0, endMs: 500 }] });
-      return json(this.snapshot(sessionId));
+      this.ops.set(body.operationId, sessionId);
+      this.media.set(sessionId, { audio: wav(`audio:${sessionId}`), slices: [], finalTokens: [{ text: 'hello', speaker: 'Me', startMs: 0, endMs: 500 }] });
+      return json({ ...this.snapshot(sessionId), operationId: body.operationId });
     }
-    if (method === 'POST' && path === '/api/v1/session/stop') {
+    if (method === 'POST' && path === `${BASE}/stop`) {
       if (body.operationId) {
-        if (this.active?.operationId === body.operationId) {
-          this.active.recording = false;
-          return json({ ...this.snapshot(this.active.sessionId), operationId: body.operationId });
-        }
-        this.cancelledOps.add(body.operationId);
+        const owned = this.ops.get(body.operationId);
+        if (owned && owned !== 'cancelled' && this.active?.sessionId === owned) this.active.recording = false;
+        if (!owned) this.ops.set(body.operationId, 'cancelled');
         return json({ ok: true, operationId: body.operationId, isRecording: false });
       }
       if (this.active?.recording && this.active.sessionId !== body.sessionId) {
         return json({ ok: false, error: 'capture_mismatch', activeSessionId: this.active.sessionId }, 409);
       }
       if (this.active?.sessionId === body.sessionId) this.active.recording = false;
-      return json({ ...this.snapshot(body.sessionId), isRecording: false });
+      return json(this.snapshot(body.sessionId));
     }
-    if (path === '/api/v1/session/snapshot') {
-      const id = query.get('sessionId');
-      if (id && this.active?.sessionId !== id) return json({ ok: false, error: 'capture_mismatch' }, 409);
-      return this.active ? json(this.snapshot()) : json({ isRecording: false });
+    const op = path.match(/^\/api\/v2\/capture\/operations\/([^/]+)$/);
+    if (op) {
+      const owned = this.ops.get(op[1]);
+      if (!owned) return json({ ok: false, error: 'operation_unknown' }, 404);
+      if (owned === 'cancelled') return json({ operationId: op[1], state: 'cancelled', isRecording: false });
+      const snap = this.snapshot(owned);
+      return json({ ...snap, operationId: op[1], state: snap.isRecording ? 'recording' : 'stopped' });
     }
-    const slice = path.match(/^\/api\/v1\/session\/remote-slices\/(\d+)$/);
-    if (path === '/api/v1/session/audio' || slice) {
-      const id = query.get('sessionId');
+    const scoped = path.match(/^\/api\/v2\/capture\/sessions\/([^/]+)\/(snapshot|audio|remote-slices\/(\d+))$/);
+    if (scoped) {
+      const [, id, what, slice] = scoped;
       const media = this.media.get(id);
-      const bytes = slice ? media?.slices[Number(slice[1])] : media?.audio;
-      if (!bytes) return json({ ok: false, error: 'capture_mismatch' }, 409);
+      if (what === 'snapshot') {
+        return this.active?.sessionId === id ? json(this.snapshot(id)) : json({ ok: false, error: 'capture_mismatch', activeSessionId: this.active?.sessionId }, 409);
+      }
+      const bytes = slice != null ? media?.slices[Number(slice)] : media?.audio;
+      if (!bytes) return json({ ok: false, error: 'media_unavailable' }, 410);
       return new Response(bytes, { status: 200, headers: { 'Content-Type': 'audio/wav', [CAPTURE_HEADER]: id } });
     }
-    return json({ ok: false }, 404);
+    return json({ ok: false, error: 'not_found' }, 404);
   }
 
   fetch = async (url, init = {}) => {
@@ -111,15 +136,18 @@ class FakeMac {
     }
     const parsed = new URL(url);
     const method = init.method || 'GET';
-    const key = `${method} ${parsed.pathname}`;
+    const path = parsed.pathname;
+    const key = `${method} ${path}`;
     const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : {};
-    this.log.push({ method, path: parsed.pathname, query: parsed.search, body, auth: init.headers?.Authorization });
-    if (this.hold.has(key)) {
-      const gate = this.hold.get(key);
-      this.hold.delete(key);
-      await gate.promise;
+    this.log.push({ method, path, body, auth: init.headers?.Authorization });
+    const take = map => { const gate = map.get(key); map.delete(key); return gate?.promise; };
+    if (this.drop.has(key)) {
+      this.drop.delete(key);
+      throw new TypeError('request lost');
     }
-    const res = this.apply(method, parsed.pathname, parsed.searchParams, body);
+    if (this.hold.has(key)) await take(this.hold);
+    const res = this.apply(method, path, body);
+    if (this.delay.has(key)) await take(this.delay);
     if (this.lose.has(key)) {
       this.lose.delete(key);
       throw new TypeError('reply lost');
@@ -127,12 +155,15 @@ class FakeMac {
     return res;
   };
 
-  holdNext(key) {
+  gate(map, key) {
     let release;
     const promise = new Promise(resolve => { release = resolve; });
-    this.hold.set(key, { promise });
+    map.set(key, { promise });
     return release;
   }
+
+  holdNext(key) { return this.gate(this.hold, key); }
+  delayReply(key) { return this.gate(this.delay, key); }
 
   sent(path) { return this.log.filter(entry => entry.path === path); }
 }
@@ -154,6 +185,12 @@ function makeSession(mac, extra = {}) {
 
 const text = blob => (typeof blob.text === 'function' ? blob.text() : new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsText(blob); }));
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const START = `${BASE}/start`;
+const STOP = `${BASE}/stop`;
+const replyFor = (mac, match, reply) => {
+  const real = mac.apply.bind(mac);
+  mac.apply = (method, path, body) => (match(method, path) ? reply(real(method, path, body), body) : real(method, path, body));
+};
 
 describe('TalkMap live capture protocol', () => {
   it('refuses live capture on a TalkMap without capture IDs, before any command', async () => {
@@ -162,8 +199,36 @@ describe('TalkMap live capture protocol', () => {
     await expect(session.start()).rejects.toMatchObject({ code: 'talkmap_outdated' });
     expect(last()).toBe('error');
     expect(warnings.at(-1)).toMatch(/Update TalkMap/);
-    expect(mac.sent('/api/v1/session/start')).toHaveLength(0);
+    expect(mac.sent(START)).toHaveLength(0);
     expect(mac.active).toBeNull();
+  });
+
+  it('refuses live capture when the Mac does not accept this page\'s token, even if it lists the protocol', async () => {
+    const mac = new FakeMac({ authenticated: false });
+    const { session } = makeSession(mac);
+    await expect(session.start()).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(mac.sent(START)).toHaveLength(0);
+  });
+
+  it('treats a missing capture route (an older TalkMap behind the same address) as not started', async () => {
+    const mac = new FakeMac();
+    replyFor(mac, (m, path) => path.startsWith(BASE), () => json({ ok: false, error: 'not_found' }, 404));
+    const { session, warnings } = makeSession(mac);
+    await expect(session.start()).rejects.toMatchObject({ code: 'not_started' });
+    expect(warnings.at(-1)).toMatch(/Update TalkMap/);
+    expect(mac.sent(STOP)).toHaveLength(0);
+  });
+
+  it('refuses to start without a safe start ID', async () => {
+    const mac = new FakeMac();
+    vi.stubGlobal('crypto', { ...globalThis.crypto, randomUUID: undefined });
+    try {
+      const { session } = makeSession(mac);
+      await expect(session.start()).rejects.toMatchObject({ code: 'unsupported' });
+      expect(mac.log).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('names its capture in every request and exports only that capture\'s audio', async () => {
@@ -171,17 +236,16 @@ describe('TalkMap live capture protocol', () => {
     const { session, audios, last } = makeSession(mac);
     await session.start();
     const captureId = mac.active.sessionId;
-    expect(mac.sent('/api/v1/session/start')[0].body.operationId).toEqual(expect.any(String));
+    expect(mac.sent(START)[0].body.operationId).toMatch(/^[0-9a-f-]{36}$/);
     await session._pollOnce();
     await session.stop();
     expect(last()).toBe('stopped');
     expect(mac.active.recording).toBe(false);
-    expect(mac.sent('/api/v1/session/stop')[0].body).toEqual({ sessionId: captureId });
-    for (const path of ['/api/v1/session/snapshot', '/api/v1/session/audio']) {
-      expect(mac.sent(path).every(entry => entry.query === `?sessionId=${captureId}`)).toBe(true);
-    }
+    expect(mac.sent(STOP)[0].body).toEqual({ sessionId: captureId });
+    expect(mac.sent(`${BASE}/sessions/${captureId}/snapshot`)).toHaveLength(1);
+    expect(mac.sent(`${BASE}/sessions/${captureId}/audio`)).toHaveLength(1);
     expect(audios.at(-1)).toMatchObject({ complete: true, missingParts: [] });
-    expect(await text(audios.at(-1).blob)).toBe(`audio:${captureId}`);
+    expect(await text(audios.at(-1).blob)).toContain(`audio:${captureId}`);
     expect(mac.log.every(entry => entry.auth === `Bearer ${TOKEN}`)).toBe(true);
   });
 
@@ -195,21 +259,45 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
     expect(mac.active).toMatchObject({ sessionId: theirs, recording: true });
     expect(last()).toBe('stopped');
-    expect(await text(audios.at(-1).blob)).toBe(`audio:${mine}`);
+    expect(await text(audios.at(-1).blob)).toContain(`audio:${mine}`);
+  });
+
+  it('marks the recording incomplete when the Mac no longer has its audio', async () => {
+    const mac = new FakeMac({ retainMedia: false });
+    const { session, audios, warnings } = makeSession(mac);
+    await session.start();
+    mac.stopActiveLocally();
+    mac.media.clear();
+    await session.stop();
+    expect(audios).toHaveLength(0);
+    expect(warnings.at(-1)).toMatch(/did not return the audio/);
   });
 
   it.each(['pause', 'stop'])('does not report %s when the Mac\'s reply is lost, and a retry confirms it', async action => {
     const mac = new FakeMac();
     const { session, warnings, stages, last } = makeSession(mac);
     await session.start();
-    mac.lose.add('POST /api/v1/session/stop');
+    mac.lose.add(`POST ${STOP}`);
     await session[action]();
     expect(last()).toBe('recording');
     expect(stages.map(s => s.stage)).not.toContain(action === 'pause' ? 'paused' : 'stopped');
     expect(warnings.at(-1)).toMatch(/may still be recording/);
-    expect(mac.sent('/api/v1/session/audio')).toHaveLength(0);
+    expect(mac.log.some(entry => entry.path.endsWith('/audio'))).toBe(false);
     await session.stop();
     expect(last()).toBe('stopped');
+  });
+
+  it('keeps the transcript when the confirming stop receipt carries none', async () => {
+    const mac = new FakeMac();
+    const transcripts = [];
+    const { session, last } = makeSession(mac, { onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    mac.lose.add(`POST ${STOP}`);
+    await session.stop();
+    replyFor(mac, (m, path) => path === STOP, (res, body) => json({ sessionId: body.sessionId, isRecording: false }));
+    await session.stop();
+    expect(last()).toBe('stopped');
+    expect(transcripts.at(-1)).toContain('hello');
   });
 
   it.each([
@@ -218,12 +306,13 @@ describe('TalkMap live capture protocol', () => {
     [{ isRecording: false }, 200],
     [{ sessionId: 'cap-1', isRecording: false, ok: false }, 200],
     [{ sessionId: 'cap-1', isRecording: false }, 503],
+    [{ ok: false, error: 'capture_mismatch' }, 409],
+    [{ ok: false, error: 'capture_mismatch', activeSessionId: 'cap-1' }, 409],
   ])('treats stop reply %j (%i) as unconfirmed', async (reply, status) => {
     const mac = new FakeMac();
     const { session, last } = makeSession(mac);
     await session.start();
-    const real = mac.apply.bind(mac);
-    mac.apply = (method, path, query, body) => (path === '/api/v1/session/stop' ? json(reply, status) : real(method, path, query, body));
+    replyFor(mac, (m, path) => path === STOP, () => json(reply, status));
     await session.pause();
     expect(last()).toBe('recording');
   });
@@ -231,7 +320,7 @@ describe('TalkMap live capture protocol', () => {
   it('adopts the capture when the Start reply is lost but the Mac reports this operation', async () => {
     const mac = new FakeMac();
     const { session, last } = makeSession(mac);
-    mac.lose.add('POST /api/v1/session/start');
+    mac.lose.add(`POST ${START}`);
     await expect(session.start()).resolves.toMatchObject({ ok: true, reconciled: true });
     expect(last()).toBe('recording');
     await session.stop();
@@ -239,41 +328,61 @@ describe('TalkMap live capture protocol', () => {
     expect(last()).toBe('stopped');
   });
 
-  it('keeps warning after a lost Start reply it cannot reconcile, and Stop ends that operation', async () => {
+  it.each([
+    ['a server error after the Mac started', () => json({ ok: false, error: 'internal' }, 500)],
+    ['a success reply that says it failed', (res) => res.json().then(body => json({ ...body, ok: false }))],
+    ['a blank capture ID', (res) => res.json().then(body => json({ ...body, sessionId: '  ' }))],
+  ])('reconciles instead of trusting %s', async (label, reply) => {
+    const mac = new FakeMac();
+    replyFor(mac, (m, path) => path === START, reply);
+    const { session, last } = makeSession(mac);
+    await expect(session.start()).resolves.toMatchObject({ reconciled: true });
+    expect(session.captureId).toBe(mac.active.sessionId);
+    expect(last()).toBe('recording');
+  });
+
+  it('stops the operation when it cannot ask the Mac about it, and keeps warning until that is confirmed', async () => {
     const mac = new FakeMac();
     const { session, warnings, last } = makeSession(mac);
-    mac.lose.add('POST /api/v1/session/start');
-    mac.lose.add('GET /api/v1/session/snapshot');
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => { throw new TypeError('lost'); });
+    mac.drop.add(`POST ${STOP}`);
     await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain' });
+    expect(mac.sent(STOP)).toHaveLength(1);
     expect(mac.active.recording).toBe(true);
     expect(warnings.at(-1)).toMatch(/may be recording/);
-    mac.lose.add('POST /api/v1/session/stop');
-    await session.stop();
-    expect(last()).not.toBe('stopped');
     await session.stop();
     expect(mac.active.recording).toBe(false);
     expect(last()).toBe('stopped');
   });
 
-  it('a Start reply without a capture ID is not a start', async () => {
+  it('never forgets an unconfirmed start: a new Start first stops it, or refuses', async () => {
     const mac = new FakeMac();
-    const real = mac.apply.bind(mac);
-    mac.apply = (method, path, query, body) => {
-      const res = real(method, path, query, body);
-      return path === '/api/v1/session/start' ? json({ ok: true, isRecording: true }) : res;
-    };
-    const { session } = makeSession(mac);
-    // The Mac did start; the reconcile finds this operation and adopts its real ID.
+    const { session, warnings } = makeSession(mac);
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => { throw new TypeError('lost'); });
+    mac.drop.add(`POST ${STOP}`);
+    await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain' });
+    const first = mac.active.sessionId;
+
+    mac.drop.add(`POST ${STOP}`);
+    await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain' });
+    expect(warnings.at(-1)).toMatch(/earlier start/);
+    expect(mac.sent(START)).toHaveLength(1);
+    expect(mac.active).toMatchObject({ sessionId: first, recording: true });
+
     await session.start();
+    expect(mac.active.sessionId).not.toBe(first);
+    expect(mac.media.get(first)).toBeTruthy();
     expect(session.captureId).toBe(mac.active.sessionId);
   });
 
   it('a start cancelled before the Mac runs it can never begin recording', async () => {
     const mac = new FakeMac();
     const { session, last } = makeSession(mac);
-    const release = mac.holdNext('POST /api/v1/session/start');
+    const release = mac.holdNext(`POST ${START}`);
     const pending = session.start();
-    await vi.waitFor(() => expect(mac.sent('/api/v1/session/start')).toHaveLength(1));
+    await vi.waitFor(() => expect(mac.sent(START)).toHaveLength(1));
     session.cancel();
     await flush();
     release();
@@ -281,6 +390,19 @@ describe('TalkMap live capture protocol', () => {
     await flush();
     expect(mac.active).toBeNull();
     expect(last()).toBe('cancelled');
+  });
+
+  it('cancel before any command was sent says nothing was recording and sends no stop', async () => {
+    const mac = new FakeMac();
+    const { session, stages } = makeSession(mac);
+    const release = mac.holdNext('GET /health');
+    const pending = session.start();
+    session.cancel();
+    release();
+    await pending;
+    expect(stages.at(-1).message).toMatch(/Nothing was recording/);
+    expect(mac.sent(STOP)).toHaveLength(0);
+    expect(mac.sent(START)).toHaveLength(0);
   });
 
   it('cancel while recording warns until the Mac confirms, and never stops another capture', async () => {
@@ -297,39 +419,71 @@ describe('TalkMap live capture protocol', () => {
     const lost = new FakeMac();
     const second = makeSession(lost);
     await second.session.start();
-    lost.lose.add('POST /api/v1/session/stop');
+    lost.lose.add(`POST ${STOP}`);
     second.session.cancel();
     await vi.waitFor(() => expect(second.warnings.at(-1)).toMatch(/may still be recording/));
     expect(warnings).toEqual([]);
   });
 
-  it('refuses media that does not name this capture', async () => {
+  it('an operation cancel is not confirmed by another capture running, or by a failed receipt', async () => {
+    for (const reply of [
+      json({ ok: false, error: 'capture_mismatch', activeSessionId: 'other-9' }, 409),
+      json({ ok: false, operationId: 'X', isRecording: false }),
+    ]) {
+      const mac = new FakeMac();
+      const { session, warnings } = makeSession(mac);
+      const release = mac.holdNext(`POST ${START}`);
+      const pending = session.start();
+      await vi.waitFor(() => expect(mac.sent(START)).toHaveLength(1));
+      replyFor(mac, (m, path) => path === STOP, (res, body) => (reply.status === 409 ? reply.clone() : json({ ok: false, operationId: body.operationId, isRecording: false })));
+      session.cancel();
+      release();
+      await pending;
+      await vi.waitFor(() => expect(warnings.at(-1)).toMatch(/may still be recording/));
+    }
+  });
+
+  it('a late confirmation of an old cancel does not overwrite a newer recording', async () => {
     const mac = new FakeMac();
-    const real = mac.apply.bind(mac);
-    mac.apply = (method, path, query, body) => {
-      const res = real(method, path, query, body);
-      if (path === '/api/v1/session/audio' || path.includes('remote-slices')) {
-        return new Response('someone else', { status: 200, headers: { [CAPTURE_HEADER]: 'other' } });
-      }
-      return res;
-    };
-    mac.m5 = vi.fn(async () => json({ segments: [] }));
-    const { session, audios, warnings, last } = makeSession(mac, { m5Url: M5_STT, m5Token: 'm5-tok' });
+    const { session, last } = makeSession(mac);
     await session.start();
-    mac.media.get(session.captureId).slices.push('slice');
-    await session._pollOnce();
-    await session.stop();
-    expect(mac.m5).not.toHaveBeenCalled();
-    expect(audios).toHaveLength(0);
-    expect(warnings.at(-1)).toMatch(/did not return the audio/);
-    expect(last()).toBe('stopped');
+    const release = mac.delayReply(`POST ${STOP}`);
+    session.cancel();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    await session.start();
+    expect(last()).toBe('recording');
+    release();
+    await flush(); await flush();
+    expect(last()).toBe('recording');
+  });
+
+  it('refuses media that does not name this capture or is not a whole WAV file', async () => {
+    for (const bad of [
+      () => new Response(wav('someone else'), { status: 200, headers: { [CAPTURE_HEADER]: 'other' } }),
+      (id) => new Response(wav('partial'), { status: 206, headers: { [CAPTURE_HEADER]: id } }),
+      (id) => new Response('{"ok":false,"error":"busy"}', { status: 200, headers: { [CAPTURE_HEADER]: id } }),
+      (id) => new Response(wav('truncated').slice(0, 46), { status: 200, headers: { [CAPTURE_HEADER]: id } }),
+    ]) {
+      const mac = new FakeMac();
+      replyFor(mac, (m, path) => /\/(audio|remote-slices\/\d+)$/.test(path), () => bad(mac.active.sessionId));
+      mac.m5 = vi.fn(async () => json({ segments: [] }));
+      const { session, audios, warnings, last } = makeSession(mac, { m5Url: M5_STT, m5Token: 'm5-tok' });
+      await session.start();
+      mac.media.get(session.captureId).slices.push(wav('slice'));
+      await session._pollOnce();
+      await session.stop();
+      expect(mac.m5).not.toHaveBeenCalled();
+      expect(audios).toHaveLength(0);
+      expect(warnings.at(-1)).toMatch(/did not return the audio/);
+      expect(last()).toBe('stopped');
+    }
   });
 
   it('marks the archive incomplete when an earlier part\'s audio is missing', async () => {
     const mac = new FakeMac();
     const { session, audios } = makeSession(mac);
     await session.start();
-    mac.lose.add('GET /api/v1/session/audio');
+    mac.lose.add(`GET ${BASE}/sessions/${session.captureId}/audio`);
     await session.pause();
     expect(session.state).toBe('paused');
     await session.resume();
@@ -338,17 +492,20 @@ describe('TalkMap live capture protocol', () => {
     expect(audios.at(-1).segments).toHaveLength(1);
   });
 
-  it('keeps TalkMap\'s Remote words where diarization failed and replaces them where it succeeded', async () => {
+  it('keeps TalkMap\'s Remote words where diarization failed or found no speech, and replaces them where it succeeded', async () => {
     const mac = new FakeMac();
     let calls = 0;
-    mac.m5 = vi.fn(async () => (++calls === 1
-      ? json({ segments: [{ text: 'diarized one', speaker: 'SPEAKER_00', start: 0.1, end: 1 }] })
-      : json({ ok: false }, 503)));
+    mac.m5 = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return json({ segments: [{ text: 'diarized one', speaker: 'SPEAKER_00', start: 0.1, end: 1 }] });
+      if (calls % 2 === 0) return json({ segments: [] });
+      return json({ segments: [{ text: '   ' }] });
+    });
     const transcripts = [];
     const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
     await session.start();
     const media = mac.media.get(session.captureId);
-    media.slices.push('slice-0', 'slice-1');
+    media.slices.push(wav('slice-0'), wav('slice-1'));
     media.finalTokens = [
       { text: 'raw one', speaker: 'Remote', startMs: 1000, endMs: 2000 },
       { text: 'raw two', speaker: 'Remote', startMs: 7000, endMs: 8000 },
@@ -358,14 +515,134 @@ describe('TalkMap live capture protocol', () => {
     expect(transcripts.at(-1)).toContain('diarized one');
     expect(transcripts.at(-1)).not.toContain('raw one');
     expect(transcripts.at(-1)).toContain('raw two');
+    expect(mac.log.filter(e => e.path === 'M5').every(e => e.auth === undefined)).toBe(true);
     await session.stop();
+  });
+
+  it('sends the M5 token and hands on voice samples only for speakers it heard', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({
+      segments: [{ text: 'hi', speaker: 'SPEAKER_00', start: 0, end: 1 }],
+      voice_samples: [{ speaker: 'SPEAKER_00', start: 0, end: 1 }, { speaker: 'SPEAKER_07', start: 2, end: 3 }],
+    }));
+    const samples = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, m5Token: 'm5-tok', onVoiceSamples: value => samples.push(...value) });
+    await session.start();
+    mac.media.get(session.captureId).slices.push(wav('slice-0'));
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(mac.log.find(e => e.path === 'M5').auth).toBe('Bearer m5-tok');
+    expect(samples.every(sample => sample.speaker === 'Remote: SPEAKER_00')).toBe(true);
+    await session.stop();
+  });
+
+  it('does not repeat diarized speech after Resume, and places the second part after the first', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'diarized', speaker: 'SPEAKER_00', start: 0.1, end: 1 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value) });
+    await session.start();
+    mac.media.get(session.captureId).slices.push(wav('slice-0'));
+    await session._pollOnce();
+    await session.diarizeQueue;
+    await session.pause();
+    await session.resume();
+    await session._pollOnce();
+    const final = transcripts.at(-1);
+    expect(final.finalTokens.filter(t => t.text === 'diarized')).toHaveLength(1);
+    const hellos = final.finalTokens.filter(t => t.text === 'hello');
+    expect(hellos).toHaveLength(2);
+    expect(hellos[1].startMs).toBeGreaterThanOrEqual(hellos[0].endMs);
+    await session.stop();
+  });
+
+  it('starts a new conversation clean after Stop', async () => {
+    const mac = new FakeMac();
+    const transcripts = [];
+    const { session, audios } = makeSession(mac, { onTranscript: value => transcripts.push(value) });
+    await session.start();
+    await session.stop();
+    await session.start();
+    expect(transcripts.at(-1).finalTokens.filter(t => t.text === 'hello')).toHaveLength(1);
+    await session.stop();
+    expect(audios.at(-1).segments).toHaveLength(1);
+    expect(audios.at(-1).number).toBe(1);
+  });
+
+  it('a queued slice job for one capture never reads another capture\'s slice', async () => {
+    const mac = new FakeMac();
+    let gate;
+    mac.m5 = vi.fn(() => new Promise(resolve => { gate = () => resolve(json({ segments: [{ text: 'late', start: 0, end: 1 }] })); }));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    const first = session.captureId;
+    mac.media.get(first).slices.push(wav('a0'), wav('a1'));
+    await session._pollOnce();
+    await vi.waitFor(() => expect(mac.m5).toHaveBeenCalledTimes(1));
+    const oldQueue = session.diarizeQueue;
+    session.cancel();
+    await vi.waitFor(() => expect(mac.active.recording).toBe(false));
+    await session.start();
+    const second = session.captureId;
+    mac.media.get(second).slices.push(wav('b0'), wav('b1'));
+    gate();
+    await oldQueue;
+    const sliceReads = mac.log.filter(e => e.path.includes('/remote-slices/')).map(e => e.path);
+    expect(sliceReads).toEqual([`${BASE}/sessions/${first}/remote-slices/0`]);
+    expect(session.diarizedRemoteTokens).toEqual([]);
+    mac.m5 = vi.fn(async () => json({ segments: [] }));
+    await session.stop();
+  });
+
+  it('stops polling and warns when the Mac reports another capture or this one stopped, sending nothing', async () => {
+    const mac = new FakeMac();
+    const { session, warnings, last } = makeSession(mac);
+    await session.start();
+    const mine = session.captureId;
+    mac.stopActiveLocally();
+    mac.startOther();
+    await session._pollOnce();
+    expect(warnings.at(-1)).toMatch(/no longer recording this conversation/);
+    expect(session.pollTimer).toBeNull();
+    expect(mac.sent(STOP)).toHaveLength(0);
+    await session.stop();
+    expect(last()).toBe('stopped');
+    expect(mac.sent(STOP)[0].body).toEqual({ sessionId: mine });
+  });
+
+  it('ignores a snapshot that names a different capture', async () => {
+    const mac = new FakeMac();
+    const transcripts = [];
+    const { session } = makeSession(mac, { onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    replyFor(mac, (m, path) => path.endsWith('/snapshot'), () => json({ sessionId: 'cap-99', isRecording: true, finalTokens: [{ text: 'not mine', speaker: 'Me', startMs: 0, endMs: 1 }] }));
+    await session._pollOnce();
+    expect(transcripts.join(' ')).not.toContain('not mine');
+    await session.stop();
+  });
+
+  it('cancel during finalizing exports nothing and asks the Mac only about this capture', async () => {
+    const mac = new FakeMac();
+    const { session, audios, last } = makeSession(mac);
+    await session.start();
+    const mine = session.captureId;
+    const release = mac.delayReply(`POST ${STOP}`);
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    session.cancel();
+    release();
+    await stopping;
+    await flush();
+    expect(audios).toHaveLength(0);
+    expect(last()).toBe('cancelled');
+    expect(mac.sent(STOP).every(e => e.body.sessionId === mine)).toBe(true);
   });
 
   it('completes the archive once if Stop supersedes a pending pause', async () => {
     const mac = new FakeMac();
     const { session, audios, last } = makeSession(mac);
     await session.start();
-    const release = mac.holdNext('POST /api/v1/session/stop');
+    const release = mac.holdNext(`POST ${STOP}`);
     const pending = session.pause();
     await session.stop();
     release();
