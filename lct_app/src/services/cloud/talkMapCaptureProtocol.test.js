@@ -1677,6 +1677,74 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 18.
+  const dripping = (res, { gapMs, chunks }) => {
+    let bytes;
+    let i = 0;
+    let size = 1;
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (!bytes) { bytes = new Uint8Array(await res.arrayBuffer()); size = Math.ceil(bytes.length / chunks); }
+        await new Promise(resolve => setTimeout(resolve, gapMs));
+        if (i >= bytes.length) { controller.close(); return; }
+        controller.enqueue(bytes.slice(i, i + size));
+        i += size;
+      },
+    });
+    return new Response(body, { status: res.status, headers: res.headers });
+  };
+
+  it('a large final Stop snapshot that keeps arriving is accepted past the request deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session } = makeSession(mac);
+      const real = mac.fetch;
+      session.fetchImpl = async (url, init = {}) => {
+        const res = await real(url, init);
+        return new URL(url).pathname === STOP && init.method === 'POST' ? dripping(res, { gapMs: 2000, chunks: 8 }) : res; // ~18 s in all
+      };
+      await session.start();
+      const stopping = session.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await stopping;
+      // The Stop was accepted, so the page went on to fetch the recording.
+      expect(session.state).toBe('stopped');
+      expect(mac.log.some(entry => entry.path.endsWith('/audio'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a several-word token crossing a slice boundary keeps both slices', async () => {
+    const out = await diarizeWith([
+      [{ text: 'go', speaker: 'S', start: 5.5, end: 6.0 }],
+      [{ text: 'home', speaker: 'S', start: 0.0, end: 0.5 }],
+    ], [
+      { text: 'go home', speaker: 'Remote', startMs: 5500, endMs: 6500 },
+    ]);
+    expect(out.finalText.match(/go/g)).toHaveLength(1);
+    expect(out.finalText).toMatch(/go home/);
+  });
+
+  it('a double-hyphen phrase is not treated as one word', async () => {
+    const out = await diarizeWith([[{ text: 'yes', speaker: 'S', start: 1.0, end: 1.2 }]], [
+      { text: 'yes--no', speaker: 'Remote', startMs: 1000, endMs: 1300 },
+    ]);
+    expect(out.finalText).toContain('yes--no');
+  });
+
+  it('a refused token while polling is reported once, and the capture stays stoppable', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    replyFor(mac, (m, path) => m === 'GET' && path.endsWith('/snapshot'), () => json({ ok: false, error: 'unauthorized' }, 401));
+    await session._pollOnce();
+    await session._pollOnce();
+    expect(warnings.filter(w => /refused this page's access token/.test(w))).toHaveLength(1);
+    expect(session.captureId).toBeTruthy();
+  });
+
   // Round 17.
   it('Stop after a Resume that ended in error, then Start: the stopped conversation finishes first', async () => {
     const mac = new FakeMac();

@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of e6645aa4 (round 18)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head e6645aa468a292d99d51c9af4bd0dfc185eaa532 · packet sha256 bf1da96c217c13472ec67e21502072be10e0aefe5fc71fe33e32ab2f9f652b3b · verdict FINDINGS · 2026-12-22
+Fixes: every JSON body (the final Stop snapshot of a long conversation included) is read on a
+stall deadline that restarts per chunk; the archive is kept by the browser (body tee: one
+branch becomes the Blob, the other only counts chunks) instead of in a JS array; a kept word
+crossing a slice boundary keeps every slice it touches; the one-word allowance admits
+apostrophes only (not hyphens); a 401/403 while polling warns once. 4 new tests, each failing
+on e6645aa4. Open, needs TalkMap: an abandoned page's accepted recording (contract note proposes
+a renewable lease); the emergency-Stop vs pending-Start race.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 65f52486 (round 17)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 65f524864b1b986b5ee10a2e192ace6ed8f15f8c · packet sha256 a9959fa5ce69ce5ba152d501b8f149eeb2526383fcc25fa93682b1dd7695480a · verdict FINDINGS · 2026-12-22

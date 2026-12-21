@@ -30,7 +30,7 @@ const REPLACE_SLACK_MS = 250;
 // How far a TalkMap word may stick out of the M5 span that covers it.
 const COVER_SLACK_MS = 100;
 // One word in a script that separates words with spaces; any other token must be fully covered.
-const ONE_WORD = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}'’-]+$/u;
+const ONE_WORD = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]+(?:['’][\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]+)*$/u;
 // A batch of slice jobs: aborting it stops them; `running` holds slices whose attempt is counted.
 const newJobs = () => Object.assign(new AbortController(), { running: new Set() });
 const MAX_SLICES = 2400; // four hours of six-second slices
@@ -43,6 +43,7 @@ export const OUTDATED_TALKMAP_MESSAGE = 'This TalkMap version cannot tie Stop to
 const UNCERTAIN_START_MESSAGE = 'TalkMap did not confirm the start. Checking what the Mac is doing…';
 const STOP_UNCONFIRMED_MESSAGE = 'TalkMap may still be recording. Check the Mac and stop capture there if needed.';
 const CANCEL_PENDING_MESSAGE = 'Cancelled here. Waiting for the Mac to confirm capture is off; check the Mac if this does not clear.';
+const POLL_REFUSED_MESSAGE = 'TalkMap refused this page\'s access token, so it can no longer check whether this conversation is still recording. Reconnect TalkMap, then press Stop to save it.';
 const EARLIER_START_MESSAGE = 'TalkMap may still be recording from an earlier start on this page. Stop capture on the Mac, then try again.';
 const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
 // Live capture routes (capture_id_v1). They are new paths on purpose: a TalkMap that predates the
@@ -202,24 +203,45 @@ async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIME
   }
 }
 
-// Reads JSON inside the request deadline. `data` is null for a non-2xx status or an unreadable body.
-const readJson = async res => ({ res, data: res.ok ? await res.json().catch(() => null) : null });
-// Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
-const readAnyJson = async res => ({ res, data: await res.json().catch(() => null) });
-const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
-// Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
-const readBlobWithProgress = async (res, progress) => {
-  if (!res.ok) return { res, blob: null };
-  const reader = res.body?.getReader?.();
-  if (!reader) return { res, blob: await res.blob() };
-  const chunks = [];
+// Reads a body as text, reporting progress per chunk so a large reply that keeps arriving (a
+// long conversation's final snapshot) keeps its deadline alive.
+const readText = async (res, progress) => {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
+    text += decoder.decode(value, { stream: true });
     progress?.();
   }
-  return { res, blob: new Blob(chunks, { type: res.headers?.get?.('content-type') || 'audio/wav' }) };
+  return text + decoder.decode();
+};
+const parseJson = text => { try { return JSON.parse(text); } catch { return null; } };
+const bodyJson = (res, progress) => (res.body?.getReader
+  ? readText(res, progress).then(parseJson, () => null)
+  : Promise.resolve().then(() => res.json()).catch(() => null));
+// Reads JSON within the stall deadline. `data` is null for a non-2xx status or an unreadable body.
+const readJson = async (res, progress) => ({ res, data: res.ok ? await bodyJson(res, progress) : null });
+// Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
+const readAnyJson = async (res, progress) => ({ res, data: await bodyJson(res, progress) });
+const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
+// Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
+// The browser keeps the body (it may spill to disk); a second branch only counts the chunks.
+const readBlobWithProgress = async (res, progress) => {
+  if (!res.ok) return { res, blob: null };
+  if (typeof res.body?.tee !== 'function') return { res, blob: await res.blob() };
+  const [kept, counted] = res.body.tee();
+  const counting = (async () => {
+    const reader = counted.getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) return;
+      progress?.();
+    }
+  })();
+  const [blob] = await Promise.all([new Response(kept, { headers: res.headers }).blob(), counting]);
+  return { res, blob };
 };
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // TalkMap sanitizes IDs and may change their case, so compare case-insensitively.
@@ -786,7 +808,11 @@ export class TalkMapLocalLiveSession {
       const middle = (start + end) / 2;
       const slack = ONE_WORD.test(tokenText(t.text).trim()) ? COVER_SLACK_MS : 0;
       if (slice && !(t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
-        && start >= from - slack && end <= to + slack))) slice.ok = false;
+        && start >= from - slack && end <= to + slack))) {
+        slice.ok = false;
+        // A kept word that crosses into a neighbouring slice keeps that slice TalkMap's too.
+        if (timed) for (const other of sorted) if (other.from < end && other.to > start) other.ok = false;
+      }
       return { t, key, slice: t.speaker === 'Remote' ? slice : null };
     });
     // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
@@ -1093,6 +1119,13 @@ export class TalkMapLocalLiveSession {
       if (epoch !== this.pollEpoch || seq < this.lastAppliedPoll || this.captureId !== captureId) return;
       if (this.state !== 'recording' || this.stopPending || this.stopUnconfirmed) return;
       const gone = TalkMapLocalLiveSession._unknownCapture(res, snap, captureId);
+      if (res.status === 401 || res.status === 403) {
+        // A refused token is not a passing glitch: say the page can no longer see this capture.
+        if (!this.pollRefused) this.onFailure?.({ recoverable: true, message: POLL_REFUSED_MESSAGE });
+        this.pollRefused = true;
+        return;
+      }
+      this.pollRefused = false;
       if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) return;
       // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
       // Once the Mac sends revisions (from the accepted Start on), every snapshot must carry one.

@@ -131,6 +131,12 @@ Mac's own Stop, whose `/health` read lands after it, gets the new epoch and star
 needs the Site to hold an epoch read before the person's click and TalkMap to refuse it after its
 own Stop (the `stopped_on_mac` path already does this for any epoch the Site holds).
 
+Open item (needs TalkMap; not closed by this PR): a page closed or reloaded after TalkMap
+accepted its Start, before the page learned of it, leaves a recording no page tracks. The
+operation's 60 s expiry stops a later Start, not the recording. The Mac's own Stop always ends
+it; a renewable recording lease (TalkMap stops a capture whose page has not polled for N
+minutes) would bound it without a person.
+
 Terms · `captureEpoch`: `/health` lists it beside `capture_id_v1`; it changes (durably) whenever
 the Mac's own Stop control is pressed, which also cancels every ID issued before. A Site that read
 the epoch before that press can get no new start ID. · `operationId`: issued by the Mac for one Start (`POST /api/v2/capture/operations`), valid
@@ -203,7 +209,8 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   the M5's segments for that slice only when every one of them (placed by its middle, or an untimed
   word by the end of the word before it) is timed, has its middle inside one span the M5 heard,
   and lies within that span (give or take 100 ms for a token that is one plain word in a
-  space-separated script; any other token must lie fully inside it). A slice also stays TalkMap's while it holds an
+  space-separated script, apostrophes allowed; any other token must lie fully inside it). A kept
+  word that crosses a slice boundary keeps every slice it touches TalkMap's. A slice also stays TalkMap's while it holds an
   untimed word, a word under a label other than `"Me"`/`"Remote"`, or a word TalkMap has not
   finalized (`partialTokens`). Otherwise TalkMap keeps the whole slice. TalkMap's kept words are never reordered;
   the M5's segments are merged in by time (a tie goes to the TalkMap word). Slice jobs from a
