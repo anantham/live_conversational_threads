@@ -6,6 +6,9 @@
 
 ## 2026-12-17 · Draft #344 release checks and Calendar request
 
+- **Blocks merge (2026-12-21, Codex review of `7eea0761`).** Live capture needs capture-scoped
+  TalkMap endpoints (stop, audio, remote slices) and a Start operation ID before it is safe; see the
+  WORKLOG entry of 2026-12-21 22:45 for the 12 findings and which are client-side.
 - **Review before release (2026-12-21).** TalkMap `POST /api/v1/session/stop` takes no
   session ID, so the Mac cannot refuse a stop aimed at an older capture after another client
   started a new one. #344's client checks the `sessionId` in each reply and never sends a blind

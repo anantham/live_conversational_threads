@@ -1,3 +1,25 @@
+## 2026-12-21 22:45 IST · #344 independent review of the full head: FINDINGS, not mergeable yet
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 · head 7eea0761ab · packet sha256 9d17c3ab5c3a44a006bbaaf97b97c2d22ca8cc1e03386a2b037200289e63aed2 · verdict FINDINGS · 2026-12-21
+
+Packet: `git diff merge-base..7eea0761` without WORKLOG/ISSUES (343,053 bytes), read-only, ephemeral, empty dir.
+First review of the full PR head. 5 blockers, 8 majors, 1 minor. Spot-checked in code: 3, 5, 8, 9 hold.
+- **Needs TalkMap (Mac) protocol work, cannot be fixed in this repo alone:** (1) `/session/stop` and
+  `cancel()` carry no capture ID, so a stop can end another client's capture; (2) a lost Start reply or a
+  cancel during connect can leave the Mac recording with no warning (needs an operation ID and an
+  "outcome unknown" state); (4) `/session/audio` and `/session/remote-slices/{i}` are not capture-scoped,
+  so a draining old session can read, diarize or export a newer capture's audio.
+- **Client-side, fixable here:** (3) Start receipt without `sessionId` disables the identity checks (require
+  it; TalkMap's snapshot always has one); (5) `m5_tailnet` key is not origin-bound like the bridge key, so
+  switching speech host sends host A's key to host B; (6) the recording page caches the bridge URL+token
+  and is not invalidated when pairing changes; (7) a failed audio GET is dropped and a later part is
+  emitted `complete:true`; (8) `fetchWithTimeout` stops guarding before `json()`/`blob()`; (9) `/health`
+  without `authRequired` counts as authenticated, SraVaani `{}` counts as ready; (10) one diarized slice
+  drops every bridge `Remote` token, so a later failed slice loses text; (11) library PATCH/DELETE/list
+  turn failures into success or an empty library; (12) export does not validate the UUID before the POST.
+- Tests (13, 14): lifecycle tests do not model the Mac applying a late stop; some names overclaim.
+- Not merged. Full review kept outside the repo (local `tmp/reviews/`).
+
 ## 2026-12-21 22:10 IST · #344 final integration: Mac stop confirmation from #339, merge main
 
 High risk (live capture stop and consent: the UI must not say the Mac microphone is off when it may not be).
