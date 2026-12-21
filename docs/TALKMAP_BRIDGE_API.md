@@ -103,6 +103,52 @@ The bridge offers no Calendar event lookup for the web recorder. A Google
 login to the Site does not authorize Calendar access. Separate Mac recording
 instructions are in the [setup guide](IPAD_SETUP.md).
 
+## Live capture (`capture_id_v1`)
+
+Status · Required by the Site since 21 December 2026 (#344). **Not yet in TalkMap**: until a
+TalkMap build lists `capture_id_v1`, the Site refuses live capture through the Mac with
+"Update TalkMap" and sends no capture command. The library, export, maps and speech routes
+above are unaffected. This section is the contract for the TalkMap change.
+
+Why: one Mac capture can be driven by several browsers. Without an ID on each command, a Stop
+from an old page could end a newer capture, a lost Start reply could leave the Mac recording
+with no warning, and an old page could read a newer capture's audio.
+
+Terms · `sessionId` names one capture (TalkMap's existing snapshot ID). `operationId` is a UUID
+the browser makes for each Start.
+
+| Request | Body / query | TalkMap must |
+|---|---|---|
+| `GET /health` | | Add `"capture_id_v1"` to `capabilities` only when everything below holds. |
+| `POST /api/v1/session/start` | `{"mode":"meeting"\|"in_person","operationId":"<uuid>"}` | 200 with the snapshot, including `sessionId` (non-empty), `operationId` (echoed) and `isRecording: true`. 409 `{"ok":false,"error":"capture_active","sessionId":…}` if any capture is recording: never replace a running capture. 409 `{"ok":false,"error":"operation_cancelled"}` if that `operationId` was stopped before Start ran. |
+| `POST /api/v1/session/stop` | `{"sessionId":"<id>"}` | Stop only that capture. If another capture is recording, change nothing and answer 409 `{"ok":false,"error":"capture_mismatch","activeSessionId":…}`. Repeating a stop for a capture already off answers 200 with `sessionId` and `isRecording: false`. |
+| `POST /api/v1/session/stop` | `{"operationId":"<uuid>"}` | If that operation's capture is recording, stop it and answer its snapshot with `operationId` and `isRecording: false`. If Start has not run yet, remember the operation as cancelled (so a late Start gets 409) and answer `{"ok":true,"operationId":…,"isRecording":false}`. |
+| `GET /api/v1/session/snapshot` | `?sessionId=<id>` | That capture's snapshot (with `sessionId`, `operationId`, `isRecording`), or 409 `capture_mismatch`. Without the query: the current capture's snapshot, including its `operationId` (used after a lost Start reply). |
+| `GET /api/v1/session/audio` | `?sessionId=<id>` | That capture's WAV only, with response header `X-TalkMap-Session-Id: <id>`; 409 if it is not that capture's media. Keep a stopped capture's audio addressable until the next Start. |
+| `GET /api/v1/session/remote-slices/{i}` | `?sessionId=<id>` | Slice `i` of that capture only, with the same header; 409 otherwise. |
+
+CORS: add `X-TalkMap-Session-Id` to `Access-Control-Expose-Headers`, or browsers cannot read it
+and the Site will discard the media. Errors keep the existing `{"ok":false,"error":…}` shape.
+
+What the Site does with it (`lct_app/src/services/cloud/talkMapLocalLiveSession.js`):
+- Pause, Stop and the archive count only after a stop reply for this `sessionId` with
+  `isRecording: false` (or 409 `capture_mismatch`, meaning this capture is no longer the one
+  recording). Otherwise it stays "recording" with "TalkMap may still be recording" and exports
+  nothing; Stop may be pressed again because the Mac applies it only to this capture.
+- A Start with no reply, or one without this `operationId` and a `sessionId`, is reconciled by
+  reading the current snapshot: the capture is adopted only if it reports this `operationId`;
+  otherwise the Site stops the operation by `operationId`. If it cannot tell, it warns that the
+  Mac may be recording and Stop retries the operation stop.
+- Cancel sends one stop scoped to the capture (or, before Start answered, to the operation) and
+  keeps a warning until the Mac confirms.
+- Media without a matching `X-TalkMap-Session-Id` is never transcribed, archived or exported. A
+  part whose audio is missing marks the recording incomplete, which blocks export.
+
+Acceptance for the TalkMap change: two synthetic browser clients; a delayed old Stop arriving after
+a new Start; a lost Start reply; Cancel before Start runs; audio and slice reads after a newer
+capture began. The Site's test double for this contract is
+`lct_app/src/services/cloud/talkMapCaptureProtocol.test.js`.
+
 ## Failure handling and source
 
 400 can mean invalid JSON, an invalid session ID or empty audio. 404 can mean

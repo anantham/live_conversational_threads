@@ -15,7 +15,6 @@ vi.hoisted(() => {
 import {
   DEFAULT_TALKMAP_BRIDGE_URL,
   LOCAL_TALKMAP_BRIDGE_URL,
-  TalkMapLocalLiveSession,
   deleteTalkMapSession,
   fetchTalkMapLlmModels,
   fetchTalkMapSessionAudioBlob,
@@ -127,7 +126,7 @@ describe('TalkMap M5 Tailscale bridge client', () => {
     const res = await probeTalkMapBridge({ url: 'https://attacker.tailEVIL.ts.net:5449', fetchImpl });
     expect(res.status).toBe('invalid_url');
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(await listTalkMapSessions({ url: 'https://attacker.tailEVIL.ts.net:5449', fetchImpl })).toEqual([]);
+    await expect(listTalkMapSessions({ url: 'https://attacker.tailEVIL.ts.net:5449', fetchImpl })).rejects.toMatchObject({ code: 'invalid_url' });
     await expect(saveSessionToTalkMapBridge({ id: 'x' }, { url: 'https://evil.example.com', fetchImpl }))
       .rejects.toMatchObject({ code: 'invalid_url' });
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -150,13 +149,13 @@ describe('TalkMap M5 Tailscale bridge client', () => {
         return Response.json({ ok: true, id: 's-2', title: 'iPad Note', utteranceCount: 3, threadCount: 1, hasAudio: false }, { status: 201 });
       }
       if (url.endsWith('/api/v1/sessions/s-2/audio') && init.method === 'PUT') {
-        return Response.json({ ok: true });
+        return Response.json({ ok: true, id: 's-2', bytes: 2 });
       }
       if (url.endsWith('/api/v1/sessions/s-1') && init.method === 'PATCH') {
         return Response.json({ ok: true, id: 's-1', title: 'Renamed' });
       }
       if (url.endsWith('/api/v1/sessions/s-1') && init.method === 'DELETE') {
-        return Response.json({ ok: true });
+        return Response.json({ ok: true, id: 's-1', trashed: true });
       }
       if (url.endsWith('/api/v1/llm/models')) {
         return Response.json({ ok: true, defaultModel: 'qwen3:14b', models: ['qwen3:14b', { id: 'llama3.3:70b', label: 'Llama 3.3' }] });
@@ -208,357 +207,94 @@ it('never forwards a bridge token to a fallback listener on localhost', async ()
   expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([`${DEFAULT_TALKMAP_BRIDGE_URL}/health`]);
 });
 
-describe('TalkMapLocalLiveSession consolidated capture, diarization, auth, and archive', () => {
-  const M5_STT = 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions';
-  const jsonResponse = (body, status = 200) => ({
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => body,
+
+// Test intent: library and status replies count only when they say so. A failure, a refusal or an
+// unreadable body is never shown as success, an empty library, an authenticated bridge or a ready engine.
+describe('TalkMap replies are validated, not assumed', () => {
+  const opts = fetchImpl => ({ url: DEFAULT_TALKMAP_BRIDGE_URL, token: TOKEN, fetchImpl });
+  const health = body => vi.fn(async () => Response.json({ ok: true, service: 'TalkMap', ...body }));
+
+  it.each([
+    [{}, 'offline'],
+    [{ authRequired: false }, 'offline'],
+    [{ authRequired: false, authenticated: false }, 'token_required'],
+    [{ authRequired: true, authenticated: false }, 'token_required'],
+  ])('does not treat health %j on a tailnet bridge as authenticated', async (body, status) => {
+    const result = await probeTalkMapBridge({ ...opts(health(body)), fallbackToLocal: false });
+    expect(result.status).toBe(status);
+    expect(result.authenticated).not.toBe(true);
   });
 
-  it.each(['stop', 'cancel'])('does not resurrect a pending start after %s', async action => {
-    let finishStart;
-    const calls = [];
-    const fetchImpl = async (url, init = {}) => {
-      calls.push([url, init]);
-      if (url.endsWith('/start')) return new Promise(resolve => { finishStart = resolve; });
-      return jsonResponse({ ok: true });
-    };
-    const stages = [];
-    const session = new TalkMapLocalLiveSession({
-      url: DEFAULT_TALKMAP_BRIDGE_URL,
-      token: TOKEN,
-      m5Url: M5_STT,
-      m5Token: 'm5-tok',
-      fetchImpl,
-      onStage: s => stages.push(s.stage),
-    });
-    const pending = session.start();
-    await session[action]();
-    finishStart(jsonResponse({ ok: true, remoteSliceCount: 1 }));
-    const res = await pending;
-    expect(res).toEqual({ ok: false, cancelled: true });
-    expect(session.state).toBe('cancelled');
-    expect(stages).not.toContain('recording');
-    expect(calls.filter(([url]) => !url.endsWith('/start') && !url.endsWith('/stop'))).toEqual([]);
-    // Only the single /stop sent by cancel(), never a duplicate /stop from the stale start() resolution
-    expect(calls.filter(([url]) => url.endsWith('/stop'))).toHaveLength(1);
-    expect(calls.every(([, init]) => init.redirect === 'error' && init.headers?.Authorization === `Bearer ${TOKEN}`)).toBe(true);
-    expect(session.pollTimer).toBeNull();
-  });
-
-  it('never kills a newer capture when a cancelled prior start() resolves late', async () => {
-    let finishFirstStart;
-    let firstSignal;
-    let startCount = 0;
-    const events = [];
-    const fetchImpl = vi.fn(async (url, init = {}) => {
-      if (url.endsWith('/api/v1/session/start')) {
-        startCount += 1;
-        const n = startCount;
-        events.push(`start-${n}`);
-        if (n === 1) {
-          firstSignal = init.signal;
-          return new Promise(resolve => { finishFirstStart = resolve; });
-        }
-        return jsonResponse({ ok: true, finalTokens: [], partialTokens: [] });
-      }
-      if (url.endsWith('/api/v1/session/stop')) {
-        events.push('stop');
-        return jsonResponse({ ok: true });
-      }
-      return jsonResponse({ ok: true });
-    });
-
-    const sessionA = new TalkMapLocalLiveSession({ url: DEFAULT_TALKMAP_BRIDGE_URL, token: TOKEN, pollMs: 60_000, fetchImpl });
-    const sessionB = new TalkMapLocalLiveSession({ url: DEFAULT_TALKMAP_BRIDGE_URL, token: TOKEN, pollMs: 60_000, fetchImpl });
-
-    const pendingA = sessionA.start();
-    sessionA.cancel();
-    expect(firstSignal?.aborted).toBe(true);
-
-    const resB = await sessionB.start();
-    expect(resB).toEqual({ ok: true });
-    expect(sessionB.state).toBe('recording');
-
-    // Now Session A's late /start resolves after Session B is live:
-    finishFirstStart(jsonResponse({ ok: true, finalTokens: [], partialTokens: [] }));
-    const resA = await pendingA;
-    expect(resA).toEqual({ ok: false, cancelled: true });
-    // Exact event sequence: start-1 -> stop (from A.cancel) -> start-2, with NO stop after start-2!
-    expect(events).toEqual(['start-1', 'stop', 'start-2']);
-    expect(sessionB.state).toBe('recording');
-    sessionB.cancel();
-  });
-
-  it('re-emits archive audio as complete when stop() is called from paused', async () => {
-    const audios = [];
-    const fetchImpl = vi.fn(async url => {
-      if (url.endsWith('/api/v1/session/audio')) {
-        return { ok: true, status: 200, blob: async () => new Blob(['paused-wav'], { type: 'audio/wav' }) };
-      }
-      // TalkMap's /stop replies with its snapshot; isRecording:false confirms capture is off.
-      return jsonResponse({ ok: true, isRecording: !url.endsWith('/stop'), finalTokens: [], partialTokens: [] });
-    });
-    const session = new TalkMapLocalLiveSession({
-      url: LOCAL_TALKMAP_BRIDGE_URL,
-      pollMs: 60_000,
-      fetchImpl,
-      onAudio: a => audios.push(a),
-    });
-    await session.start();
-    await session.pause();
-    expect(audios.at(-1)?.complete).toBe(false);
-    await session.stop();
-    expect(session.state).toBe('stopped');
-    expect(audios.at(-1)?.complete).toBe(true);
-    expect(audios.at(-1)?.segments).toHaveLength(1);
-  });
-
-  it('fails closed without calling fetch when url is omitted even if token is set', async () => {
-    const fetchImpl = vi.fn();
-    const session = new TalkMapLocalLiveSession({ token: TOKEN, fetchImpl });
-    await expect(session.start()).rejects.toMatchObject({ code: 'invalid_url' });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
-  it('sends Bearer auth on start, remote WAV diarization, voice samples, audio archive, and pause/resume offsets', async () => {
-    const stages = [];
-    const transcripts = [];
-    const voiceSamples = [];
-    const audios = [];
-    const metrics = [];
-    const calls = [];
-
-    const fetchImpl = vi.fn(async (url, init = {}) => {
-      calls.push([url, init]);
-      if (url.endsWith('/api/v1/session/start')) {
-        return jsonResponse({
-          ok: true,
-          elapsedMs: 100,
-          remoteSliceCount: 1,
-          finalTokens: [{ text: 'Hello mic', speaker: 'Me', startMs: 100, endMs: 900 }],
-          partialTokens: [],
-        });
-      }
-      if (url.endsWith('/api/v1/session/remote-slices/0')) {
-        return { ok: true, status: 200, blob: async () => new Blob(['wav-bytes'], { type: 'audio/wav' }) };
-      }
-      if (url === M5_STT) {
-        return jsonResponse({
-          segments: [{ text: 'Hi from remote', speaker: 'SPEAKER_01', start: 0.2, end: 1.5 }],
-          speaker_voice_samples: {
-            model_id: 'ecapa-tdnn-192',
-            speakers: {
-              SPEAKER_01: {
-                embedding: Array.from({ length: 192 }, (_, i) => (i === 0 ? 1 : 0)),
-                solo_seconds: 6,
-                cohesion: 0.9,
-              },
-            },
-          },
-        });
-      }
-      if (url.endsWith('/api/v1/session/stop')) {
-        return jsonResponse({
-          ok: true,
-          isRecording: false,
-          elapsedMs: 2000,
-          finalTokens: [{ text: 'Hello mic', speaker: 'Me', startMs: 100, endMs: 900 }],
-          partialTokens: [],
-        });
-      }
-      if (url.endsWith('/api/v1/session/audio')) {
-        return { ok: true, status: 200, blob: async () => new Blob(['mixed-wav'], { type: 'audio/wav' }) };
-      }
-      return jsonResponse({ ok: true });
-    });
-
-    const session = new TalkMapLocalLiveSession({
-      url: DEFAULT_TALKMAP_BRIDGE_URL,
-      token: TOKEN,
-      mode: 'meeting',
-      m5Url: M5_STT,
-      m5Token: 'm5-secret',
-      pollMs: 60_000,
-      fetchImpl,
-      onStage: s => stages.push(s.stage),
-      onTranscript: t => transcripts.push(t),
-      onVoiceSamples: v => voiceSamples.push(v),
-      onAudio: a => audios.push(a),
-      onMetrics: m => metrics.push(m),
-    });
-
-    await session.start();
-    await session.pause();
-    expect(stages).toContain('paused');
-    expect(audios.at(-1)?.complete).toBe(false);
-    expect(audios.at(-1)?.mimeType).toBe('audio/wav');
-    expect(transcripts.at(-1)?.finalTokens.some(t => t.speaker === 'Remote: SPEAKER_01')).toBe(true);
-    expect(voiceSamples.flat().some(s => s.speaker === 'Remote: SPEAKER_01')).toBe(true);
-    expect(metrics.at(-1)?.provider).toBe('talkmap_mac');
-
-    // Every bridge call must include Bearer token and redirect:'error'
-    const bridgeCalls = calls.filter(([url]) => url.startsWith(DEFAULT_TALKMAP_BRIDGE_URL));
-    expect(bridgeCalls.length).toBeGreaterThanOrEqual(4);
-    expect(bridgeCalls.every(([, init]) => init.redirect === 'error' && init.headers?.Authorization === `Bearer ${TOKEN}`)).toBe(true);
-    // M5 diarization call must include m5Token and redirect:'error'
-    const m5Call = calls.find(([url]) => url === M5_STT);
-    expect(m5Call?.[1]?.redirect).toBe('error');
-    expect(m5Call?.[1]?.headers?.Authorization).toBe('Bearer m5-secret');
-
-    await session.resume();
-    await session.stop();
-    expect(stages.at(-1)).toBe('stopped');
-    expect(audios.at(-1)?.complete).toBe(true);
-    expect(audios.at(-1)?.segments).toHaveLength(2);
-  });
-
-  it('fails closed on untrusted non-tailnet m5Url so remote WAV slices and m5Token are never leaked', async () => {
-    const calls = [];
-    const fetchImpl = vi.fn(async (url, init = {}) => {
-      calls.push([url, init]);
-      if (url.endsWith('/api/v1/session/start')) {
-        return jsonResponse({ ok: true, elapsedMs: 100, remoteSliceCount: 1, finalTokens: [], partialTokens: [] });
-      }
-      return jsonResponse({ ok: true });
-    });
-    const session = new TalkMapLocalLiveSession({
-      url: LOCAL_TALKMAP_BRIDGE_URL,
-      m5Url: 'https://evil.example/v1/audio/transcriptions',
-      m5Token: 'never-send-me',
-      pollMs: 60_000,
-      fetchImpl,
-    });
-    await session.start();
-    await session.stop();
-    expect(calls.some(([url]) => url.includes('evil.example') || url.includes('/remote-slices/'))).toBe(false);
-  });
-});
-
-// Test intent: a missing or contradictory stop receipt must not imply that the
-// Mac's microphone is off. Block export, pause and stop until the Mac confirms
-// this capture is off, and never send a blind second /stop that could end a
-// replacement capture. (Ported from #339's 16843181 onto #344's auth bridge.)
-describe('TalkMap capture confirmation', () => {
-  const jsonResponse = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
-  const make = (fetchImpl, extra = {}) => new TalkMapLocalLiveSession({
-    url: LOCAL_TALKMAP_BRIDGE_URL, token: TOKEN, pollMs: 60_000, fetchImpl, ...extra,
-  });
-
-  it.each(['pause', 'stop'])('keeps %s unconfirmed on a lost receipt and permits an explicit retry', async action => {
-    let stops = 0;
-    const stages = [], warnings = [], requests = [];
-    const session = make(async url => {
-      requests.push(url);
-      if (url.endsWith('/start') || url.endsWith('/snapshot')) return jsonResponse({ sessionId: 'test-id', isRecording: true });
-      if (url.endsWith('/stop')) {
-        if (++stops === 1) throw new Error('network unavailable');
-        return jsonResponse({ sessionId: 'test-id', isRecording: false });
-      }
-      return jsonResponse({});
-    }, { onStage: value => stages.push(value.stage), onFailure: value => warnings.push(value.message) });
-    await session.start();
-    await session[action]();
-    expect(stages).not.toContain('paused');
-    expect(stages).not.toContain('stopped');
-    expect(warnings.at(-1)).toMatch(/may still be recording/i);
-    expect(requests.some(url => url.endsWith('/audio'))).toBe(false);
-    await session.stop();
-    expect(stops).toBe(2);
-    expect(stages.at(-1)).toBe('stopped');
+  it('accepts an unauthenticated helper only on loopback, and only when it says so', async () => {
+    const said = await probeTalkMapBridge({ url: LOCAL_TALKMAP_BRIDGE_URL, fetchImpl: health({ authRequired: false, authenticated: false }), fallbackToLocal: false });
+    expect(said.status).toBe('connected');
+    const silent = await probeTalkMapBridge({ url: LOCAL_TALKMAP_BRIDGE_URL, fetchImpl: health({}), fallbackToLocal: false });
+    expect(silent.ok).toBe(false);
   });
 
   it.each([
-    [503, { sessionId: 'test-id', isRecording: false }],
-    [200, { sessionId: 'test-id', isRecording: true }],
-    [200, { sessionId: 'test-id', ok: true }],
-    [200, { isRecording: false, sessionId: 'other' }],
-    [200, { isRecording: false }],
-    [200, { sessionId: 'test-id', ok: false, isRecording: false }],
-  ])('rejects unsafe stop confirmation %i %j', async (status, body) => {
-    const stages = [];
-    const session = make(async url => (url.endsWith('/start')
-      ? jsonResponse({ sessionId: 'test-id', isRecording: true }) : jsonResponse(body, status)),
-    { onStage: value => stages.push(value.stage) });
-    await session.start();
-    await session.pause();
-    expect(stages.at(-1)).toBe('recording');
-    expect(stages).not.toContain('paused');
+    [401, { ok: false }, 'unauthorized'],
+    [503, { ok: false }, 'unreadable'],
+    [200, { ok: true }, 'unreadable'],
+    [200, null, 'unreadable'],
+  ])('reports a library list that failed (%i %j) instead of an empty library', async (status, body, code) => {
+    const fetchImpl = vi.fn(async () => (body ? Response.json(body, { status }) : new Response('<html>', { status })));
+    await expect(listTalkMapSessions(opts(fetchImpl))).rejects.toMatchObject({ code });
   });
 
-  it.each(['same', 'replacement'])('does not repeat a stop for a %s session already off', async sessionId => {
-    const requests = [];
-    const session = make(async url => {
-      requests.push(url);
-      if (url.endsWith('/start')) return jsonResponse({ sessionId: 'same', isRecording: true });
-      if (url.endsWith('/stop')) throw new Error('response lost');
-      return jsonResponse({ sessionId, isRecording: false });
-    });
-    await session.start();
-    await session.stop();
-    await session.stop();
-    expect(requests.filter(url => url.endsWith('/stop'))).toHaveLength(1);
-    expect(requests.some(url => url.endsWith('/audio'))).toBe(sessionId === 'same');
-    expect(session.state).toBe(sessionId === 'same' ? 'stopped' : 'recording');
+  it.each([
+    ['PATCH', { ok: false, error: 'locked' }],
+    ['PATCH', { ok: true, id: 'other' }],
+    ['PATCH', null],
+    ['DELETE', { ok: true, id: 's-1' }],
+    ['DELETE', { ok: false, id: 's-1', trashed: true }],
+    ['DELETE', null],
+  ])('refuses an unconfirmed %s receipt %j', async (method, body) => {
+    const fetchImpl = vi.fn(async () => (body ? Response.json(body) : new Response('not json')));
+    const run = method === 'PATCH'
+      ? renameTalkMapSession('s-1', { title: 'New' }, opts(fetchImpl))
+      : deleteTalkMapSession('s-1', opts(fetchImpl));
+    await expect(run).rejects.toMatchObject({ code: 'unconfirmed' });
   });
 
-  it('ignores duplicate stop and a late reply after cancellation', async () => {
-    let finish;
-    const requests = [];
-    const stages = [];
-    const session = make(async url => {
-      requests.push(url);
-      if (url.endsWith('/stop')) return new Promise(resolve => { finish = resolve; });
-      return jsonResponse({ isRecording: true });
-    }, { onStage: value => stages.push(value) });
-    await session.start();
-    const pending = session.pause();
-    await session.stop();
-    session.cancel();
-    finish(jsonResponse({ isRecording: false }));
-    await pending;
-    expect(session.state).toBe('cancelled');
-    expect(stages.at(-1).message).toMatch(/check the mac/i);
-    expect(requests.filter(url => url.endsWith('/stop'))).toHaveLength(1);
-    expect(requests.some(url => url.endsWith('/audio'))).toBe(false);
+  it.each([
+    [null],
+    [{ ok: true }],
+    [{ ok: true, models: [] }],
+    [{ models: ['qwen3:14b'] }],
+  ])('does not report Ollama available for %j', async body => {
+    const fetchImpl = vi.fn(async () => (body ? Response.json(body) : new Response('nope')));
+    expect((await fetchTalkMapLlmModels(opts(fetchImpl))).ok).toBe(false);
   });
 
-  it('applies only live snapshots for the established capture', async () => {
+  it.each([
+    [{}],
+    [{ ok: true, engines: { sravaani: {} } }],
+    [{ ok: true, engines: { sravaani: { ready: 'yes' } } }],
+  ])('does not report a ready speech engine for %j', async body => {
+    const result = await fetchTalkMapSttStatus(opts(vi.fn(async () => Response.json(body))));
+    expect(result.ok).toBe(false);
+    expect(result.engines.sravaani?.ready ?? false).toBe(false);
+  });
+
+  it('times out a reply whose headers arrive but whose body stalls', async () => {
     vi.useFakeTimers();
     try {
-      const texts = [];
-      const snapshots = [{}, { sessionId: 'other' }, { sessionId: 'same' }];
-      const session = make(async url => {
-        if (url.endsWith('/start')) return jsonResponse({ sessionId: 'same', isRecording: true });
-        if (url.endsWith('/stop')) return jsonResponse({ sessionId: 'same', isRecording: false });
-        return jsonResponse({ ...snapshots.shift(), isRecording: true, finalTokens: [{ text: 'sample' }] });
-      }, { pollMs: 500, onTranscript: value => texts.push(value.finalText) });
-      await session.start();
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(texts).not.toContain('sample');
-      await vi.advanceTimersByTimeAsync(500);
-      expect(texts).toContain('sample');
-      await session.stop();
+      const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }));
+      const pending = listTalkMapSessions({ ...opts(fetchImpl), timeoutMs: 1000 });
+      const outcome = expect(pending).rejects.toMatchObject({ code: 'aborted' });
+      await vi.advanceTimersByTimeAsync(1001);
+      await outcome;
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('completes the archive once if Stop supersedes a pending pause', async () => {
-    let finish;
-    const archived = [];
-    const session = make(async url => {
-      if (url.endsWith('/stop')) return new Promise(resolve => { finish = resolve; });
-      if (url.endsWith('/audio')) return { ok: true, status: 200, blob: async () => new Blob(['fixture']) };
-      return jsonResponse({ isRecording: true });
-    }, { onAudio: value => archived.push(value.complete) });
-    await session.start();
-    const pending = session.pause();
-    await session.stop();
-    finish(jsonResponse({ isRecording: false }));
-    await pending;
-    expect(session.state).toBe('stopped');
-    expect(archived).toEqual([true]);
+  it('lets the caller cancel a stalled body read', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }));
+    const pending = renameTalkMapSession('s-1', 'New', { ...opts(fetchImpl), signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'aborted' });
   });
 });
