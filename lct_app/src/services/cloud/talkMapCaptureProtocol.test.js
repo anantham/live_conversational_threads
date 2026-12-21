@@ -1421,6 +1421,93 @@ describe('TalkMap live capture protocol', () => {
     expect(audios.at(-1)).toMatchObject({ complete: false, missingParts: [2] });
   });
 
+  // Round 8.
+  it('a second Stop while a Resume is being stopped waits for the Mac to confirm', async () => {
+    const mac = new FakeMac();
+    const { session, audios, last } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    const releaseStart = mac.delayReply(`POST ${START}`);
+    const resuming = session.resume().catch(() => {});
+    await vi.waitFor(() => expect(mac.active?.recording).toBe(true));
+    const releaseStop = mac.holdNext(`POST ${STOP}`);
+    await session.stop();
+    await session.stop();
+    expect(last()).not.toBe('stopped');
+    releaseStop();
+    releaseStart();
+    await resuming;
+    await vi.waitFor(() => expect(last()).toBe('stopped'));
+    expect(mac.active.recording).toBe(false);
+    expect(audios.at(-1)).toMatchObject({ complete: false, missingParts: [2] });
+  });
+
+  it('Stop during a Resume finishes a conversation whose earlier audio was not saved', async () => {
+    const mac = new FakeMac();
+    replyFor(mac, (m, path) => path.endsWith('/audio'), () => json({ ok: false }, 503));
+    const { session, last, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    expect(audios).toHaveLength(0);
+    const release = mac.holdNext('GET /health');
+    const resuming = session.resume().catch(() => {});
+    await vi.waitFor(() => expect(session.state).toBe('connecting'));
+    await session.stop();
+    release();
+    await resuming;
+    await vi.waitFor(() => expect(last()).toBe('stopped'));
+  });
+
+  it('a replayed Start refused after its capture ended is reconciled as possibly recorded', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    const real = mac.apply.bind(mac);
+    mac.apply = (method, path, body) => {
+      if (path !== START) return real(method, path, body);
+      real(method, path, body); // the Mac records, then stops on its own and the reply is a replay refusal
+      mac.stopActiveLocally();
+      return json({ ok: false, error: 'operation_cancelled' }, 409);
+    };
+    await expect(session.resume()).rejects.toMatchObject({ code: 'stopped_after_uncertain_start' });
+    mac.apply = real;
+    await session.stop();
+    expect(audios.at(-1)).toMatchObject({ complete: false, missingParts: [2] });
+  });
+
+  it('keeps an untimed word in its spoken place when diarization reorders by time', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'them', speaker: 'SPEAKER_00', start: 0.1, end: 0.4 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [
+      { text: 'I', speaker: 'Me', startMs: 1000, endMs: 1100 },
+      { text: ' didn\'t', speaker: 'Me', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Me', startMs: 1500, endMs: 1600 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toMatch(/I\s+didn't\s+agree/);
+    await session.stop();
+  });
+
+  it('a recovery Stop for a Start this page never received does not claim a saved conversation', async () => {
+    const mac = new FakeMac();
+    const { session, stages } = makeSession(mac);
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    let stops = 0;
+    replyFor(mac, (m, path) => path === STOP, res => (++stops === 1 ? json({ ok: false, error: 'busy' }, 503) : res));
+    await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain' });
+    await session.stop();
+    expect(stages.at(-1).message).not.toMatch(/Conversation complete/);
+    expect(mac.active.recording).toBe(false);
+  });
+
   it('refuses a capture epoch that is not a string ID', async () => {
     const mac = new FakeMac();
     replyFor(mac, (m, path) => path === '/health', async res => json({ ...(await res.json()), captureEpoch: [1] }));

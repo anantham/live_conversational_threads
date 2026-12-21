@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 54b816a0 (round 8)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 54b816a0f0395ba91f97779bfee41f8cadc83cc7 · packet sha256 0900e093e1aac43f6ad36558bb6cb34e04f043d7278500a98f52242095cc0e75 · verdict FINDINGS · 2026-12-22
+Fixes: a second Stop while a Resume is being stopped waits for the Mac; Stop during a Resume
+finishes any open conversation with recorded parts (also when its audio was not saved); an
+`operation_cancelled` Start refusal is reconciled, since a replay of a Start that recorded and
+stopped gets it too; untimed words keep their spoken place when diarization sorts by time; a
+recovery Stop for a Start the page never received no longer says the conversation was saved; a
+slice job cut short anywhere by suspension gives back its attempt. Contract: terminal snapshots
+have every word final and no partial tokens.
+
 ## 2026-12-22 · #344 fixes for the Codex review of c3a5937e (round 7)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head c3a5937e1402a2157f5220e32072cea2e325ea0e · packet sha256 c4b5abc68833fee28a4424e1c7bb43e46575c99acaca4cac8c2bcc5b358190c5 · verdict FINDINGS · 2026-12-22

@@ -50,7 +50,6 @@ const timeOf = value => (typeof value === 'number' && Number.isFinite(value) ? v
 const shiftTime = (value, offset) => (Number.isFinite(timeOf(value)) ? value + offset : null);
 const tokenText = value => (typeof value === 'string' ? value : '');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
-const START_REFUSALS = new Set(['capture_active', 'operation_cancelled']);
 
 async function blobBytes(blob, count) {
   const part = blob.slice(0, count);
@@ -726,10 +725,16 @@ export class TalkMapLocalLiveSession {
 
     let currentSegmentFinal;
     if (hasDiarizedRemote) {
+      // An untimed word keeps its place after the word before it (sort is stable).
+      let carried = 0;
+      const keyed = bridgeFinal.filter(t => t.text !== '\n' && t.text.trim().length > 0).map(t => {
+        if (Number.isFinite(t.startMs)) carried = t.startMs;
+        return { t, key: carried };
+      });
       const spokenOnly = [
-        ...bridgeFinal.filter(t => t.text !== '\n' && t.text.trim().length > 0),
-        ...this.diarizedRemoteTokens,
-      ].sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
+        ...keyed,
+        ...this.diarizedRemoteTokens.map(t => ({ t, key: Number.isFinite(t.startMs) ? t.startMs : 0 })),
+      ].sort((a, b) => a.key - b.key).map(entry => entry.t);
       currentSegmentFinal = [];
       for (let i = 0; i < spokenOnly.length; i += 1) {
         if (i > 0) currentSegmentFinal.push({ text: '\n', speaker: null, startMs: null, endMs: null });
@@ -900,10 +905,13 @@ export class TalkMapLocalLiveSession {
       this.diarizedDone.add(index);
       if (this.lastBridgeSnapshot) this._emitTranscriptIfChanged(this.lastBridgeSnapshot);
     } catch {
-      // A job aborted by suspension did not really try, so Stop may queue it again.
-      if (jobs.signal.aborted) this.sliceAttempts.set(index, Math.max(0, (this.sliceAttempts.get(index) || 1) - 1));
       // TalkMap's own Remote words stay for this range; the next snapshot may retry the slice.
       if (current()) this.diarizedSliceIndices.delete(index);
+    } finally {
+      // A job cut short by suspension did not really try, so Stop may queue it again.
+      if (jobs.signal.aborted && !this.diarizedDone.has(index)) {
+        this.sliceAttempts.set(index, Math.max(0, (this.sliceAttempts.get(index) || 1) - 1));
+      }
     }
   }
 
@@ -1138,13 +1146,15 @@ export class TalkMapLocalLiveSession {
       this._beginRecording(payload);
       return { ok: true };
     }
+    // `operation_cancelled` can also answer a replay of a Start that recorded and has since stopped,
+    // so it is reconciled (operation Stop says whether it ever recorded).
     // Only replies that guarantee nothing started end here: a documented refusal, a rejected
     // request or token, or a route this TalkMap does not have, and none of them may also claim
     // this operation is recording. Anything else is reconciled.
     const claimsRecording = isObject(payload) && (payload.ok === true || payload.isRecording === true
       || payload.operationId === operationId);
     const refusal = res && !claimsRecording && (
-      (res.status === 409 && payload?.ok === false && START_REFUSALS.has(payload.error))
+      (res.status === 409 && payload?.ok === false && payload.error === 'capture_active')
       || [400, 401, 403, 404].includes(res.status));
     if (refusal) {
       this.unresolved = null;
@@ -1381,7 +1391,7 @@ export class TalkMapLocalLiveSession {
     }
     if (this.state === 'connecting') {
       // Stop during a Resume ends the conversation with the parts already saved; otherwise it cancels.
-      if (this.conversationOpen && this.audioSegments.length) this.cancel({ finish: true });
+      if (this.conversationOpen && this.segmentNumber > 0) this.cancel({ finish: true });
       else this.cancel();
       return;
     }
@@ -1405,6 +1415,11 @@ export class TalkMapLocalLiveSession {
       }
       if (from === 'cancelled') {
         this._emitStage('cancelled', 'TalkMap capture cancelled. The Mac confirmed capture is off.');
+        return;
+      }
+      if (!this.conversationOpen) {
+        // A Start that never reached this page: nothing of it was saved here.
+        this._emitStage('stopped', 'TalkMap confirmed capture is off. Nothing from that attempt was saved on this page; the Mac may still have it.');
         return;
       }
       // Ending a conversation whose last Resume failed: publish the archive with its missing part.
@@ -1437,7 +1452,13 @@ export class TalkMapLocalLiveSession {
     this._emitStage('finalizing', 'Stopping…');
     if (pending) {
       this.unresolved = pending;
-      const off = await this._settleUnresolved();
+      this.stopPending = true; // a second Stop waits for this one
+      let off = false;
+      try {
+        off = await this._settleUnresolved();
+      } finally {
+        this.stopPending = false;
+      }
       if (this.generation !== generation) return;
       if (!off && this.unresolved) {
         this._emitStage('error', STOP_UNCONFIRMED_MESSAGE);
