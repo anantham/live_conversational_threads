@@ -1,3 +1,26 @@
+## 2026-12-22 · #344 fixes for the Codex review of 4bd90130 (round 2)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 4bd901302687e4f55f8c9e3aa4cab0d8d05ccf59 · packet sha256 e510897bca13114ef240cf777a578e6083c69be3cdd21f46bfcb4bc5089c9f3f · verdict FINDINGS · 2026-12-22
+(5 blockers, 7 majors; credential binding, body timeouts and UUID export confirmed fixed.) Fixes:
+- Capture routes moved to `/api/v2/capture/...` so an older TalkMap answers 404 rather than running
+  an unscoped stop; 404 on Start = not started ("Update TalkMap"). Contract rewritten in
+  `docs/TALKMAP_BRIDGE_API.md` (operation lookup, single-use operation IDs, retention, ID format).
+- An unconfirmed start or cancel is kept as `unresolved` and stopped before any new Start (or the
+  Start is refused). Start replies need `ok` not false and a valid ID; only 400/401/403/404 and the
+  two documented 409s count as refusals, everything else is reconciled through
+  `GET /operations/{id}`, and the operation is always stopped unless adopted.
+- Receipts: one session-stop and one operation-stop validator; `capture_mismatch` needs a different
+  `activeSessionId` and never confirms an operation cancel. Cancel and late replies are bound to a
+  generation, so an old confirmation cannot overwrite a newer recording.
+- Per-capture state resets each Start (no duplicated diarized words after Resume); a new
+  conversation after Stop starts clean; slice jobs carry their capture ID.
+- Empty diarization keeps raw words; a bare stop receipt keeps the transcript; media must be 200,
+  named, and a whole WAV; polling stops and warns on a stopped/replaced capture; capture preflight
+  requires the token to be accepted now; no non-UUID operation IDs.
+- Library: failure envelopes and malformed rows are errors; rename needs the stored title; any
+  uncertain rename/Trash re-reads the library. Ollama needs a non-blank model.
+- Recording page: test that an open consent dialog naming the Mac closes when token or address changes.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 7eea0761 (round 1)
 
 High risk (live capture stop/consent, credentials, shared writes). Claude (Opus 5.5) on `integrate/344-final`.
