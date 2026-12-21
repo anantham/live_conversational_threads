@@ -1,3 +1,13 @@
+## 2026-12-22 · #344 fixes for the Codex review of 65f52486 (round 17)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 65f524864b1b986b5ee10a2e192ace6ed8f15f8c · packet sha256 a9959fa5ce69ce5ba152d501b8f149eeb2526383fcc25fa93682b1dd7695480a · verdict FINDINGS · 2026-12-22
+Fixes: a Stop pressed after a Resume ended in error now waits for confirmation too, so a later
+Start finishes that conversation first; partial words advance the placement cursor; the 100 ms
+allowance applies only to one plain word; the archive download deadline is a 60 s stall timer
+that restarts on every chunk (a 30-minute recording takes minutes), not a whole-body limit;
+pause/Stop messages speak of this conversation, not the Mac. 4 new tests, each failing on 65f52486.
+Still open, needs TalkMap and the Site together: the emergency-Stop vs pending-Start race.
+
 ## 2026-12-22 · #344 fixes for the Codex review of cf64ca32 (round 16)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head cf64ca32805b1347b9abf181e3e7de3bca3e0d41 · packet sha256 32018f5d21e0e5eba04319bd5b9de5ac5f0c3828c0ab3419caa3a24247016543 · verdict FINDINGS · 2026-12-22

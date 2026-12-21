@@ -202,7 +202,8 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
 - Diarization replaces whole slices, never single words: a slice's TalkMap Remote words give way to
   the M5's segments for that slice only when every one of them (placed by its middle, or an untimed
   word by the end of the word before it) is timed, has its middle inside one span the M5 heard,
-  and lies within that span give or take 100 ms. A slice also stays TalkMap's while it holds an
+  and lies within that span (give or take 100 ms for a token that is one plain word in a
+  space-separated script; any other token must lie fully inside it). A slice also stays TalkMap's while it holds an
   untimed word, a word under a label other than `"Me"`/`"Remote"`, or a word TalkMap has not
   finalized (`partialTokens`). Otherwise TalkMap keeps the whole slice. TalkMap's kept words are never reordered;
   the M5's segments are merged in by time (a tie goes to the TalkMap word). Slice jobs from a

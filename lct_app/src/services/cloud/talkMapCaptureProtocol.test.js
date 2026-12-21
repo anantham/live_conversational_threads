@@ -1677,6 +1677,88 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 17.
+  it('Stop after a Resume that ended in error, then Start: the stopped conversation finishes first', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    mac.drop.add(`POST ${START}`); // Resume's Start never reaches the Mac
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    mac.drop.add(`POST ${STOP}`); // reconciliation's operation Stop is lost
+    await session.resume().catch(() => {});
+    expect(session.state).toBe('error');
+    expect(session.unresolved).not.toBeNull();
+    mac.drop.add(`POST ${STOP}`);
+    await session.stop(); // the person ends the conversation; its Stop is lost too
+    expect(session.unresolved).not.toBeNull();
+    await session.start(); // recovery confirms the operation off (started:false)
+    expect(session.state).toBe('recording');
+    const finished = audios.filter(a => a.complete);
+    expect(finished).toHaveLength(1);
+    expect(session.elapsedOffsetMs).toBe(0);
+    expect(session.segmentNumber).toBe(1);
+    await session.stop();
+  });
+
+  it('an untimed partial word is placed after the partial before it', async () => {
+    const mac = new FakeMac();
+    let call = 0;
+    mac.m5 = vi.fn(async () => json({ segments: call++ === 0 ? [{ text: 'earlier', speaker: 'S', start: 0.2, end: 0.5 }] : [{ text: 'home', speaker: 'S', start: 0.1, end: 0.4 }] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000), wav('s1', 6000));
+    media.finalTokens = [{ text: 'earlier', speaker: 'Remote', startMs: 200, endMs: 500 }];
+    media.partialTokens = [
+      { text: ' go', speaker: 'Remote', startMs: 5800, endMs: 6000 },
+      { text: ' home', speaker: 'Remote', startMs: null, endMs: null },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    await session._pollOnce();
+    const live = tokens.at(-1);
+    expect(mac.m5).toHaveBeenCalledTimes(2);
+    expect(`${live.finalText}${live.partialText}`.match(/home/g)).toHaveLength(1);
+    await session.stop();
+  });
+
+  it('a several-word token partly outside its M5 span keeps the slice even when every other word is covered', async () => {
+    const out = await diarizeWith([[{ text: 'can', speaker: 'S', start: 1.0, end: 1.2 }, { text: 'go', speaker: 'S', start: 1.5, end: 1.7 }]], [
+      { text: 'can not', speaker: 'Remote', startMs: 1000, endMs: 1300 },
+      { text: ' go', speaker: 'Remote', startMs: 1500, endMs: 1700 },
+    ]);
+    expect(out.finalText).toMatch(/can not\s+go/);
+  });
+
+  it('a long archive that keeps arriving is not cut off; one that stalls is', async () => {
+    const slowFetch = (mac, { gapMs, chunks }) => async (url, init = {}) => {
+      if (!url.endsWith('/audio')) return mac.fetch(url, init);
+      const res = await mac.fetch(url, init);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const size = Math.ceil(bytes.length / chunks);
+      let i = 0;
+      const body = new ReadableStream({
+        async pull(controller) {
+          await new Promise(resolve => setTimeout(resolve, gapMs));
+          if (i >= bytes.length) { controller.close(); return; }
+          controller.enqueue(bytes.slice(i, i + size));
+          i += size;
+        },
+      });
+      return new Response(body, { status: 200, headers: res.headers });
+    };
+    for (const [gapMs, saved] of [[20, true], [150, false]]) {
+      const mac = new FakeMac();
+      const { session, audios } = makeSession(mac, { fetchImpl: null, audioStallMs: 80 });
+      session.fetchImpl = slowFetch(mac, { gapMs, chunks: 12 }); // 12 chunks: well past 80 ms in total
+      await session.start();
+      await session.stop();
+      expect(Boolean(audios.at(-1)?.blob)).toBe(saved);
+    }
+  });
+
   // Round 16.
   it('a word the M5 did not hear at all keeps its slice, even within the boundary allowance', async () => {
     const out = await diarizeWith([[{ text: 'can', speaker: 'S', start: 1.0, end: 1.2 }, { text: 'go', speaker: 'S', start: 1.3, end: 1.5 }]], [
@@ -1983,7 +2065,7 @@ describe('TalkMap live capture protocol', () => {
     mac.lose.add(`POST ${STOP}`);
     await session.stop();
     expect(session.unresolved).toBeNull();
-    expect(warnings.at(-1)).toMatch(/already off/);
+    expect(warnings.at(-1)).toMatch(/already no longer recording/);
     session.cancel();
     expect(session.unresolved).toBeNull();
   });

@@ -29,6 +29,8 @@ const MAX_SLICE_ATTEMPTS = 2;
 const REPLACE_SLACK_MS = 250;
 // How far a TalkMap word may stick out of the M5 span that covers it.
 const COVER_SLACK_MS = 100;
+// One word in a script that separates words with spaces; any other token must be fully covered.
+const ONE_WORD = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}'’-]+$/u;
 // A batch of slice jobs: aborting it stops them; `running` holds slices whose attempt is counted.
 const newJobs = () => Object.assign(new AbortController(), { running: new Set() });
 const MAX_SLICES = 2400; // four hours of six-second slices
@@ -181,7 +183,11 @@ async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIME
   };
   signal?.addEventListener?.('abort', abort, { once: true });
   if (signal?.aborted) abort();
-  const timer = globalThis.setTimeout(abort, timeoutMs);
+  // The deadline restarts whenever the reader reports progress, so a long body that keeps
+  // arriving is never cut off; one that stalls for timeoutMs is.
+  let timer;
+  const arm = () => { globalThis.clearTimeout(timer); timer = globalThis.setTimeout(abort, timeoutMs); };
+  arm();
   try {
     const res = await Promise.race([fetchImpl(url, {
       cache: 'no-store',
@@ -189,7 +195,7 @@ async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIME
       ...init,
       signal: controller.signal,
     }), aborted]);
-    return read ? await Promise.race([read(res), aborted]) : res;
+    return read ? await Promise.race([read(res, arm), aborted]) : res;
   } finally {
     globalThis.clearTimeout(timer);
     signal?.removeEventListener?.('abort', abort);
@@ -201,6 +207,20 @@ const readJson = async res => ({ res, data: res.ok ? await res.json().catch(() =
 // Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
 const readAnyJson = async res => ({ res, data: await res.json().catch(() => null) });
 const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
+// Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
+const readBlobWithProgress = async (res, progress) => {
+  if (!res.ok) return { res, blob: null };
+  const reader = res.body?.getReader?.();
+  if (!reader) return { res, blob: await res.blob() };
+  const chunks = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    progress?.();
+  }
+  return { res, blob: new Blob(chunks, { type: res.headers?.get?.('content-type') || 'audio/wav' }) };
+};
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // TalkMap sanitizes IDs and may change their case, so compare case-insensitively.
 const sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
@@ -627,6 +647,7 @@ export class TalkMapLocalLiveSession {
     onVoiceSamples,
     onMetrics,
     onFailure,
+    audioStallMs = AUDIO_TIMEOUT_MS,
   } = {}) {
     // Explicit bridge URL is required: fail closed (never default to loopback while retaining a tailnet token).
     this.url = typeof url === 'string' && url.trim() ? (normalizeTalkMapBridgeUrl(url) || '') : '';
@@ -636,6 +657,7 @@ export class TalkMapLocalLiveSession {
     this.m5Url = typeof m5Url === 'string' && m5Url.trim() ? (normalizeTailnetUrl(m5Url) || '') : '';
     this.m5Token = this.m5Url && typeof m5Token === 'string' ? m5Token.trim() : '';
     this.pollMs = pollMs;
+    this.audioStallMs = audioStallMs;
     this.fetchImpl = fetchImpl;
     Object.assign(this, { onStage, onTranscript, onAudio, onAudioChunk, onVoiceSamples, onMetrics, onFailure });
     this.state = 'idle';
@@ -762,18 +784,21 @@ export class TalkMapLocalLiveSession {
       // within that span give or take COVER_SLACK_MS. Any other word placed in the slice (an
       // untimed one, or system-audio speech under another label) keeps the slice TalkMap's.
       const middle = (start + end) / 2;
+      const slack = ONE_WORD.test(tokenText(t.text).trim()) ? COVER_SLACK_MS : 0;
       if (slice && !(t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
-        && start >= from - COVER_SLACK_MS && end <= to + COVER_SLACK_MS))) slice.ok = false;
+        && start >= from - slack && end <= to + slack))) slice.ok = false;
       return { t, key, slice: t.speaker === 'Remote' ? slice : null };
     });
     // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
     // the same speech twice.
     for (const t of rawPartial) {
-      if (t.speaker === 'Me') continue;
       const start = shiftTime(t.startMs, offset);
       const end = shiftTime(t.endMs, offset);
-      const at = Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : (Number.isFinite(start) ? start : lastEnd);
-      const slice = sliceAt(at);
+      const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
+      lastKey = key;
+      lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
+      if (t.speaker === 'Me') continue;
+      const slice = sliceAt(Number.isFinite(start) && Number.isFinite(end) ? (start + end) / 2 : key);
       if (slice) slice.ok = false;
     }
     const order = new Map();
@@ -911,11 +936,11 @@ export class TalkMapLocalLiveSession {
   }
 
   // Media is used only when it names its capture and is one whole WAV file.
-  async _readCaptureMedia(captureId, path, timeoutMs, signal) {
+  async _readCaptureMedia(captureId, path, timeoutMs, signal, { streamed = false } = {}) {
     const { res, blob } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, path), {
       method: 'GET',
       headers: bridgeHeaders(this.token),
-    }, { timeoutMs, signal, read: readBlob });
+    }, { timeoutMs, signal, read: streamed ? readBlobWithProgress : readBlob });
     if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) return null;
     // Cancel does not wait for the header read either; its late result is ignored.
     const info = await untilAborted(wholeWavInfo(blob), signal, REQUEST_TIMEOUT_MS);
@@ -1005,7 +1030,8 @@ export class TalkMapLocalLiveSession {
     // Cancel aborts this download, so a new Start is not held up by it.
     const download = new AbortController();
     this.download = download;
-    const media = await this._readCaptureMedia(captureId, 'audio', AUDIO_TIMEOUT_MS, download.signal).catch(() => null);
+    // A long recording takes minutes to download: the deadline is for a stall, not the whole body.
+    const media = await this._readCaptureMedia(captureId, 'audio', this.audioStallMs, download.signal, { streamed: true }).catch(() => null);
     if (this.download === download) this.download = null;
     if (this.state === 'cancelled' || download.signal.aborted || this.captureId !== captureId) return () => {};
     const blob = media?.blob || null;
@@ -1442,7 +1468,7 @@ export class TalkMapLocalLiveSession {
     if (this.state === 'cancelled' || this.captureId !== captureId) return false;
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId) && this.confirmedOff.has(captureId)) {
       // The Mac already said this capture is off; only the final snapshot is missing.
-      const message = 'TalkMap did not answer Stop. Capture is already off on the Mac; press Stop again to save what it recorded.';
+      const message = 'TalkMap did not answer Stop. This conversation is already no longer recording; press Stop again to save what it recorded.';
       this._emitStage('recording', message);
       this.onFailure?.({ recoverable: true, message });
       return false;
@@ -1512,7 +1538,7 @@ export class TalkMapLocalLiveSession {
       this.elapsedOffsetMs = Math.max(this.elapsedOffsetMs + partMs, lastEnd);
     }
     this.baseFinalTokens = [...this.lastFinalTokens];
-    this._emitStage('paused', 'Paused. TalkMap audio capture is off. Resume to continue.');
+    this._emitStage('paused', 'Paused. TalkMap is no longer recording this conversation. Resume to continue.');
   }
 
   async resume() {
@@ -1553,6 +1579,8 @@ export class TalkMapLocalLiveSession {
       }
       if (this.generation !== generation || this.state !== from) return;
       if (!off && this.unresolved) {
+        // The person ended this conversation: a later confirming receipt (or Start) finishes it.
+        if (from === 'error' && this.conversationOpen) this.finishWhenSettled = true;
         this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
         return;
       }
