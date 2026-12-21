@@ -53,6 +53,17 @@ const shiftTime = (value, offset) => (Number.isFinite(timeOf(value)) ? value + o
 const tokenText = value => (typeof value === 'string' ? value : '');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 
+function untilAborted(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    if (signal.aborted) { abort(); return; }
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => { signal.removeEventListener('abort', abort); resolve(value); },
+      error => { signal.removeEventListener('abort', abort); reject(error); });
+  });
+}
+
 async function blobBytes(blob, count) {
   const part = blob.slice(0, count);
   if (typeof part.arrayBuffer === 'function') return new Uint8Array(await part.arrayBuffer());
@@ -712,9 +723,11 @@ export class TalkMapLocalLiveSession {
       const start = time(t.startMs) + offset;
       const end = time(t.endMs) + offset;
       if (t.speaker !== 'Remote' || !Number.isFinite(start) || !Number.isFinite(end) || end < start) return false;
-      // The slack never reaches outside the slice whose audio the M5 actually heard.
-      return this.diarizedRanges.some(([from, to, sliceFrom, sliceTo]) => start >= Math.max(from - REPLACE_SLACK_MS, sliceFrom)
-        && end <= Math.min(to + REPLACE_SLACK_MS, sliceTo));
+      // The word's middle must fall inside a span the M5 heard, and the whole word within that span
+      // ±250 ms, never past the slice's audio. A neighbouring word the M5 did not cover stays.
+      const middle = (start + end) / 2;
+      return this.diarizedRanges.some(([from, to, sliceFrom, sliceTo]) => middle >= from && middle <= to
+        && start >= Math.max(from - REPLACE_SLACK_MS, sliceFrom) && end <= Math.min(to + REPLACE_SLACK_MS, sliceTo));
     };
     // TalkMap's words keep TalkMap's order. Each gets a place in time that never decreases along
     // that order: its own start, or (untimed) the end of the word before it, counted before any
@@ -722,58 +735,46 @@ export class TalkMapLocalLiveSession {
     let lastKey = 0;
     let lastEnd = 0;
     const order = new Map();
-    const removed = []; // replaced words: where they were in TalkMap's order, and when
     const bridgeFinal = rawFinal
-      .map((t, i) => {
+      .map(t => {
         const start = shiftTime(t.startMs, offset);
         const end = shiftTime(t.endMs, offset);
         const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
         lastKey = key;
         lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
-        return { t, i, key, start, end };
+        return { t, key };
       })
-      .filter(entry => {
-        if (!replaced(entry.t)) return true;
-        removed.push(entry);
-        return false;
-      })
-      .map(({ t, i, key }) => {
+      .filter(({ t }) => !replaced(t))
+      .map(({ t, key }) => {
         const token = {
           text: tokenText(t.text),
           speaker: t.speaker ?? null,
           startMs: shiftTime(t.startMs, offset),
           endMs: shiftTime(t.endMs, offset),
         };
-        order.set(token, { key, i });
+        order.set(token, key);
         return token;
       });
 
     let currentSegmentFinal;
     if (hasDiarizedRemote) {
-      // A diarized word takes the place in TalkMap's order of the first word it replaced; one that
-      // replaced nothing goes before the first kept word placed after it in time.
+      // Two ordered lists merged: TalkMap's kept words in TalkMap's order (by their never-decreasing
+      // place in time) and the M5's words in time order; neither list is ever reordered. A replaced
+      // word's middle lies inside its replacement, so the replacement starts no later than the
+      // place of the word after it, and a tie goes to the M5 word.
       const kept = bridgeFinal.filter(word => word.text !== '\n' && word.text.trim().length > 0);
-      const at = d => {
-        const start = Number.isFinite(d.startMs) ? d.startMs : 0;
-        const end = Number.isFinite(d.endMs) ? d.endMs : start;
-        const slot = removed.find(r => r.start >= start - REPLACE_SLACK_MS && r.end <= end + REPLACE_SLACK_MS);
-        if (slot) return slot.i - 0.5;
-        const after = kept.find(word => order.get(word).key > start);
-        return after ? order.get(after).i - 0.5 : Infinity;
-      };
-      const diarized = this.diarizedRemoteTokens
-        .map(d => ({ d, pos: at(d), start: Number.isFinite(d.startMs) ? d.startMs : 0 }))
-        .sort((a, b) => a.pos - b.pos || a.start - b.start);
+      const startOf = d => (Number.isFinite(d.startMs) ? d.startMs : 0);
+      const diarized = [...this.diarizedRemoteTokens].sort((a, b) => startOf(a) - startOf(b));
       const spokenOnly = [];
       let next = 0;
       for (const t of kept) {
-        while (next < diarized.length && diarized[next].pos < order.get(t).i) {
-          spokenOnly.push(diarized[next].d);
+        while (next < diarized.length && startOf(diarized[next]) <= order.get(t)) {
+          spokenOnly.push(diarized[next]);
           next += 1;
         }
         spokenOnly.push(t);
       }
-      spokenOnly.push(...diarized.slice(next).map(entry => entry.d));
+      spokenOnly.push(...diarized.slice(next));
       currentSegmentFinal = [];
       for (let i = 0; i < spokenOnly.length; i += 1) {
         if (i > 0) currentSegmentFinal.push({ text: '\n', speaker: null, startMs: null, endMs: null });
@@ -874,7 +875,8 @@ export class TalkMapLocalLiveSession {
       headers: bridgeHeaders(this.token),
     }, { timeoutMs, signal, read: readBlob });
     if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) return null;
-    const info = await wholeWavInfo(blob);
+    // Cancel does not wait for the header read either; its late result is ignored.
+    const info = await untilAborted(wholeWavInfo(blob), signal);
     return info ? { blob, durationMs: info.durationMs } : null;
   }
 
@@ -1034,6 +1036,7 @@ export class TalkMapLocalLiveSession {
         // Stop asking and retire audio work first; send nothing on the user's behalf. A terminal
         // snapshot updates the words only; audio is fetched when the person presses Stop.
         this.endedElsewhere = true;
+        this.confirmedOff = captureId; // a stopped or unknown capture never records again
         this._suspendJobs();
         this._clearPoll();
         this.onFailure?.({ recoverable: true, message: ENDED_ELSEWHERE_MESSAGE });
@@ -1305,10 +1308,19 @@ export class TalkMapLocalLiveSession {
 
   // Stops whatever this page could not confirm as off; true once the Mac confirms. Concurrent
   // callers share one request, so they cannot report different outcomes for the same capture.
+  // The Mac confirmed this capture is off: nothing more to stop for it.
+  _confirmOff(sessionId) {
+    this.confirmedOff = sessionId;
+    if (this.unresolved?.sessionId === sessionId) this.unresolved = null;
+    if (this.captureId === sessionId) this.stopUnconfirmed = false;
+  }
+
   _settleUnresolved() {
     const pending = this.unresolved;
     if (!pending) return Promise.resolve(true);
-    if (this.settling?.pending === pending) return this.settling.promise;
+    // One request per capture or operation, however many Cancels and Stops ask.
+    const same = other => Boolean(other) && (pending.sessionId ? other.sessionId === pending.sessionId : other.operationId === pending.operationId);
+    if (same(this.settling?.pending)) return this.settling.promise;
     const promise = (async () => {
       let off = false;
       let started;
@@ -1323,12 +1335,9 @@ export class TalkMapLocalLiveSession {
         off = false;
       }
       if (this.settling?.promise === promise) this.settling = null;
-      if (off && this.unresolved === pending) {
+      if (off && pending.sessionId) this._confirmOff(pending.sessionId);
+      if (off && same(this.unresolved)) {
         this.unresolved = null;
-        if (pending.sessionId) {
-          this.confirmedOff = pending.sessionId;
-          if (this.captureId === pending.sessionId) this.stopUnconfirmed = false;
-        }
         if (pending.operationId) this._noteUnsavedPart(started);
       }
       return off;
@@ -1352,6 +1361,8 @@ export class TalkMapLocalLiveSession {
     } catch {
       res = null;
     }
+    // A valid receipt is remembered even if Cancel came meanwhile: the capture is off.
+    if (TalkMapLocalLiveSession._sessionOff(res, data, captureId)) this._confirmOff(captureId);
     if (this.state === 'cancelled' || this.captureId !== captureId) return false;
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId)) {
       this.stopUnconfirmed = true;

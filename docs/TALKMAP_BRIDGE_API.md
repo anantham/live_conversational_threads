@@ -193,9 +193,12 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   and a non-empty, frame-aligned data chunk). Anything else marks the part missing and the recording incomplete.
   Resume places the next part after the recorded audio's length. A resumed part that may have
   recorded but was not saved is listed as missing.
-- Diarization replaces a TalkMap Remote word only when one timed span the M5 returned speech for
-  covers all of it (±250 ms), within the slice's real length. Slice jobs from a cancelled or earlier
-  capture send nothing.
+- Diarization replaces a TalkMap Remote word only when the word's middle lies inside one timed
+  span the M5 returned speech for and the whole word lies within that span ±250 ms, within the
+  slice's real length; a neighbouring word the span does not reach stays. TalkMap's kept words and
+  the M5's words are merged without reordering either list (an untimed word sits at the end of the
+  word before it). When the two disagree by more than half a word, both words appear. Slice jobs
+  from a cancelled or earlier capture send nothing.
 
 Acceptance for the TalkMap change: two synthetic browser clients; a delayed old Stop after a new
 Start; a lost Start reply (before and after the capture is published); Cancel before Start runs; a

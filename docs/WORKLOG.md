@@ -1,3 +1,13 @@
+## 2026-12-22 · #344 fixes for the Codex review of 20c9a287 (round 12)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 20c9a287c81d07c8f2441bb78e74482faf649648 · packet sha256 227a4bde85d796d41b7ff5188f411524c28ee35f07a529df2f33b518f2d652e7 · verdict FINDINGS · 2026-12-22
+Fixes: diarization replaces a word only when its middle lies inside an M5 span (an exact match no
+longer deletes the next word), and the merge is a two-list merge that reorders neither TalkMap's
+words nor the M5's (the slot-based placement of round 11 is gone; a timing disagreement larger
+than half a word now shows both words instead of reordering or deleting); a Stop receipt that
+arrives after Cancel, or a terminal poll, marks the capture confirmed off; recovery is shared per
+capture/operation ID; Cancel also stops waiting for the recording's header read.
+
 ## 2026-12-22 · #344 fixes for the Codex review of fd3cba80 (round 11)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head fd3cba80e2981abe59c6dbfdf3d8109cc4eacc54 · packet sha256 a243457944a1cdea463d7e5f8656229636c4e446dea7cc3564ab8c6a364f7bc6 · verdict FINDINGS · 2026-12-22

@@ -1652,8 +1652,6 @@ describe('TalkMap live capture protocol', () => {
 
   it.each([
     ['a replacement starting slightly later', [{ text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 }], { start: 1.05, end: 1.15 }, 1500],
-    ['a replacement starting at the word\'s end', [{ text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 }], { start: 1.1, end: 1.2 }, 1500],
-    ['a replacement starting after the word\'s end', [{ text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 }], { start: 1.12, end: 1.22 }, 1500],
     ['coarse equal TalkMap times', [{ text: 'I', speaker: 'Me', startMs: 1000, endMs: 1000 }], { start: 0.1, end: 0.2 }, 1000],
   ])('keeps TalkMap word order with %s', async (label, first, seg, agreeAt) => {
     const mac = new FakeMac();
@@ -1676,6 +1674,153 @@ describe('TalkMap live capture protocol', () => {
     expect(words.some(t => t.speaker === 'Remote: SPEAKER_00')).toBe(true);
     if (speaker === 'Remote') expect(words.filter(t => t.text.trim() === 'I')).toHaveLength(1);
     else expect(words.map(t => t.text.trim())).toEqual(['them', 'I', 'didn\'t', 'agree']);
+    await session.stop();
+  });
+
+  // Round 12.
+  it.each([
+    ['at the word\'s end', { start: 1.1, end: 1.2 }],
+    ['after the word\'s end', { start: 1.12, end: 1.22 }],
+  ])('an M5 span starting %s does not replace the word; TalkMap\'s words stay in order', async (label, seg) => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'I', speaker: 'SPEAKER_00', ...seg }] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value.finalTokens) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [
+      { text: 'I', speaker: 'Remote', startMs: 1000, endMs: 1100 },
+      { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Remote', startMs: 1500, endMs: 1600 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    const words = tokens.at(-1).filter(t => t.text.trim());
+    expect(words.filter(t => t.speaker === 'Remote').map(t => t.text.trim())).toEqual(['I', 'didn\'t', 'agree']);
+    expect(words.some(t => t.speaker === 'Remote: SPEAKER_00')).toBe(true);
+    await session.stop();
+  });
+
+  it('one exact M5 word does not delete the next word it does not cover', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'can', speaker: 'SPEAKER_00', start: 1.0, end: 1.2 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [
+      { text: 'can', speaker: 'Remote', startMs: 1000, endMs: 1200 },
+      { text: ' not', speaker: 'Remote', startMs: 1210, endMs: 1400 },
+      { text: ' go', speaker: 'Remote', startMs: 1550, endMs: 1750 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toMatch(/can\s+not\s+go/);
+    await session.stop();
+  });
+
+  it('two replacements in two slices keep the untimed word between them', async () => {
+    const mac = new FakeMac();
+    let call = 0;
+    mac.m5 = vi.fn(async () => json({ segments: [++call === 1 ? { text: 'I', speaker: 'S', start: 5.8, end: 5.9 } : { text: 'agree', speaker: 'S', start: 0, end: 0.35 }] }));
+    const tokens = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => tokens.push(value.finalTokens) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000), wav('s1', 6000));
+    media.finalTokens = [
+      { text: 'I', speaker: 'Remote', startMs: 5800, endMs: 5900 },
+      { text: ' didn\'t', speaker: 'Remote', startMs: null, endMs: null },
+      { text: ' agree', speaker: 'Remote', startMs: 6000, endMs: 6350 },
+    ];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    const words = tokens.at(-1).filter(t => t.text.trim()).map(t => `${t.speaker}:${t.text.trim()}`);
+    expect(words).toEqual(['Remote: S:I', 'Remote:didn\'t', 'Remote: S:agree']);
+    await session.stop();
+  });
+
+  it('M5 words keep their time order when TalkMap missed one of them', async () => {
+    const mac = new FakeMac();
+    mac.m5 = vi.fn(async () => json({ segments: [{ text: 'don\'t', speaker: 'S', start: 1.4, end: 1.6 }, { text: 'go', speaker: 'S', start: 2.0, end: 2.3 }] }));
+    const transcripts = [];
+    const { session } = makeSession(mac, { m5Url: M5_STT, onTranscript: value => transcripts.push(value.finalText) });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    media.finalTokens = [{ text: 'go', speaker: 'Remote', startMs: 2000, endMs: 2300 }];
+    await session._pollOnce();
+    await session.diarizeQueue;
+    expect(transcripts.at(-1)).toMatch(/don't\s+go/);
+    await session.stop();
+  });
+
+  it('a Stop receipt arriving after Cancel is remembered, so nothing is left to stop', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    const release = mac.delayReply(`POST ${STOP}`);
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel();
+    await flush(); await flush();
+    release();
+    await stopping;
+    await flush();
+    expect(session.unresolved).toBeNull();
+    const before = warnings.length;
+    await session.start();
+    expect(session.state).toBe('recording');
+    expect(warnings.slice(before).some(w => /earlier start/.test(w))).toBe(false);
+  });
+
+  it('Cancel after the Mac reported the capture stopped sends no Stop', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    mac.stopActiveLocally();
+    await session._pollOnce();
+    const stops = mac.sent(STOP).length;
+    const before = warnings.length;
+    session.cancel();
+    await flush();
+    expect(mac.sent(STOP)).toHaveLength(stops);
+    expect(warnings.slice(before)).toHaveLength(0);
+  });
+
+  it('Cancel during the recording\'s header read lets a new Start run at once and publishes nothing', async () => {
+    const mac = new FakeMac();
+    const { session, audios } = makeSession(mac);
+    await session.start();
+    const first = session.captureId;
+    const realSlice = Blob.prototype.slice;
+    let gateRead;
+    const spy = vi.spyOn(Blob.prototype, 'slice').mockImplementation(function slice(...args) {
+      const part = realSlice.apply(this, args);
+      if (gateRead === undefined) {
+        gateRead = null;
+        const read = () => new Promise(done => {
+          const reader = new FileReader();
+          reader.onload = () => done(reader.result);
+          reader.readAsArrayBuffer(part);
+        });
+        return { arrayBuffer: () => new Promise(resolve => { gateRead = () => read().then(resolve); }) };
+      }
+      return part;
+    });
+    const stopping = session.stop();
+    await vi.waitFor(() => expect(typeof gateRead).toBe('function'));
+    session.cancel();
+    await stopping;
+    spy.mockRestore();
+    await session.start();
+    expect(session.captureId).not.toBe(first);
+    gateRead();
+    await flush(); await flush();
+    expect(audios).toHaveLength(0);
     await session.stop();
   });
 
