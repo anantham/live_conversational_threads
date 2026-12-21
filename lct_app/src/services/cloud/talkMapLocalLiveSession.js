@@ -44,10 +44,11 @@ const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversatio
 const CAPTURE_BASE = '/api/v2/capture';
 // Capture and operation IDs: non-blank, header-safe, compared exactly.
 // A snapshot's revision: a finite JSON number, or NaN (never coerced from other types).
-const revisionOf = snapshot => (isObject(snapshot) && typeof snapshot.revision === 'number' && Number.isFinite(snapshot.revision) ? snapshot.revision : NaN);
-// A token time: a finite number, or a numeric string with digits; anything else is unknown.
-const timeOf = value => (typeof value === 'number' ? value
-  : typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : NaN);
+const revisionOf = snapshot => (isObject(snapshot) && Number.isSafeInteger(snapshot.revision) && snapshot.revision >= 0 ? snapshot.revision : NaN);
+// A token time: a finite JSON number of milliseconds; anything else is unknown (null).
+const timeOf = value => (typeof value === 'number' && Number.isFinite(value) ? value : NaN);
+const shiftTime = (value, offset) => (Number.isFinite(timeOf(value)) ? value + offset : null);
+const tokenText = value => (typeof value === 'string' ? value : '');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
 const START_REFUSALS = new Set(['capture_active', 'operation_cancelled']);
 
@@ -692,7 +693,7 @@ export class TalkMapLocalLiveSession {
       ? snapshot.finalTokens.filter(isObject)
       : Array.isArray(snapshot?.utterances)
         ? snapshot.utterances.filter(isObject).map((u, i) => ({
-            text: `${i ? '\n' : ''}${String(u.text || '').trim()}`,
+            text: `${i ? '\n' : ''}${tokenText(u.text).trim()}`,
             speaker: u.speaker || 'Speaker 1',
             startMs: Number.isFinite(u.startMs) ? u.startMs : null,
             endMs: Number.isFinite(u.endMs) ? u.endMs : null,
@@ -717,10 +718,10 @@ export class TalkMapLocalLiveSession {
     const bridgeFinal = rawFinal
       .filter(t => !replaced(t))
       .map(t => ({
-        text: String(t.text ?? ''),
+        text: tokenText(t.text),
         speaker: t.speaker ?? null,
-        startMs: t.startMs == null ? null : Number(t.startMs) + offset,
-        endMs: t.endMs == null ? null : Number(t.endMs) + offset,
+        startMs: shiftTime(t.startMs, offset),
+        endMs: shiftTime(t.endMs, offset),
       }));
 
     let currentSegmentFinal;
@@ -739,10 +740,10 @@ export class TalkMapLocalLiveSession {
     }
 
     const shiftedPartial = rawPartial.map(t => ({
-      text: String(t.text ?? ''),
+      text: tokenText(t.text),
       speaker: t.speaker ?? null,
-      startMs: t.startMs == null ? null : Number(t.startMs) + offset,
-      endMs: t.endMs == null ? null : Number(t.endMs) + offset,
+      startMs: shiftTime(t.startMs, offset),
+      endMs: shiftTime(t.endMs, offset),
     }));
 
     const sep = this.baseFinalTokens.length && currentSegmentFinal.length
@@ -899,6 +900,8 @@ export class TalkMapLocalLiveSession {
       this.diarizedDone.add(index);
       if (this.lastBridgeSnapshot) this._emitTranscriptIfChanged(this.lastBridgeSnapshot);
     } catch {
+      // A job aborted by suspension did not really try, so Stop may queue it again.
+      if (jobs.signal.aborted) this.sliceAttempts.set(index, Math.max(0, (this.sliceAttempts.get(index) || 1) - 1));
       // TalkMap's own Remote words stay for this range; the next snapshot may retry the slice.
       if (current()) this.diarizedSliceIndices.delete(index);
     }
@@ -970,9 +973,10 @@ export class TalkMapLocalLiveSession {
       if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) return;
       // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
       // Once the Mac sends revisions (from the accepted Start on), every snapshot must carry one.
-      if (!gone && !this._fresh(snap)) return;
-      this.lastAppliedPoll = seq;
+      // A matching terminal reply retires audio work even when its words cannot be shown.
       const terminal = gone || snap.isRecording === false;
+      if (!terminal && !this._fresh(snap)) return;
+      this.lastAppliedPoll = seq;
       if (terminal) {
         // Stop asking and retire audio work first; send nothing on the user's behalf. A terminal
         // snapshot updates the words only; audio is fetched when the person presses Stop.
@@ -980,7 +984,7 @@ export class TalkMapLocalLiveSession {
         this._suspendJobs();
         this._clearPoll();
         this.onFailure?.({ recoverable: true, message: ENDED_ELSEWHERE_MESSAGE });
-        if (!gone) this._applySnapshot(snap, { schedule: false });
+        if (!gone && this._fresh(snap)) this._applySnapshot(snap, { schedule: false });
         return;
       }
       this._applySnapshot(snap);
@@ -1006,11 +1010,11 @@ export class TalkMapLocalLiveSession {
     if (!access.authenticated) {
       throw Object.assign(new Error('TalkMap on the Mac did not accept this page\'s bridge token. Pair again in Settings; nothing was started.'), { code: 'unauthorized' });
     }
-    if (!Array.isArray(data.capabilities) || !data.capabilities.includes(CAPTURE_PROTOCOL) || !validId(String(data.captureEpoch ?? ''))) {
+    if (!Array.isArray(data.capabilities) || !data.capabilities.includes(CAPTURE_PROTOCOL) || !validId(data.captureEpoch)) {
       throw Object.assign(new Error(OUTDATED_TALKMAP_MESSAGE), { code: 'talkmap_outdated' });
     }
     // Pressing Stop on the Mac changes the epoch, so a start ID requested before that is refused.
-    return String(data.captureEpoch);
+    return data.captureEpoch;
   }
 
   // Per-capture state resets for every part. Conversation state resets only for a new conversation:
@@ -1308,9 +1312,16 @@ export class TalkMapLocalLiveSession {
     // A stop receipt that carries the final transcript updates it; a bare receipt (for example
     // after a retry) must not replace the last transcript with nothing.
     // Either way, slices not yet labelled (for example after a capture ended elsewhere) are queued.
+    // Words that cannot be shown never stop the recording from being saved.
     const final = res.status === 200 && (Array.isArray(data.finalTokens) || Array.isArray(data.utterances)) && this._fresh(data);
-    if (final) this._applySnapshot(data);
-    else if (this.lastBridgeSnapshot) this._applySnapshot(this.lastBridgeSnapshot);
+    try {
+      if (final) this._applySnapshot(data);
+      else if (this.lastBridgeSnapshot) this._applySnapshot(this.lastBridgeSnapshot);
+    } catch {
+      if (final && this.lastBridgeSnapshot) {
+        try { this._applySnapshot(this.lastBridgeSnapshot); } catch { /* keep the words shown */ }
+      }
+    }
     return this.state !== 'cancelled';
   }
 
@@ -1334,12 +1345,20 @@ export class TalkMapLocalLiveSession {
     }
     // Place the next part after this one's recorded length (its audio, else TalkMap's elapsed time,
     // else the time until Stop was sent), never after time spent stopping and downloading.
-    const lastEnd = this.lastFinalTokens.reduce((max, t) => Math.max(max, t.endMs || t.startMs || 0), 0);
-    const elapsed = Number(this.lastBridgeSnapshot?.elapsedMs);
-    const partMs = Number.isFinite(this.partDurationMs) ? this.partDurationMs
-      : Number.isFinite(elapsed) && elapsed >= 0 ? elapsed
+    // The saved audio's length is authoritative; without it, never place the next part before
+    // the last word heard.
+    const lastEnd = this.lastFinalTokens.reduce((max, t) => {
+      const end = Number.isFinite(t.endMs) ? t.endMs : Number.isFinite(t.startMs) ? t.startMs : 0;
+      return Math.max(max, end);
+    }, 0);
+    const elapsed = timeOf(this.lastBridgeSnapshot?.elapsedMs);
+    if (Number.isFinite(this.partDurationMs)) {
+      this.elapsedOffsetMs += this.partDurationMs;
+    } else {
+      const partMs = Number.isFinite(elapsed) && elapsed >= 0 ? elapsed
         : Math.max(0, (this.stopRequestedAt || Date.now()) - (this.recordingSince || this.startedAt));
-    this.elapsedOffsetMs = Math.max(this.elapsedOffsetMs + partMs, lastEnd);
+      this.elapsedOffsetMs = Math.max(this.elapsedOffsetMs + partMs, lastEnd);
+    }
     this.baseFinalTokens = [...this.lastFinalTokens];
     this._emitStage('paused', 'Paused. TalkMap audio capture is off. Resume to continue.');
   }
@@ -1360,7 +1379,12 @@ export class TalkMapLocalLiveSession {
       this.finishRequested = true;
       return;
     }
-    if (this.state === 'connecting') { this.cancel(); return; }
+    if (this.state === 'connecting') {
+      // Stop during a Resume ends the conversation with the parts already saved; otherwise it cancels.
+      if (this.conversationOpen && this.audioSegments.length) this.cancel({ finish: true });
+      else this.cancel();
+      return;
+    }
     if (this.state === 'stopped') return;
     if ((this.state === 'error' || this.state === 'cancelled') && this.unresolved) {
       // The Mac may still be recording something this page started. Stop it by its ID; claim
@@ -1407,17 +1431,39 @@ export class TalkMapLocalLiveSession {
     this._finish();
   }
 
-  cancel() {
+  // Stop pressed during a Resume: settle the Start (its part is listed as missing if it may have
+  // recorded), then publish the earlier parts and finish. If the Mac does not confirm, Stop retries.
+  async _finishAfterResume(generation, pending) {
+    this._emitStage('finalizing', 'Stopping…');
+    if (pending) {
+      this.unresolved = pending;
+      const off = await this._settleUnresolved();
+      if (this.generation !== generation) return;
+      if (!off && this.unresolved) {
+        this._emitStage('error', STOP_UNCONFIRMED_MESSAGE);
+        this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
+        return;
+      }
+    }
+    this._emitAudio(true);
+    this._finish();
+  }
+
+  cancel({ finish = false } = {}) {
     const pending = this.captureId && (this.state === 'recording' || this.state === 'finalizing' || this.stopUnconfirmed)
       ? { sessionId: this.captureId }
       : this.unresolved;
     const generation = ++this.generation;
     // Nothing from a cancelled conversation carries into the next one.
-    this.conversationOpen = false;
+    if (!finish) this.conversationOpen = false;
     this.jobs.abort();
     this.startController?.abort();
     this.startController = null;
     this._clearPoll();
+    if (finish) {
+      void this._finishAfterResume(generation, pending);
+      return;
+    }
     if (!this.url || !pending) {
       this._emitStage('cancelled', 'TalkMap capture cancelled. Nothing was recording on the Mac for this page.');
       return;

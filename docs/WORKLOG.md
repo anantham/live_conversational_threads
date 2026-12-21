@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of c3a5937e (round 7)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head c3a5937e1402a2157f5220e32072cea2e325ea0e · packet sha256 c4b5abc68833fee28a4424e1c7bb43e46575c99acaca4cac8c2bcc5b358190c5 · verdict FINDINGS · 2026-12-22
+Fixes: a terminal poll retires audio work before (and regardless of) revision checks; unreadable
+final words no longer stop the recording being saved; Stop during a Resume settles that Start and
+finishes the conversation with its saved parts (the Start's part listed missing if it may have
+recorded); a job aborted mid-run gives back its attempt; token times are JSON numbers or unknown;
+the saved audio's length alone places a resumed part; revisions are non-negative safe integers;
+the epoch must be a string ID. Contract: revision type, token object format, replay precedence.
+The fake now sends string epochs and revisions by default.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 421ece1d (round 6)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 421ece1d910929fc8647b481c7b1f422f0a0f654 · packet sha256 2b85b593f9de0449e78c8e03c72689778cf72d625cc0806ebeaa361ee0edc0c1 · verdict FINDINGS · 2026-12-22
