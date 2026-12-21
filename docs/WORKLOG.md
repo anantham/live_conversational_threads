@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 1b1d71d3 (round 10)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 1b1d71d341efc8c7a2f1c3ee4771816a59878cc6 · packet sha256 a5551e73643f2455f045cf47aab5bf7b5d776d404714578b2d12be3eb2d34c2c · verdict FINDINGS · 2026-12-22
+Fixes: every reply to a sent Start (404 included) is reconciled through the operation; TalkMap's
+words keep TalkMap's order, with diarized words inserted by a never-decreasing place in time (an
+untimed word sits at the end of the word before it); when Stop supersedes a Pause, the complete
+archive waits for diarization so Cancel can still discard it; Stop retries an unconfirmed Cancel
+even while an earlier Stop is waiting; Cancel after a confirmed Stop sends no second Stop.
+Contract: the Site summary separates what a conforming Mac sends from what is reconciled
+defensively. Added a persistent-401 regression (already passing since round 9).
+
 ## 2026-12-22 · #344 fixes for the Codex review of d64d3b19 (round 9)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head d64d3b193d9d0b00d2784b9253c2b6ab939a09c0 · packet sha256 065931aee25958dc0f9a2670250fa3f953b2de427c30eb5f07f04b8e00f38137 · verdict FINDINGS · 2026-12-22

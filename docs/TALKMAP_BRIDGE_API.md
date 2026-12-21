@@ -170,9 +170,10 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
 - One Start runs at a time. Anything this page could not confirm as off (an operation or a capture)
   is stopped first; if that is not confirmed, the new Start is refused. Cancel during this wins.
 - A Start counts only on 200 with `ok` not false, the echoed `operationId`, a valid `sessionId` and
-  `isRecording: true`. Only 400 and 404 mean nothing started (unless the same reply also claims
-  this operation records). Everything else, including 401/403 and both 409 refusals (a replay of a
-  Start that did record can get any of them), is reconciled: adopted only if the
+  `isRecording: true`. Once Start is sent no reply is taken as "nothing started": a conforming Mac
+  answers a replay of a Start that recorded with its snapshot or `operation_cancelled`, but a token
+  rotated since (401/403) or a proxy (404, 5xx) can answer too, and the Site also reconciles
+  `capture_active` defensively. Every such reply is reconciled: adopted only if the
   operation is `recording`; otherwise stopped by operation. "Did not start" is said only on
   `started: false`; otherwise "it may have recorded briefly".
 - Pause, Stop and the archive count only on a session stop receipt above (200 for this ID with

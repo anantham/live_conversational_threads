@@ -716,35 +716,47 @@ export class TalkMapLocalLiveSession {
       return this.diarizedRanges.some(([from, to, sliceFrom, sliceTo]) => start >= Math.max(from - REPLACE_SLACK_MS, sliceFrom)
         && end <= Math.min(to + REPLACE_SLACK_MS, sliceTo));
     };
-    // Each word's place in time: its own start, or (untimed) just after the word before it in
-    // TalkMap's order, counted before any word is replaced.
-    let carried = 0;
+    // TalkMap's words keep TalkMap's order. Each gets a place in time that never decreases along
+    // that order: its own start, or (untimed) the end of the word before it, counted before any
+    // word is replaced. Diarized words are inserted by those places.
+    let lastKey = 0;
+    let lastEnd = 0;
     const order = new Map();
     const bridgeFinal = rawFinal
       .map(t => {
         const start = shiftTime(t.startMs, offset);
-        if (Number.isFinite(start)) carried = start;
-        return { t, key: carried, after: Number.isFinite(start) ? 0 : 1 };
+        const end = shiftTime(t.endMs, offset);
+        const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
+        lastKey = key;
+        lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
+        return { t, key };
       })
       .filter(({ t }) => !replaced(t))
-      .map(({ t, key, after }) => {
+      .map(({ t, key }) => {
         const token = {
           text: tokenText(t.text),
           speaker: t.speaker ?? null,
           startMs: shiftTime(t.startMs, offset),
           endMs: shiftTime(t.endMs, offset),
         };
-        order.set(token, { key, after });
+        order.set(token, key);
         return token;
       });
 
     let currentSegmentFinal;
     if (hasDiarizedRemote) {
-      // Sort is stable; an untimed word sorts after anything starting at its carried time.
-      const spokenOnly = [
-        ...bridgeFinal.filter(t => t.text !== '\n' && t.text.trim().length > 0).map(t => ({ t, ...order.get(t) })),
-        ...this.diarizedRemoteTokens.map(t => ({ t, key: Number.isFinite(t.startMs) ? t.startMs : 0, after: 0 })),
-      ].sort((a, b) => a.key - b.key || a.after - b.after).map(entry => entry.t);
+      const diarized = [...this.diarizedRemoteTokens]
+        .sort((a, b) => (Number.isFinite(a.startMs) ? a.startMs : 0) - (Number.isFinite(b.startMs) ? b.startMs : 0));
+      const spokenOnly = [];
+      let next = 0;
+      for (const t of bridgeFinal.filter(word => word.text !== '\n' && word.text.trim().length > 0)) {
+        while (next < diarized.length && (Number.isFinite(diarized[next].startMs) ? diarized[next].startMs : 0) < order.get(t)) {
+          spokenOnly.push(diarized[next]);
+          next += 1;
+        }
+        spokenOnly.push(t);
+      }
+      spokenOnly.push(...diarized.slice(next));
       currentSegmentFinal = [];
       for (let i = 0; i < spokenOnly.length; i += 1) {
         if (i > 0) currentSegmentFinal.push({ text: '\n', speaker: null, startMs: null, endMs: null });
@@ -1163,27 +1175,14 @@ export class TalkMapLocalLiveSession {
       this._beginRecording(payload);
       return { ok: true };
     }
-    // `operation_cancelled` can also answer a replay of a Start that recorded and has since stopped,
-    // so it is reconciled (operation Stop says whether it ever recorded).
-    // Only replies that guarantee nothing started end here: a documented refusal, a rejected
-    // request or token, or a route this TalkMap does not have, and none of them may also claim
-    // this operation is recording. Anything else is reconciled.
-    const claimsRecording = isObject(payload) && (payload.ok === true || payload.isRecording === true
-      || payload.operationId === operationId);
-    // A refusal can answer a replay of this Start that already recorded (a used ID, another capture
-    // now active, a token rotated since), so only a malformed request or a missing route is final;
-    // every other reply is reconciled, and the refusal only words the "did not start" message.
-    const refusal = res && !claimsRecording && [400, 404].includes(res.status);
-    if (refusal) {
-      this.unresolved = null;
-      const message = res.status === 404 ? OUTDATED_TALKMAP_MESSAGE
-        : `TalkMap capture did not start (HTTP ${res.status}${payload?.error ? `, ${payload.error}` : ''}).`;
-      return this._fail(message, 'not_started');
-    }
+    // Once Start was sent, no reply proves it did not record: the reply may answer a replay of a
+    // delivery that did (a used ID, a token rotated since, a proxy that lost the route). So every
+    // other reply is reconciled through the operation; the reply only words "did not start".
     const notStarted = res?.status === 409 && payload?.error === 'capture_active'
       ? 'TalkMap is already recording another conversation. Stop it on the Mac first.'
       : res?.status === 401 || res?.status === 403 ? 'TalkMap on the Mac did not accept this page\'s bridge token. Nothing was started.'
-        : 'TalkMap did not start recording. Try again.';
+        : res?.status === 404 ? OUTDATED_TALKMAP_MESSAGE
+          : 'TalkMap did not start recording. Try again.';
     return this._reconcileStart(generation, operationId, notStarted);
   }
 
@@ -1338,6 +1337,7 @@ export class TalkMapLocalLiveSession {
     }
     this.stopUnconfirmed = false;
     this.unresolved = null;
+    this.confirmedOff = captureId;
     // A stop receipt that carries the final transcript updates it; a bare receipt (for example
     // after a retry) must not replace the last transcript with nothing.
     // Either way, slices not yet labelled (for example after a capture ended elsewhere) are queued.
@@ -1358,17 +1358,21 @@ export class TalkMapLocalLiveSession {
     if (this.state !== 'recording' || this.stopPending) return;
     this.stopPending = true;
     this.finishRequested = false;
+    let publishArchive = null;
     try {
       if (!await this._stopBridge()) return;
-      await this._fetchAndEmitSessionAudio(false);
+      // A paused part is published at once (incomplete); if Stop was pressed meanwhile, the
+      // complete archive waits for diarization so Cancel can still discard it.
+      publishArchive = await this._fetchAndEmitSessionAudio(false, { publish: false });
+      if (!this.finishRequested) { publishArchive(); publishArchive = null; }
       await this._drainDiarization();
     } finally {
       this.stopPending = false;
     }
     if (this.state === 'cancelled') return;
     if (this.finishRequested) {
-      // Stop pressed while pausing: publish the archive as complete unless that already happened.
-      if (!this.lastArchiveComplete) this._emitAudio(true);
+      if (publishArchive) publishArchive();
+      else if (!this.lastArchiveComplete) this._emitAudio(true);
       this._finish();
       return;
     }
@@ -1403,7 +1407,7 @@ export class TalkMapLocalLiveSession {
   }
 
   async stop() {
-    if (this.stopPending) {
+    if (this.stopPending && !((this.state === 'error' || this.state === 'cancelled') && this.unresolved)) {
       // A pause is already stopping the Mac; finish once it is confirmed.
       this.finishRequested = true;
       return;
@@ -1420,12 +1424,13 @@ export class TalkMapLocalLiveSession {
       // nothing until the Mac confirms, and let a newer start win.
       const generation = this.generation;
       const from = this.state;
+      const owned = !this.stopPending; // an earlier Stop may still be waiting; this retries beside it
       this.stopPending = true;
       let off = false;
       try {
         off = await this._settleUnresolved();
       } finally {
-        this.stopPending = false;
+        if (owned) this.stopPending = false;
       }
       if (this.generation !== generation || this.state !== from) return;
       if (!off && this.unresolved) {
@@ -1497,7 +1502,9 @@ export class TalkMapLocalLiveSession {
   }
 
   cancel({ finish = false } = {}) {
-    const pending = this.captureId && (this.state === 'recording' || this.state === 'finalizing' || this.stopUnconfirmed)
+    // A capture the Mac confirmed off needs no second Stop; Cancel then only discards the archive.
+    const pending = this.captureId && this.confirmedOff !== this.captureId
+      && (this.state === 'recording' || this.state === 'finalizing' || this.stopUnconfirmed)
       ? { sessionId: this.captureId }
       : this.unresolved;
     const generation = ++this.generation;
