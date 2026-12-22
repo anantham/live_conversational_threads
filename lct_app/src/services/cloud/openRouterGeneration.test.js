@@ -207,8 +207,8 @@ describe('pure OpenRouter recording generation contract', () => {
     expect(opened).toEqual(bundle);
     expect(JSON.parse(json)).toEqual(bundle);
     expect(opened.graph_data.map((item) => item.semantic_level)).toEqual([1, 1, 2, 3, 4, 5]);
-    const { evidence: _wire, ...authored } = graph.edges[0];
-    expect(opened.edges).toEqual([{ ...authored, evidence: [
+    // The wire evidence ({endpoint, utterance_id, quote}) is stored in its resolved form.
+    expect(opened.edges).toEqual([{ ...graph.edges[0], evidence: [
       { node_id: 'moment-a', utterance_id: 'utterance-0001', quote: 'careful idea', start: 2, end: 14 },
       { node_id: 'moment-b', utterance_id: 'utterance-0002', quote: 'A response.', start: 1, end: 12 }] }]);
     expect(opened.conversation_threads).toEqual(graph.conversation_threads);
