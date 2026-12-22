@@ -156,3 +156,25 @@ def test_a_failure_while_building_the_reply_commits_nothing(monkeypatch):
         asyncio.run(api.review_signal(db, signal.id, api.Review(status="ready"), False))
     db.commit.assert_not_awaited()
     db.rollback.assert_awaited_once()
+
+
+def test_failures_are_logged_without_private_content(monkeypatch, caplog):
+    sentinel = "PRIVATE-SENTINEL-7f3a"
+
+    async def failing_list(db, statuses, limit):
+        raise ValueError(f"bad row: {sentinel}")
+
+    client, _ = _client(monkeypatch)
+    monkeypatch.setattr(api, "list_signals", failing_list)
+
+    async def failing_review(db, signal_id, review, note_given):
+        raise RuntimeError(f"UPDATE ... note={sentinel}")
+
+    monkeypatch.setattr(api, "review_signal", failing_review)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    with caplog.at_level("DEBUG"):
+        assert client.get(api.PREFIX, headers=auth).status_code == 500
+        response = client.patch(f"{api.PREFIX}/{uuid.uuid4()}", json={"status": "ready", "human_review_note": sentinel}, headers=auth)
+    assert response.status_code == 500 and sentinel not in response.text
+    assert "ValueError" in caplog.text and "RuntimeError" in caplog.text
+    assert sentinel not in caplog.text

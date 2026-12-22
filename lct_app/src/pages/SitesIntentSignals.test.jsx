@@ -11,15 +11,19 @@ const signal = { id: ID, conversation_id: "c1", conversation_name: "Garden call"
   context_window: "Before. Could we keep this open? After.", speaker_id: "S1", source_utterance_ids: ["u1"],
   status: "ready", human_reviewed: false, human_review_note: null, sightings: [] };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-let host, root, calls, owner, patch;
+let host, root, calls, owner, patch, saved;
 
 function mockFetch(initialOwner, { list, onPatch } = {}) {
-  calls = []; owner = initialOwner; patch = onPatch;
+  calls = []; owner = initialOwner; patch = onPatch; saved = signal;
   vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
     calls.push({ url: String(url), init });
     if (url === "/api/cloud/owner") return typeof owner === "function" ? owner() : json({ owner });
-    if (init.method === "PATCH") return patch ? patch(init) : json({ ...signal, ...JSON.parse(init.body), human_reviewed: true });
-    return list ? list(url, init) : json({ count: 1, items: [signal] });
+    if (init.method === "PATCH") {
+      if (patch) return patch(init);
+      saved = { ...saved, ...JSON.parse(init.body), human_reviewed: true };
+      return json(saved);
+    }
+    return list ? list(url, init) : json({ count: 1, items: [saved] });
   }));
 }
 
@@ -75,22 +79,32 @@ it("keeps the token in memory only, lists the owner's signals and keeps an unrev
   await act(async () => button("Keep").click());
   await flush();
   expect(backendCalls().filter((c) => c.init.method === "PATCH")).toHaveLength(1);
-  // The saved review is reconciled by reloading the current filter.
+  expect(host.textContent).toContain("kept");
+  // The saved review is then reconciled by re-reading the current filter.
   expect(backendCalls().at(-1).init.method).toBe("GET");
 });
 
-it("drops the token and every signal when ownership is lost while the page is open", async () => {
+
+const pendingChecks = [];
+const holdOwnerChecks = (answer) => { owner = () => new Promise((resolve) => { pendingChecks.push(() => resolve(json({ owner: answer }))); }); };
+const releaseChecks = async () => { while (pendingChecks.length) await act(async () => pendingChecks.shift()()); await flush(); };
+const visibility = (state) => vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+const patches = () => backendCalls().filter((c) => c.init.method === "PATCH");
+
+it("drops the token and every signal when ownership is lost on return to the tab", async () => {
   mockFetch(true);
   await render();
   await enterToken();
   expect(host.textContent).toContain("Could we keep this open?");
   owner = false;
-  await act(async () => window.dispatchEvent(new Event("focus")));
+  visibility("hidden"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  visibility("visible"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
   await flush();
   expect(host.textContent).not.toContain("Could we keep this open?");
   expect(host.textContent).toContain("only for the Site owner");
   owner = true;
-  await act(async () => window.dispatchEvent(new Event("focus")));
+  visibility("hidden"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  visibility("visible"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
   await flush();
   expect(host.querySelector("#lct-backend-token")).not.toBeNull();
 });
@@ -115,34 +129,40 @@ it("sends no review once the token is forgotten while the review's owner check i
   mockFetch(true);
   await render();
   await enterToken();
-  let releaseCheck;
-  owner = () => new Promise((resolve) => { releaseCheck = () => resolve(json({ owner: true })); });
+  holdOwnerChecks(true);
   await act(async () => button("Keep").click());
   await act(async () => button("Close and forget token").click());
-  await act(async () => releaseCheck());
-  await flush();
-  expect(backendCalls().filter((c) => c.init.method === "PATCH")).toEqual([]);
+  await releaseChecks();
+  expect(patches()).toEqual([]);
   expect(host.querySelector("#lct-backend-token")).not.toBeNull();
 });
 
-it("hides private content as soon as the tab is hidden, until a fresh check passes", async () => {
+it("hides private content when the tab is hidden, and a check started before cannot reopen it", async () => {
   mockFetch(true);
   await render();
   await enterToken();
-  let releaseCheck;
-  owner = () => new Promise((resolve) => { releaseCheck = () => resolve(json({ owner: false })); });
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  holdOwnerChecks(true);
+  await act(async () => button("Keep").click()); // its owner check is now pending
+  visibility("hidden"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
   expect(host.textContent).not.toContain("Could we keep this open?");
-  visibility.mockReturnValue("visible");
-  await act(async () => window.dispatchEvent(new Event("focus")));
+  await releaseChecks();
   expect(host.textContent).not.toContain("Could we keep this open?");
-  await act(async () => releaseCheck());
-  await flush();
-  expect(host.textContent).toContain("only for the Site owner");
+  expect(patches()).toEqual([]);
+  visibility("visible");
 });
 
-it("ends the session when the backend refuses the token on a review", async () => {
+it("ends everything when the page is left, even into the back-forward cache", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  await act(async () => window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true })));
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  await act(async () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
+  await flush();
+  expect(host.querySelector("#lct-backend-token")).not.toBeNull();
+});
+
+it("ends the token when the backend refuses it on a review, and asks again", async () => {
   mockFetch(true, { onPatch: () => json({ detail: "no" }, 401) });
   await render();
   await enterToken();
@@ -151,4 +171,44 @@ it("ends the session when the backend refuses the token on a review", async () =
   expect(host.textContent).not.toContain("Could we keep this open?");
   expect(host.textContent).toContain("refused this token");
   expect(host.querySelector("#lct-backend-token")).not.toBeNull();
+});
+
+it("removes a signal that vanished and keeps the reason visible", async () => {
+  mockFetch(true, { onPatch: () => json({ detail: "gone" }, 404) });
+  await render();
+  await enterToken();
+  await act(async () => button("Let go").click()); // the filter button, not the card's
+  await flush();
+  await act(async () => button("Open").click());
+  await flush();
+  const letGo = [...host.querySelectorAll("li button")].find((b) => b.textContent === "Let go");
+  await act(async () => letGo.click());
+  await flush();
+  expect(host.textContent).toContain("no longer available");
+});
+
+it("lets two overlapping reviews both complete", async () => {
+  const second = { ...signal, id: "22345678-1234-4123-8123-123456789abc", raw_text: "Another thread to keep." };
+  mockFetch(true, { list: () => json({ count: 2, items: [signal, second] }),
+    onPatch: (init) => json({ ...(init.body && JSON.parse(init.body)), ...signal, status: "ready", human_reviewed: true,
+      id: backendCalls().at(-1).url.split("/").pop() }) });
+  await render();
+  await enterToken();
+  holdOwnerChecks(true);
+  const keeps = [...host.querySelectorAll("li button")].filter((b) => b.textContent === "Keep");
+  await act(async () => keeps[0].click());
+  await act(async () => keeps[1].click());
+  await releaseChecks();
+  expect(patches().map((c) => c.url.split("/").pop()).sort()).toEqual([ID, second.id].sort());
+});
+
+it("shows a saved review even when re-reading the list then fails", async () => {
+  let reads = 0;
+  mockFetch(true, { list: () => (reads++ === 0 ? json({ count: 1, items: [signal] }) : json({}, 500)) });
+  await render();
+  await enterToken();
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).toContain("kept");
+  expect(host.textContent).toContain("HTTP 500");
 });

@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from lct_python_backend import intent_signals_review_api as api
 from lct_python_backend.models import Conversation, IntentSignal, IntentSignalSighting
@@ -99,10 +99,21 @@ def test_a_review_waiting_on_a_concurrent_delete_is_refused_after_it_commits(mon
                 # The deleter holds the conversation row (uncommitted soft delete).
                 await deleter.execute(update(Conversation).where(Conversation.id == conversation_id)
                                       .values(deleted_at=datetime.now(timezone.utc)))
+                deleter_pid = (await deleter.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+                reviewer_pid = (await reviewer.execute(text("SELECT pg_backend_pid()"))).scalar_one()
                 pending = asyncio.ensure_future(
                     api.review_signal(reviewer, signal_id, api.Review(status="ready"), False))
-                await asyncio.sleep(0.5)
-                assert not pending.done(), "the review must wait for the conversation lock"
+                # Wait until PostgreSQL itself reports the review blocked by the deleter.
+                async with pg_session() as observer:
+                    for _ in range(100):
+                        blockers = (await observer.execute(text("SELECT pg_blocking_pids(:pid)"),
+                                                           {"pid": reviewer_pid})).scalar_one()
+                        if deleter_pid in (blockers or []):
+                            break
+                        assert not pending.done(), "the review finished without waiting for the conversation lock"
+                        await asyncio.sleep(0.05)
+                    else:
+                        pytest.fail("the review was never blocked by the uncommitted delete")
                 await deleter.commit()
                 with pytest.raises(api.SignalNotFound):
                     await asyncio.wait_for(pending, timeout=10)

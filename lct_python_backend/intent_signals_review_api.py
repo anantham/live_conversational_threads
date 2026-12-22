@@ -194,9 +194,10 @@ async def get_signals(status: Optional[str] = Query(None), limit: int = Query(50
     statuses = parse_statuses(status)
     try:
         return await list_signals(db, statuses, limit)
-    except Exception as exc:  # noqa: BLE001 - logged with its trace, reported without detail
-        logger.exception("[intent-signals] list failed")
-        raise HTTPException(500, "Intent signal lookup failed") from exc
+    except Exception as exc:  # noqa: BLE001 - reported without detail
+        # Only the error class: database and validation errors can carry quotes or notes.
+        logger.error("[intent-signals] list failed: %s", type(exc).__name__)
+        raise HTTPException(500, "Intent signal lookup failed") from None
 
 
 @router.patch("/{signal_id}", response_model=Signal)
@@ -207,6 +208,6 @@ async def patch_signal(signal_id: uuid.UUID, body: Review, db: AsyncSession = De
         raise HTTPException(404, "Intent signal not found") from exc
     except ReviewConflict as exc:
         raise HTTPException(409, str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("[intent-signals] review failed for %s", signal_id)
-        raise HTTPException(500, "Intent signal review failed") from exc
+    except Exception as exc:  # noqa: BLE001 - reported without detail
+        logger.error("[intent-signals] review failed for %s: %s", signal_id, type(exc).__name__)
+        raise HTTPException(500, "Intent signal review failed") from None

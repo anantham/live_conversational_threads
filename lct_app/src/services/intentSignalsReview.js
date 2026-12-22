@@ -20,10 +20,10 @@ export class IntentSignalsError extends Error {
  * Whether the signed-in Site account is the owner: 'owner', 'not-owner', or 'unknown' when the
  * check itself failed (network, server error, unreadable reply). Only 'owner' opens the page.
  */
-export async function readSiteOwner(fetchImpl = fetch) {
+export async function readSiteOwner(fetchImpl = fetch, signal) {
   try {
     const response = await fetchImpl('/api/cloud/owner', { credentials: 'same-origin', redirect: 'error',
-      cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) });
+      cache: 'no-store', signal: requestSignal(signal) });
     if (!response.ok) return 'unknown';
     const owner = (await response.json())?.owner;
     return owner === true ? 'owner' : owner === false ? 'not-owner' : 'unknown';
