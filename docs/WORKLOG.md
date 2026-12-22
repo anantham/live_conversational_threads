@@ -1,3 +1,13 @@
+## 2026-12-22 · Early text for live voice requests
+
+High risk, shared service deployment. Test intent is to observe the first
+frame before diarization, verify the same final segments as ordinary JSON,
+and release the temporary audio and slot after a failed send. The new
+response owns cleanup until its last write. The existing server decomposition
+candidate in TECH_DEBT applies to the model and upload lifecycle. Normal
+clients keep their protocol. Roll back by restoring the prior service file
+while idle, with callers continuing to accept single JSON responses.
+
 ## 2026-12-18 00:10 IST · Proposed ADR: mlx-stt long recordings in bounded windows
 
 Low risk, documentation only. No code or service changed. Claude (agent) wrote

@@ -52,7 +52,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 import numpy as np
 
@@ -713,6 +713,31 @@ async def encode_voice_windows(request: Request):
     return await encode_scoped_voice(request, _get_ecapa)
 
 
+class VoiceFrames(Response):
+    """Two newline-delimited JSON objects on one request, without detached work."""
+
+    media_type = "application/x-ndjson"
+
+    def __init__(self, preview, finish, cleanup):
+        super().__init__(headers={"Cache-Control": "no-store"})
+        del self.headers["content-length"]
+        self.preview = preview
+        self.finish = finish
+        self.cleanup = cleanup
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await send({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
+            await send({"type": "http.response.body", "body": self.preview + b"\n", "more_body": True})
+            final = await self.finish()
+            await send({"type": "http.response.body", "body": final.body + b"\n"})
+        finally:
+            # Hold the model slot and the private audio until speaker work ends.
+            import anyio
+            with anyio.CancelScope(shield=True):
+                await self.cleanup()
+
+
 @app.post("/v1/audio/transcriptions")
 async def transcribe(
     file: UploadFile = File(...),
@@ -771,6 +796,34 @@ async def transcribe(
     _inflight["n"] += 1
     audio = None
     rid = uuid.uuid4().hex[:8]
+    handed_off = False
+
+    async def cleanup():
+        try:
+            def _cleanup_request() -> None:
+                if audio is not None:
+                    audio.remove()
+                # Release GPU memory caches after every request. mlx-whisper
+                # (Metal) and pyannote-on-MPS each keep a buffer cache at the
+                # high-water mark of the largest allocation and never free it on
+                # their own -> the server creeps (observed ~11 GB after 7 days).
+                # clear_cache() returns those buffers; model weights stay resident.
+                try:
+                    import mlx.core as mx
+                    mx.clear_cache()
+                except Exception:
+                    pass
+                try:
+                    import torch
+                    if torch.backends.mps.is_available():
+                        torch.mps.empty_cache()
+                except Exception:
+                    pass
+
+            await run_in_threadpool(_cleanup_request)
+        finally:
+            _inflight["n"] -= 1
+            _slots.release()
 
     try:
         # Lazy import remains cheap at module import time, but first-load work is
@@ -872,106 +925,97 @@ async def transcribe(
         _state["ready"] = True
         text = (result.get("text") or "").strip()
 
-        diar_info = None
-        speakers = None
-        if want_diarize:
-            pipe = await run_in_threadpool(_get_diarizer)
-            if pipe is None:                          # missing dep / auth / download — report, don't crash
-                diar_info = {"error": _diar.get("error") or "diarizer unavailable"}
-                log.warning("diarize requested but unavailable: %s", diar_info["error"])
-            else:
-                d0 = time.perf_counter()
-                try:
-                    turns, speakers, linking = await run_in_threadpool(_diarize, pipe, audio, rid)
-                    segments, _labels = stitching.assign_speakers(segments, turns)
-                    d_elapsed = time.perf_counter() - d0
-                    diar_info = {"device": _diar.get("device"), "speakers": speakers, "n_speakers": len(speakers),
-                                 "elapsed_seconds": round(d_elapsed, 3),
-                                 "realtime_x": round(audio_dur / d_elapsed, 2) if (audio_dur and d_elapsed) else None}
-                    if linking:
-                        diar_info["windowing"] = linking
-                    log.info("diarize ok: %d speaker(s) on %s in %.2fs (%.1fx realtime)", len(speakers),
-                             _diar.get("device"), d_elapsed, (audio_dur / d_elapsed) if (audio_dur and d_elapsed) else 0.0)
-                except Exception as exc:
-                    # The transcript has already been computed. Speaker labels are optional
-                    # enrichment, so a decoder/model failure must not throw the transcript
-                    # away or make callers retry the whole recording on another machine.
-                    diar_info = {"error": f"{type(exc).__name__}: {exc}"}
-                    log.exception("diarize FAILED after transcription; returning unlabelled transcript")
-
-        emb_info = None
-        speaker_embeddings = None
-        if want_embeddings:
-            e0 = time.perf_counter()
-            try:
-                segments, speaker_embeddings, edim = await run_in_threadpool(
-                    lambda: _embed_segments(audio.s16(), segments)
-                )
-                if edim:
-                    emb_info = {"model": "speechbrain/spkrec-ecapa-voxceleb", "dim": edim,
-                                "n_speaker_vectors": len(speaker_embeddings or {}),
-                                "elapsed_seconds": round(time.perf_counter() - e0, 3)}
-                    log.info("embeddings ok: %d-dim ECAPA, %d speaker vec(s) in %.2fs",
-                             edim, len(speaker_embeddings or {}), time.perf_counter() - e0)
+        async def finish():
+            nonlocal segments
+            diar_info = None
+            speakers = None
+            if want_diarize:
+                pipe = await run_in_threadpool(_get_diarizer)
+                if pipe is None:                          # missing dep / auth / download — report, don't crash
+                    diar_info = {"error": _diar.get("error") or "diarizer unavailable"}
+                    log.warning("diarize requested but unavailable: %s", diar_info["error"])
                 else:
-                    emb_info = {"error": _ecapa.get("error") or "embedder unavailable"}
-                    log.warning("embeddings requested but unavailable: %s", emb_info["error"])
-            except Exception as e:  # never fail the whole transcription on embeddings
-                emb_info = {"error": f"{type(e).__name__}: {e}"}
-                log.exception("embeddings FAILED")
+                    d0 = time.perf_counter()
+                    try:
+                        turns, speakers, linking = await run_in_threadpool(_diarize, pipe, audio, rid)
+                        segments, _labels = stitching.assign_speakers(segments, turns)
+                        d_elapsed = time.perf_counter() - d0
+                        diar_info = {"device": _diar.get("device"), "speakers": speakers, "n_speakers": len(speakers),
+                                     "elapsed_seconds": round(d_elapsed, 3),
+                                     "realtime_x": round(audio_dur / d_elapsed, 2) if (audio_dur and d_elapsed) else None}
+                        if linking:
+                            diar_info["windowing"] = linking
+                        log.info("diarize ok: %d speaker(s) on %s in %.2fs (%.1fx realtime)", len(speakers),
+                                 _diar.get("device"), d_elapsed, (audio_dur / d_elapsed) if (audio_dur and d_elapsed) else 0.0)
+                    except Exception as exc:
+                        # The transcript has already been computed. Speaker labels are optional
+                        # enrichment, so a decoder/model failure must not throw the transcript
+                        # away or make callers retry the whole recording on another machine.
+                        diar_info = {"error": f"{type(exc).__name__}: {exc}"}
+                        log.exception("diarize FAILED after transcription; returning unlabelled transcript")
 
-        log.info(
-            "transcribe ok: file=%s audio=%.1fs in %.2fs (%.1fx realtime) segs=%d lang=%s chars=%d diarize=%s",
-            file.filename, audio_dur or 0.0, elapsed,
-            (audio_dur / elapsed) if audio_dur else 0.0, len(segments), result.get("language"), len(text), want_diarize,
-        )
-        if DEBUG:
-            log.debug("transcript preview: %s", text[:300])
-        return JSONResponse({
-            "text": text,
-            "segments": segments,
-            "language": result.get("language"),
-            "speakers": speakers,
-            "speaker_embeddings": speaker_embeddings,
-            "diarization": diar_info,
-            "embeddings": emb_info,
-            "_engine": "mlx-whisper",
-            "_model": DEFAULT_MODEL,
-            "_requested_model": model,
-            "_elapsed_seconds": round(elapsed, 3),
-            "_vad_gated": False,
-            "_vad_analysis": serialized_vad,
-        })
+            emb_info = None
+            speaker_embeddings = None
+            if want_embeddings:
+                e0 = time.perf_counter()
+                try:
+                    segments, speaker_embeddings, edim = await run_in_threadpool(
+                        lambda: _embed_segments(audio.s16(), segments)
+                    )
+                    if edim:
+                        emb_info = {"model": "speechbrain/spkrec-ecapa-voxceleb", "dim": edim,
+                                    "n_speaker_vectors": len(speaker_embeddings or {}),
+                                    "elapsed_seconds": round(time.perf_counter() - e0, 3)}
+                        log.info("embeddings ok: %d-dim ECAPA, %d speaker vec(s) in %.2fs",
+                                 edim, len(speaker_embeddings or {}), time.perf_counter() - e0)
+                    else:
+                        emb_info = {"error": _ecapa.get("error") or "embedder unavailable"}
+                        log.warning("embeddings requested but unavailable: %s", emb_info["error"])
+                except Exception as e:  # never fail the whole transcription on embeddings
+                    emb_info = {"error": f"{type(e).__name__}: {e}"}
+                    log.exception("embeddings FAILED")
+
+            log.info(
+                "transcribe ok: file=%s audio=%.1fs in %.2fs (%.1fx realtime) segs=%d lang=%s chars=%d diarize=%s",
+                file.filename, audio_dur or 0.0, elapsed,
+                (audio_dur / elapsed) if audio_dur else 0.0, len(segments), result.get("language"), len(text), want_diarize,
+            )
+            if DEBUG:
+                log.debug("transcript preview: %s", text[:300])
+            return JSONResponse({
+                "text": text,
+                "segments": segments,
+                "language": result.get("language"),
+                "speakers": speakers,
+                "speaker_embeddings": speaker_embeddings,
+                "diarization": diar_info,
+                "embeddings": emb_info,
+                "_engine": "mlx-whisper",
+                "_model": DEFAULT_MODEL,
+                "_requested_model": model,
+                "_elapsed_seconds": round(elapsed, 3),
+                "_vad_gated": False,
+                "_vad_analysis": serialized_vad,
+            })
+
+        if response_format == "voice_frames_v1" and want_diarize and text:
+            preview = JSONResponse({
+                "text": text, "segments": segments, "language": result.get("language"),
+                "_engine": "mlx-whisper", "_model": DEFAULT_MODEL,
+                "_elapsed_seconds": round(elapsed, 3), "_vad_gated": False,
+                "_vad_analysis": serialized_vad,
+            })
+            response = VoiceFrames(preview.body, finish, cleanup)
+            handed_off = True
+            return response
+        return await finish()
     except Exception as exc:  # fail loudly, never silently (AGENTS.md §9)
         _state["failures"] += 1
         log.exception("transcribe FAILED: file=%s", file.filename)
         return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"})
     finally:
-        try:
-            def _cleanup_request() -> None:
-                if audio is not None:
-                    audio.remove()
-                # Release GPU memory caches after every request. mlx-whisper
-                # (Metal) and pyannote-on-MPS each keep a buffer cache at the
-                # high-water mark of the largest allocation and never free it on
-                # their own -> the server creeps (observed ~11 GB after 7 days).
-                # clear_cache() returns those buffers; model weights stay resident.
-                try:
-                    import mlx.core as mx
-                    mx.clear_cache()
-                except Exception:
-                    pass
-                try:
-                    import torch
-                    if torch.backends.mps.is_available():
-                        torch.mps.empty_cache()
-                except Exception:
-                    pass
-
-            await run_in_threadpool(_cleanup_request)
-        finally:
-            _inflight["n"] -= 1
-            _slots.release()
+        if not handed_off:
+            await cleanup()
 
 
 def _apply_memory_tripwires() -> None:

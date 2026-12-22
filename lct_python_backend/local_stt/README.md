@@ -120,3 +120,15 @@ Install `windowing.py`, `stitching.py`, `long_audio.py`, `memory_counters.py`, `
 The M5 Swift service can send consented, non-overlapping solo windows to the Python service at `/internal/voice/ecapa`. This endpoint accepts bounded 16 kHz mono PCM only from a same-machine, non-browser request. It encodes the windows with `speechbrain/spkrec-ecapa-voxceleb` and returns a unit 192-value vector by default. With `X-Voice-Window-Frames` of 40000 or 80000 it returns one vector for each of two to four windows. Swift qualifies each model independently and reports accepted half-open `source_frames`. Opt-in ECAPA `include_voice_suggestions=true` also allows lower-cohesion evidence in `speaker_voice_suggestions` for matching only. Install the Python update first. Install `voice_interop.py` beside `server.py` when updating a standalone Python LaunchAgent checkout. For ECAPA voice samples, the Swift `FLUIDAUDIO_STT_LIVE_TEXT_URL` must name that Python service using a numeric loopback address.
 
 Run `swift build -c release` and `scripts/test-qualification.sh` from `fluidaudio_stt` for the synthetic isolation, outlier and overlap checks.
+
+### Optional early text for voice notes
+
+Clients requesting speaker work can set the form field `response_format=voice_frames_v1`.
+With speech, check for `application/x-ndjson`. The first line contains the complete
+recognized text and timed segments before speaker assignment. The second is
+the normal enriched response for that same upload. Use the second line for
+speaker data only. A missing second line means speaker work is incomplete.
+Never replay a send or upload because this optional line was lost. Check the
+response type first. Existing servers, ordinary requests, silence, empty text
+and error responses still use one JSON document. Both frames share one model
+slot and one temporary file. There is no separate result store or polling URL.
