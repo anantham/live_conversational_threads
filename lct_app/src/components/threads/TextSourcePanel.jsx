@@ -7,6 +7,7 @@ import { buildMediaSeekUrl, mediaOffsetLabel, selectMediaRef } from "../../servi
 import { readingCopy } from "../../services/mapSpeakers";
 import { buildSpeakerDisplayNames, transcriptSpeakerLabels } from "../../services/speakerDisplay";
 import { activeUtteranceAtTime } from "./playheadSyncModel";
+import CitedBy, { useOpenCitations } from "./CitedBy";
 
 function tierSummary(bundle) {
   const nodes = Array.isArray(bundle?.graph_data) ? bundle.graph_data : [];
@@ -34,7 +35,10 @@ export default function TextSourcePanel({
   onPlayheadTimeUpdate,
   audioSeekRequest = null,
   onAudioSeekHandled,
+  citations = null,
+  onSelectCitation,
 }) {
+  const [openCitations, toggleCitations] = useOpenCitations();
   const transcript = typeof bundle.full_transcript === "string" ? bundle.full_transcript : "";
   const utterances = useMemo(() => {
     const rows = readingCopy(bundle).utterances;
@@ -192,6 +196,8 @@ export default function TextSourcePanel({
             )}
           </div>}
           <p className="mt-1 whitespace-pre-wrap break-words">{row.text}</p>
+          {citations?.get(String(row.id)) && <CitedBy cited={citations.get(String(row.id))} open={openCitations.has(String(row.id))}
+            onToggle={() => toggleCitations(String(row.id))} onSelect={onSelectCitation} />}
         </div>;
       })}
       {mode === "gemini" && hasGeminiNotes && (
@@ -226,4 +232,4 @@ export default function TextSourcePanel({
   </aside>;
 }
 
-TextSourcePanel.propTypes = { bundle: PropTypes.object.isRequired, selection: PropTypes.object, compact: PropTypes.bool, onClose: PropTypes.func, onRenameSpeaker: PropTypes.func, namesStayInView: PropTypes.bool, sectionMode: PropTypes.oneOf(["transcript", "utterances", "gemini"]), onSectionChange: PropTypes.func, audioUrl: PropTypes.string, playheadSeconds: PropTypes.number, followPlayhead: PropTypes.bool, onToggleFollowPlayhead: PropTypes.func, onPlayheadTimeUpdate: PropTypes.func, audioSeekRequest: PropTypes.object , onAudioSeekHandled: PropTypes.func };
+TextSourcePanel.propTypes = { bundle: PropTypes.object.isRequired, selection: PropTypes.object, compact: PropTypes.bool, onClose: PropTypes.func, onRenameSpeaker: PropTypes.func, namesStayInView: PropTypes.bool, sectionMode: PropTypes.oneOf(["transcript", "utterances", "gemini"]), onSectionChange: PropTypes.func, audioUrl: PropTypes.string, playheadSeconds: PropTypes.number, followPlayhead: PropTypes.bool, onToggleFollowPlayhead: PropTypes.func, onPlayheadTimeUpdate: PropTypes.func, audioSeekRequest: PropTypes.object , onAudioSeekHandled: PropTypes.func, citations: PropTypes.instanceOf(Map), onSelectCitation: PropTypes.func };

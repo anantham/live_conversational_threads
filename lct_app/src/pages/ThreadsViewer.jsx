@@ -57,6 +57,7 @@ import { findClaimIndex, withClaimEvidence, withEpistemic } from "../services/cl
 import { configuredMapRoutes, MAP_PROVIDERS, verifyFactualClaim } from "../services/cloud/openRouterClient.js";
 import { useSitesRuntime } from "../contexts/SitesRuntimeContext";
 import { enrichGraphNodesWithProvenance } from "../components/graphProvenance";
+import { buildCitationIndex } from "../components/threads/citationIndex";
 import {
   getThreadsLibraryRecord,
   getThreadsLibraryRecordByDriveFileId,
@@ -588,6 +589,8 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
     const contributions = buildSpeakerContributions(baseNodes, reading?.utterances || []);
     return baseNodes.map(node => ({ ...node, speaker_contributions: contributions.get(String(node.id)) }));
   }, [baseNodes, reading?.utterances]);
+  // Transcript → map (ADR-077): which nodes and quoted links cite each passage.
+  const citations = useMemo(() => buildCitationIndex(flatNodes, reading?.edges || []), [flatNodes, reading?.edges]);
   const searchDocuments = useMemo(() => buildConversationSearchDocuments(flatNodes, reading?.utterances || [], reading?.full_transcript), [flatNodes, reading]);
   const speakerColorMap = useMemo(() => buildSpeakerColorMapForNodes(flatNodes), [flatNodes]);
   const speakerDisplayNames = useMemo(() => buildSpeakerDisplayNames(reading || {}), [reading]);
@@ -1057,9 +1060,14 @@ function ThreadsViewerContent({ privateBundle, onPrivateClose }) {
   </>;
   const namesStayInView = privateMode || ephemeral || Boolean(publicId);
   const renderedViewMode = !compactViewer && viewMode === "cards" ? "graph" : viewMode;
+  // A cited passage opens its node where the reader is: selected on the graph, otherwise focused in Discussion.
+  const selectCitation = (id) => {
+    if (!id) return;
+    if (renderedViewMode === "graph") { requestMapTarget(id); setSelectedNode(id); } else onFindNode(id);
+  };
   const renderSourcePanel = (node) => sourceTextSelection || !selectYouTubeRef(bundle)
-    ? <TextSourcePanel bundle={bundle} selection={sourceTextSelection} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} onClose={() => setSourceOpen(false)} sectionMode={textSourceMode} onSectionChange={setTextSourceMode} audioUrl={localAudioUrl} playheadSeconds={playheadSeconds} followPlayhead={followPlayhead} onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)} onPlayheadTimeUpdate={playedTo} audioSeekRequest={playerSeekRequest} onAudioSeekHandled={audioSeekHandled} />
-    : <YouTubeSourcePanel bundle={bundle} node={node} nodes={flatNodes} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} seekRequest={sourceSeek} onSeekHandled={sourceSeekHandled} onNavigatePassage={seekSourcePassage} recordTimings={!privateMode} onClose={() => setSourceOpen(false)} />;
+    ? <TextSourcePanel bundle={bundle} selection={sourceTextSelection} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} onClose={() => setSourceOpen(false)} sectionMode={textSourceMode} onSectionChange={setTextSourceMode} audioUrl={localAudioUrl} playheadSeconds={playheadSeconds} followPlayhead={followPlayhead} onToggleFollowPlayhead={() => setFollowPlayhead((v) => !v)} onPlayheadTimeUpdate={playedTo} audioSeekRequest={playerSeekRequest} onAudioSeekHandled={audioSeekHandled} citations={citations} onSelectCitation={selectCitation} />
+    : <YouTubeSourcePanel bundle={bundle} node={node} nodes={flatNodes} compact={narrowViewer} onRenameSpeaker={renameSpeaker} namesStayInView={namesStayInView} seekRequest={sourceSeek} onSeekHandled={sourceSeekHandled} onNavigatePassage={seekSourcePassage} recordTimings={!privateMode} onClose={() => setSourceOpen(false)} citations={citations} onSelectCitation={selectCitation} />;
   const toolbar = <ThreadsViewerToolbar
     viewMode={renderedViewMode} modes={["landscape", "graph", "discussion", ...(compactViewer ? ["cards"] : [])]}
     onViewModeChange={(mode) => { setViewMode(mode); setMobileMapOpen(mode === "graph"); }}

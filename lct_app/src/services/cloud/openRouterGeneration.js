@@ -42,6 +42,7 @@ export const RECORDING_MAP_PROMPT = [
   'Every referenced parent must exist among your nodes and have a strictly greater semantic_level than its child; never use self-links or cycles. Copy both its level and local id; missing nodes or wrong coordinates are rejected.',
   'Do not output children_ids or memberships: the application derives those reciprocal fields from your parent links without changing your choices.',
   'Use typed node references for from_node_id and to_node_id on edges. When the conversation returns to an earlier subject, an edge with edge_kind temporal can record the callback. Use an empty edges array when no relation is defensible.',
+  'Every edge must quote both of its endpoints in evidence: at least one {"endpoint":"from"} and one {"endpoint":"to"} entry, each with an utterance_id from that endpoint node\'s own evidence and a quote copied character for character from that utterance, long enough to occur only once in it. Similarity or nearness is not support. An edge without such quotes is discarded, so leave it out.',
   'Create meaningful ordered conversation threads when the utterances support a path; give each path a unique thread id and descriptive title.',
   'Each path needs at least one step. Use distinct moment_id typed references copied exactly from an authored node id and semantic_level in that path, and cite each step\'s evidence as a {"from","to"} range copied exactly from the supplied utterance IDs; never repeat a moment within a path.',
   'Use an empty conversation_threads array when no path is defensible.',

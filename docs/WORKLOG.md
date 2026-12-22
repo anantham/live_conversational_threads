@@ -1,3 +1,14 @@
+## 2026-12-22 · Two-way evidence links (owner decision 6, ADR-077)
+
+Medium risk (generation rules + UI; self-review). Links in generated maps now need exact quotes from
+both endpoints (`linkEvidence.js`); unsupported links are dropped and counted (`link_evidence`,
+`unquoted_links` log). Transcript passages show a collapsed "cited · N" marker listing citing nodes
+and quoted links (`citationIndex.js`, `CitedBy.jsx`, Text and YouTube source panels); NodeDetail
+quotes open the exact turn. Files: `src/services/cloud/{linkEvidence,recordingThreads,generationSchema,
+openRouterGeneration,glanceDetailPipeline}.js`, `sites/{openRouter,replayTrial}.js`,
+`src/components/{NodeDetail.jsx,threads/*}`, `src/pages/ThreadsViewer.jsx`. Remaining: uncited
+executive summary; childless higher-tier nodes may have empty evidence (not enforced).
+
 ## 2026-12-22 · Early text for live voice requests
 
 High risk, shared service deployment. Test intent is to observe the first

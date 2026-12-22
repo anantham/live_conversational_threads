@@ -38,13 +38,19 @@ function node(level) {
   };
 }
 
+// ADR-077: a link must quote both endpoints; the validator drops any link whose quotes do not hold.
+const linkCitation = {
+  type: 'object', additionalProperties: false, required: ['endpoint', 'utterance_id', 'quote'],
+  properties: { endpoint: { type: 'string', enum: ['from', 'to'] }, utterance_id: string, quote: string },
+};
 export const edge = {
   type: 'object', additionalProperties: false,
-  required: ['id', 'from_node_id', 'to_node_id', 'relation_type', 'edge_kind', 'explanation', 'relation_text'],
+  required: ['id', 'from_node_id', 'to_node_id', 'relation_type', 'edge_kind', 'explanation', 'relation_text', 'evidence'],
   properties: {
     id: string, from_node_id: reference(levels), to_node_id: reference(levels), relation_type: string,
     edge_kind: { type: 'string', enum: ['semantic', 'temporal'] },
     explanation: string, relation_text: string,
+    evidence: { type: 'array', items: linkCitation },
   },
 };
 const threadStep = {

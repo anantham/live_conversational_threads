@@ -25,12 +25,14 @@ const baseGraph = () => ({
   metadata: { conversation_title: 'Generated title', executive_summary: 'Generated summary.' },
   nodes: [
     { ...node('moment', 1, [], ['utterance-0001']), parent_id: 'idea', speaker_id: 'S1' },
-    { ...node('idea', 2, ['moment']), parent_id: 'topic' },
+    { ...node('idea', 2, ['moment'], ['utterance-0001']), parent_id: 'topic' },
     { ...node('topic', 3, ['idea']), parent_id: 'theme' },
     { ...node('theme', 4, ['topic']), parent_id: 'arc' },
     node('arc', 5, ['theme']),
   ],
-  edges: [{ id: 'edge-1', from_node_id: 'moment', to_node_id: 'idea', relation_type: 'supports', edge_kind: 'semantic' }],
+  edges: [{ id: 'edge-1', from_node_id: 'moment', to_node_id: 'idea', relation_type: 'supports', edge_kind: 'semantic',
+    evidence: [{ endpoint: 'from', utterance_id: 'utterance-0001', quote: 'First thought' },
+      { endpoint: 'to', utterance_id: 'utterance-0001', quote: 'thought.' }] }],
   conversation_threads: [{ id: 'thread-1', title: 'Generated thread',
     steps: [{ moment_id: 'moment', evidence_utterance_ids: ['utterance-0001'] }] }],
 });
@@ -47,7 +49,10 @@ describe('createRecordingThreads', () => {
     const opened = await readThreadsFile(file);
     expect(opened).toEqual(bundle);
     expect(opened.graph_data.map((item) => item.semantic_level)).toEqual([1, 2, 3, 4, 5]);
-    expect(opened.edges).toEqual(graph.edges);
+    expect(opened.edges).toEqual([{ id: 'edge-1', from_node_id: 'moment', to_node_id: 'idea', relation_type: 'supports', edge_kind: 'semantic',
+      evidence: [{ node_id: 'moment', utterance_id: 'utterance-0001', quote: 'First thought', start: 0, end: 13 },
+        { node_id: 'idea', utterance_id: 'utterance-0001', quote: 'thought.', start: 6, end: 14 }] }]);
+    expect(opened.link_evidence).toEqual({ rule: 'quote-both-endpoints-v1', kept: 1, dropped: 0 });
     expect(opened.conversation_threads).toEqual(graph.conversation_threads);
     expect(opened.source_tokens).toEqual([
       { text: 'First ', speaker: 'S1', start_ms: 1000, end_ms: 1500 },
@@ -136,6 +141,47 @@ describe('createRecordingThreads', () => {
     expect(bundle.graph_data[0].summary).toBe('Generated summary');
     expect(bundle.edges[0].explanation).toBe('A semantic relationship');
     expect(JSON.parse(json)).toEqual(bundle);
+  });
+
+  describe('links only where quotes from both endpoints support them (ADR-077)', () => {
+    const linkWith = (evidence) => { const g = baseGraph(); g.edges[0].evidence = evidence; return createRecordingThreads({ ...source, graph: g }); };
+    const from = { endpoint: 'from', utterance_id: 'utterance-0001', quote: 'First thought' };
+    const to = { endpoint: 'to', utterance_id: 'utterance-0001', quote: 'thought.' };
+    it.each([
+      ['no evidence', undefined],
+      ['an empty list', []],
+      ['one endpoint only', [from]],
+      ['a paraphrase', [from, { ...to, quote: 'a thought' }]],
+      ['a quote too short to identify', [from, { ...to, quote: 't.' }]],
+      ['a turn outside the endpoint evidence', [from, { ...to, utterance_id: 'utterance-0002', quote: 'Reply.' }]],
+      ['an unknown endpoint', [from, { ...to, endpoint: 'sideways' }]],
+      ['a node that is not an endpoint', [from, { node_id: 'topic', utterance_id: 'utterance-0001', quote: 'thought.' }]],
+      ['a malformed citation', [from, 'thought.']],
+    ])('drops the link and counts it for %s, keeping the map', (_label, evidence) => {
+      const { bundle, linkEvidence } = linkWith(evidence);
+      expect(bundle.edges).toEqual([]);
+      expect(bundle.graph_data).toHaveLength(5);
+      expect(linkEvidence).toEqual({ rule: 'quote-both-endpoints-v1', kept: 0, dropped: 1 });
+      expect(bundle.link_evidence).toEqual(linkEvidence);
+    });
+    it('refuses a quote that occurs twice in the cited turn', () => {
+      const g = baseGraph();
+      const twice = { ...source, finalTokens: [{ text: 'so so we go.', speaker: 'S1', startMs: 0, endMs: 900 }] };
+      g.edges[0].evidence = [{ endpoint: 'from', utterance_id: 'utterance-0001', quote: 'so we go.' },
+        { endpoint: 'to', utterance_id: 'utterance-0001', quote: 'so ' }];
+      expect(createRecordingThreads({ ...twice, graph: g }).bundle.edges).toEqual([]);
+    });
+    it('re-validates a saved map in its stored form and keeps the exact offsets', () => {
+      const first = linkWith([from, to]).bundle;
+      const again = createRecordingThreads({ ...source, graph: { ...baseGraph(), edges: first.edges } }).bundle;
+      expect(again.edges).toEqual(first.edges);
+      const { quote, start, end } = again.edges[0].evidence[1];
+      expect(again.utterances[0].text.slice(start, end)).toBe(quote);
+    });
+    it('still rejects a malformed link before looking at quotes', () => {
+      const g = baseGraph(); g.edges[0].to_node_id = 'missing';
+      expect(() => createRecordingThreads({ ...source, graph: g })).toThrow(expect.objectContaining({ validationStage: 'edges' }));
+    });
   });
 
   it.each([

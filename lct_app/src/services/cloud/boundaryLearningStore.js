@@ -82,7 +82,11 @@ function retargetReferences(bundle, srcId, dstId) {
         if (!edge || typeof edge !== 'object') return edge;
         const from = String(edge.from_node_id) === srcId ? dstId : edge.from_node_id;
         const to = String(edge.to_node_id) === srcId ? dstId : edge.to_node_id;
-        return from === edge.from_node_id && to === edge.to_node_id ? edge : { ...edge, from_node_id: from, to_node_id: to };
+        if (from === edge.from_node_id && to === edge.to_node_id) return edge;
+        // A link's quotes follow its endpoint into the merged node (ADR-077).
+        const evidence = Array.isArray(edge.evidence)
+          ? edge.evidence.map(c => (c && String(c.node_id) === srcId ? { ...c, node_id: dstId } : c)) : edge.evidence;
+        return { ...edge, from_node_id: from, to_node_id: to, ...(evidence === undefined ? {} : { evidence }) };
       })
       .filter(edge => !edge || typeof edge !== 'object' || String(edge.from_node_id) !== String(edge.to_node_id));
   }
