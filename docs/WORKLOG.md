@@ -1,3 +1,12 @@
+## 2026-12-22 · #344 round 30: stopped per the two-round rule (not merged)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 540545c38383544e3f0fead5ce8622f471397d8a · packet sha256 b626a0d6cf588e85b1563cf7dacb0c3c81fc3632581fe8441ad4209a93bdc352 · verdict FINDINGS · 2026-12-22
+Open majors: a lost Start reconciliation can leave the Mac recording with no bounded warning; an
+invalid archive response can keep blocking the save after a confirmed Stop. Open minors: a
+progressing JSON poll can monopolize polling; an archive-only 410 still suggests recovery; a late
+Cancel refusal can affect a newer recording; unknown ending reasons first seen at Stop are not
+shown. Rounds 28 and 29 each also found a new major, so the loop stopped here for a decision.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 5ad77c9d (round 29)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 5ad77c9d682a083752f91f99b0dbce92c3b0cb08 · packet sha256 1f883f59959b219132d5f15b47d95f8c93eb4009bb46785b575426afdadbff5c · verdict FINDINGS · 2026-12-22
