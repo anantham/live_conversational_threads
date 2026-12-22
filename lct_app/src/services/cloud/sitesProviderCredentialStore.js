@@ -1,8 +1,16 @@
-import { MAP_PROVIDER_IDS, SPEECH_PROVIDERS, validModelId, validPersonalKey } from './sitesProviderPreferences.js';
+import { MAP_PROVIDER_IDS, SPEECH_PROVIDERS, TALKMAP_BRIDGE_CREDENTIAL_ID, M5_SPEECH_CREDENTIAL_ID, validModelId, validPersonalKey } from './sitesProviderPreferences.js';
+
+import { TAILNET_POLICY, m5CredentialOrigin, normalizeTalkMapBridgeUrl } from '../tailnetEndpoint.js';
+
+// Keys that may be sent only to the address they were saved for. Each canonicalizes its origin.
+const ORIGIN_BOUND = {
+  [TALKMAP_BRIDGE_CREDENTIAL_ID]: origin => normalizeTalkMapBridgeUrl(origin),
+  [M5_SPEECH_CREDENTIAL_ID]: origin => (origin && TAILNET_POLICY.path && m5CredentialOrigin(`${origin}${TAILNET_POLICY.path}`) === origin ? origin : null),
+};
 
 const databaseName = 'lct.sites.provider-credentials';
 const storeName = 'providers';
-const providerIds = new Set([...MAP_PROVIDER_IDS, ...Object.keys(SPEECH_PROVIDERS)]);
+const providerIds = new Set([...MAP_PROVIDER_IDS, ...Object.keys(SPEECH_PROVIDERS), TALKMAP_BRIDGE_CREDENTIAL_ID]);
 const encode = new TextEncoder();
 const decode = new TextDecoder();
 const storageError = () => new Error('Saved provider keys are unavailable in this browser.');
@@ -36,8 +44,14 @@ async function transaction(mode, action) {
   } finally { db.close(); }
 }
 
-function encryption(iv, id) {
-  return { name: 'AES-GCM', iv, additionalData: encode.encode(id) };
+// The origin is authenticated as additional data, so an edited binding fails to decrypt.
+// `legacy` reads an M5 speech key saved before binding; it is returned without an origin and
+// is therefore never sent anywhere until it is saved again for an address.
+function encryption(iv, id, origin, { legacy = false } = {}) {
+  const bound = ORIGIN_BOUND[id];
+  if (bound && !legacy && (!origin || bound(origin) !== origin)) throw storageError();
+  const scope = bound && !legacy ? JSON.stringify([id, origin]) : id;
+  return { name: 'AES-GCM', iv, additionalData: encode.encode(scope) };
 }
 
 function normalizeModels(models) {
@@ -57,23 +71,24 @@ export async function readSavedProviderCredentials() {
     return () => request.result;
   });
   const decoded = await Promise.allSettled(records.filter(record => providerIds.has(record.id)).map(async record => {
-    const bytes = await crypto.subtle.decrypt(encryption(record.iv, record.id), record.wrappingKey, record.ciphertext);
+    const legacy = record.id === M5_SPEECH_CREDENTIAL_ID && record.origin === undefined;
+    const bytes = await crypto.subtle.decrypt(encryption(record.iv, record.id, record.origin, { legacy }), record.wrappingKey, record.ciphertext);
     const key = decode.decode(bytes);
     if (!validPersonalKey(key) || typeof record.revision !== 'string') throw storageError();
     const modelsFetchedAt = Number.isSafeInteger(record.modelsFetchedAt) ? record.modelsFetchedAt : 0;
-    return [record.id, { key, revision: record.revision, models: normalizeModels(record.models), modelsFetchedAt }];
+    return [record.id, { key, ...(ORIGIN_BOUND[record.id] && !legacy ? { origin: record.origin } : {}), revision: record.revision, models: normalizeModels(record.models), modelsFetchedAt }];
   }));
   return { entries: Object.fromEntries(decoded.flatMap(item => item.status === 'fulfilled' ? [item.value] : [])),
     unreadable: decoded.some(item => item.status === 'rejected') };
 }
 
-export async function writeSavedProviderKey(id, key) {
+export async function writeSavedProviderKey(id, key, origin) {
   if (!providerIds.has(id) || !validPersonalKey(key)) throw storageError();
   const wrappingKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(encryption(iv, id), wrappingKey, encode.encode(key));
+  const ciphertext = await crypto.subtle.encrypt(encryption(iv, id, origin), wrappingKey, encode.encode(key));
   const revision = crypto.randomUUID();
-  await transaction('readwrite', records => { records.put({ id, revision, wrappingKey, iv, ciphertext, models: [] }); });
+  await transaction('readwrite', records => { records.put({ id, ...(ORIGIN_BOUND[id] ? { origin } : {}), revision, wrappingKey, iv, ciphertext, models: [] }); });
 }
 
 export async function deleteSavedProviderKey(id) {

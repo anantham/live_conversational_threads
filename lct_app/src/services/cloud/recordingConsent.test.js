@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Pin the build default so the default M5 address does not depend on a developer's VITE_STT_EDGE_URL.
 vi.hoisted(() => { vi.stubEnv('VITE_STT_EDGE_URL', 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions'); });
-import { RECORDING_CONSENT_VERSION, hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent } from './recordingConsent.js';
+import { RECORDING_CONSENT_VERSION, hasRecordingConsent, m5ServerOrigin, recordingRecipients, rememberRecordingConsent, talkMapBridgeOrigin } from './recordingConsent.js';
 
 const KEY = 'lct.recording_consent.v1';
 const M5 = 'm5_tailnet:https://adityas-macbook-pro.tail4741ad.ts.net:5443';
@@ -25,6 +25,19 @@ describe('recordingRecipients', () => {
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'soniox' })).toEqual(['soniox']);
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet' })).toEqual([M5]);
     expect(recordingRecipients({ transcribe: true, voiceProvider: 'm5_tailnet', sonioxFallback: true })).toEqual([M5, 'soniox:fallback']);
+  });
+
+  it('names TalkMap and only its configured meeting diarization server, never Soniox', () => {
+    const plan = { transcribe: true, voiceProvider: 'talkmap_mac', talkMapUrl: 'http://127.0.0.1:8789', m5Url: OTHER, talkMapMode: 'meeting', sonioxFallback: true };
+    expect(recordingRecipients(plan)).toEqual(['talkmap_mac:http://127.0.0.1:8789', 'm5_tailnet:https://other-mac.tail4741ad.ts.net:5443']);
+    expect(recordingRecipients({ ...plan, m5Url: '' })).toEqual(['talkmap_mac:http://127.0.0.1:8789']);
+    expect(recordingRecipients({ ...plan, m5Url: '   ' })).toEqual(['talkmap_mac:http://127.0.0.1:8789']);
+    expect(recordingRecipients({ ...plan, talkMapMode: 'in_person' })).toEqual(['talkmap_mac:http://127.0.0.1:8789']);
+    expect(recordingRecipients({ ...plan, talkMapUrl: 'https://adityas-macbook-pro.tail4741ad.ts.net:5449/', m5Url: '' }))
+      .toEqual(['talkmap_mac:https://adityas-macbook-pro.tail4741ad.ts.net:5449']);
+    // Empty defaults to loopback; malformed never throws and is named as given.
+    expect(talkMapBridgeOrigin('')).toBe('http://127.0.0.1:8789');
+    expect(talkMapBridgeOrigin('not a url')).toBe('not a url');
   });
 
   it('tells one M5 server from another, and treats an empty address as the default server', () => {

@@ -100,4 +100,70 @@ describe('liveRecordingSessionFactory', () => {
     });
     expect(current.start).toHaveBeenCalledTimes(1);
   });
+
+  it('routes kind=talkmap through TalkMapLocalLiveSession with frozen bridge token and mode', async () => {
+    let capturedTalkMapOpts = null;
+    class FakeTalkMap {
+      constructor(opts) { capturedTalkMapOpts = opts; }
+      start = vi.fn().mockResolvedValue(undefined);
+    }
+    const onVoiceHealth = vi.fn();
+    const onStoppedClearRecoverable = vi.fn();
+    let current = null;
+
+    current = createLiveRecordingSession({
+      kind: 'talkmap',
+      plan: {
+        transcribe: true,
+        talkMapUrl: 'https://adityas-macbook-pro.tail4741ad.ts.net:5449',
+        talkMapToken: 'bridge-secret',
+        talkMapMode: 'meeting',
+        m5Url: 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions',
+        m5Token: 'm5-secret',
+        includeVoiceSamples: true,
+        voiceRecordingId: 'rec-tm-1',
+      },
+      isMine: s => s === current,
+      isShown: s => s === current,
+      onStageUpdate: vi.fn(),
+      onPausedAgain: vi.fn(),
+      onKeep: vi.fn(),
+      onAudio: vi.fn(),
+      onAudioChunk: vi.fn(),
+      onMicStream: vi.fn(),
+      onTranscript: vi.fn(),
+      onVoiceSamples: vi.fn(),
+      onVoiceMetrics: vi.fn(),
+      onVoiceHealth,
+      onFailure: vi.fn(),
+      onStoppedClearRecoverable,
+      voiceStartedRef: { current: Date.now() },
+      voiceFirstRef: { current: false },
+      SessionClasses: { TalkMapLocalLiveSession: FakeTalkMap },
+    });
+
+    expect(current).toBeInstanceOf(FakeTalkMap);
+    expect(capturedTalkMapOpts).toMatchObject({
+      url: 'https://adityas-macbook-pro.tail4741ad.ts.net:5449',
+      token: 'bridge-secret',
+      mode: 'meeting',
+      m5Url: 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions',
+      m5Token: 'm5-secret',
+    });
+
+    capturedTalkMapOpts.onTranscript({ finalTokens: [{ text: 'hello' }], partialTokens: [] });
+    expect(onVoiceHealth).toHaveBeenCalledWith(expect.objectContaining({ service: 'talkmap_mac', ok: true }));
+    capturedTalkMapOpts.onStage({ stage: 'stopped' });
+    expect(onStoppedClearRecoverable).toHaveBeenCalledTimes(1);
+
+    await startLiveRecordingSession({
+      session: current,
+      kind: 'talkmap',
+      transcribe: true,
+      runtime: { keys: {} },
+      capabilities: {},
+      requestTranscriptionSession: vi.fn(),
+    });
+    expect(current.start).toHaveBeenCalledTimes(1);
+  });
 });

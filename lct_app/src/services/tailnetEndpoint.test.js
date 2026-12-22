@@ -3,7 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 // Pin the build default so these tests do not depend on a developer's VITE_STT_EDGE_URL.
 vi.hoisted(() => { vi.stubEnv('VITE_STT_EDGE_URL', 'https://adityas-macbook-pro.tail4741ad.ts.net:5443/v1/audio/transcriptions'); });
 
-import { DEFAULT_TAILNET_STT_URL, isAllowedTailnetUrl, normalizeTailnetUrl, tailnetSuffixOf } from './tailnetEndpoint.js';
+import {
+  DEFAULT_TAILNET_STT_URL,
+  DEFAULT_TALKMAP_TAILNET_BRIDGE_URL,
+  LOCAL_TALKMAP_BRIDGE_URL,
+  buildTalkMapSttUrl,
+  isAllowedTailnetUrl,
+  isAllowedTalkMapBridgeUrl,
+  normalizeBridgeSttUrl,
+  normalizeTailnetUrl,
+  normalizeTalkMapBridgeUrl,
+  tailnetSuffixOf,
+} from './tailnetEndpoint.js';
 import { readEdgeConfig } from '../components/audio/edgeConfig.js';
 import { normalizeProviderPreferences } from './cloud/sitesProviderPreferences.js';
 import { M5TailnetFileSession } from './cloud/m5TailnetFileSession.js';
@@ -103,5 +114,53 @@ describe('tailnet endpoint allowlist', () => {
       globalThis.fetch = original;
     }
     expect(calls).toEqual([]);
+  });
+});
+
+describe('TalkMap M5 bridge URL allowlist', () => {
+  const OWN_BRIDGE = 'https://other-mac.tail4741ad.ts.net:5449';
+  const EVIL_FUNNEL = 'https://attacker-box.tailEVIL.ts.net:5449';
+
+  it('accepts trusted tailnet HTTPS origins and local 127.0.0.1:<port>, returning canonical origin', () => {
+    expect(normalizeTalkMapBridgeUrl(DEFAULT_TALKMAP_TAILNET_BRIDGE_URL)).toBe('https://adityas-macbook-pro.tail4741ad.ts.net:5449');
+    expect(normalizeTalkMapBridgeUrl(`\u00A0${OWN_BRIDGE}/ `)).toBe(OWN_BRIDGE);
+    expect(normalizeTalkMapBridgeUrl(LOCAL_TALKMAP_BRIDGE_URL)).toBe('http://127.0.0.1:8789');
+    expect(normalizeTalkMapBridgeUrl('http://127.0.0.1:9999/')).toBe('http://127.0.0.1:9999');
+    expect(isAllowedTalkMapBridgeUrl(OWN_BRIDGE)).toBe(true);
+  });
+
+  it('fails closed on arbitrary hosts, Funnel hosts, subpaths, credentials, queries, and missing local port', () => {
+    for (const bad of [
+      EVIL_FUNNEL,
+      'https://evil.example.com:5449',
+      'http://adityas-macbook-pro.tail4741ad.ts.net:5449',
+      'https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/sessions',
+      'https://user:pass@adityas-macbook-pro.tail4741ad.ts.net:5449',
+      'https://adityas-macbook-pro.tail4741ad.ts.net:5449/?foo=bar',
+      'https://adityas-macbook-pro.tail4741ad.ts.net:5449/#frag',
+      'http://127.0.0.1',
+      'http://localhost:8789',
+      'not a url',
+      '',
+    ]) {
+      expect(normalizeTalkMapBridgeUrl(bad)).toBeNull();
+      expect(isAllowedTalkMapBridgeUrl(bad)).toBe(false);
+    }
+  });
+
+  it('drops untrusted bridge URLs from saved Sites preferences and keeps trusted ones', () => {
+    expect(normalizeProviderPreferences({ talkMapBridgeUrl: EVIL_FUNNEL }).talkMapBridgeUrl).toBe('');
+    expect(normalizeProviderPreferences({ talkMapBridgeUrl: ` ${OWN_BRIDGE}/ ` }).talkMapBridgeUrl).toBe(OWN_BRIDGE);
+    expect(normalizeProviderPreferences({ talkMapBridgeUrl: LOCAL_TALKMAP_BRIDGE_URL }).talkMapBridgeUrl).toBe(LOCAL_TALKMAP_BRIDGE_URL);
+  });
+
+  it('validates and builds TalkMap bridge STT URLs with allowlisted language/engine params only', () => {
+    const mlUrl = buildTalkMapSttUrl(DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, { language: 'ml' });
+    expect(mlUrl).toBe('https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/stt/transcriptions?language=ml');
+    expect(normalizeBridgeSttUrl(mlUrl)).toBe(mlUrl);
+    expect(buildTalkMapSttUrl(EVIL_FUNNEL, { language: 'ml' })).toBeNull();
+    expect(buildTalkMapSttUrl(DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, { language: 'xx' })).toBeNull();
+    expect(normalizeBridgeSttUrl('https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/stt/transcriptions?foo=bar')).toBeNull();
+    expect(normalizeBridgeSttUrl('https://adityas-macbook-pro.tail4741ad.ts.net:5449/api/v1/other')).toBeNull();
   });
 });

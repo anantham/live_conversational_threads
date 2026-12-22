@@ -14,6 +14,464 @@ requests while a model slot was still in use. Count the whole ASGI request
 through response cleanup. The regression checks exactly one recycle after
 the quiet window, including when speaker work exceeds that window. Local
 speech tests passed 405 cases, one private fixture skipped.
+## 2026-12-22 · #344 round 31: the two round-30 majors fixed; merge with live capture gated
+
+Owner decision (2026-12-22, option A): fix the two round-30 majors, keep live capture gated behind
+TalkMap capture_id_v1, track the open minors as issues, merge, and re-review the live path in full
+when TalkMap ships capture_id_v1.
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 540545c38383544e3f0fead5ce8622f471397d8a + working-tree diff (inlined in packet) · packet sha256 5916f827c49b73a0e74c391843cf6e73912ac10361293cba7c9fd946ca17373c · verdict FINDINGS (both majors fixed; 2 gated minors) · 2026-12-22
+Fixes: the operation lookup after a lost Start reads only a JSON 200, whole within one request
+deadline (`readSmallJson`, `maxMs`); the archive and slice GETs check status and the capture
+header before reading the body and cancel anything else at once. Gate: a page test shows the
+TalkMap helper starts unchecked and a TalkMap without capture_id_v1 gets no capture command.
+4 new tests: the 3 for the fixes fail on 540545c3; the gate test fails when the capability check is
+removed. Review minors: the archive test now asserts every rejected body is cancelled (fails when
+`discard` is removed); `/json/i` accepting non-JSON types goes to the polling issue.
+
+## 2026-12-22 · #344 round 30: stopped per the two-round rule (not merged)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 540545c38383544e3f0fead5ce8622f471397d8a · packet sha256 b626a0d6cf588e85b1563cf7dacb0c3c81fc3632581fe8441ad4209a93bdc352 · verdict FINDINGS · 2026-12-22
+Open majors: a lost Start reconciliation can leave the Mac recording with no bounded warning; an
+invalid archive response can keep blocking the save after a confirmed Stop. Open minors: a
+progressing JSON poll can monopolize polling; an archive-only 410 still suggests recovery; a late
+Cancel refusal can affect a newer recording; unknown ending reasons first seen at Stop are not
+shown. Rounds 28 and 29 each also found a new major, so the loop stopped here for a decision.
+
+## 2026-12-22 · #344 fixes for the Codex review of 5ad77c9d (round 29)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 5ad77c9d682a083752f91f99b0dbce92c3b0cb08 · packet sha256 1f883f59959b219132d5f15b47d95f8c93eb4009bb46785b575426afdadbff5c · verdict FINDINGS · 2026-12-22
+Fixes: a snapshot or Stop receipt must be a JSON 200/410 (any other reply is dropped at once) and
+a Stop may take 180 s in all before it counts as unanswered; polls drop non-receipts too, so a
+trickling proxy error cannot block polling; endedReason values are listed in the contract and
+only automatic ones (archive_full, device_lost) are announced at Stop, unknown ones neutrally; a
+410 outranks a later refusal in the archive warning; a refusal on the shared recovery Stop is kept
+whichever attempt sent it (by inspection, no test). 4 new tests, each failing on 5ad77c9d.
+
+## 2026-12-22 · #344 fixes for the Codex review of 660c9a3e (round 28)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 660c9a3e529032fc0c1767f7d46707a754a477e9 · packet sha256 7d99bd225844ab85303c3502158715eaedf315cc7ceaf56a580b5ec6388b48a7 · verdict FINDINGS · 2026-12-22
+Packet scope: TalkMap-only findings out of scope (live capture gated on capture_id_v1).
+Fixes: Stop replies other than 200/410 are dropped at once (a trickling proxy error can no
+longer hold the deadline); refusal notes from an earlier attempt are ignored both ways; only a
+fresh snapshot clears the stale warning; an ending reason in a poll or Stop receipt is named
+(archive full, device lost) instead of blaming another Stop; a 410 at Stop says TalkMap no
+longer has the part; the refused-archive advice no longer promises the library has it.
+3 new tests, each failing on 660c9a3e.
+
+## 2026-12-22 · #344 fixes for the Codex review of 26169ccb (round 27)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head 26169ccbc15307e9be23fe84d42137a80c122c8d · packet sha256 ac4205d1f8418ef2de992faf06a7a0b843d8a73e99ed544469826675e0fe1feb · verdict FINDINGS · 2026-12-22
+Fixes: the /start reply must arrive whole within the request deadline (a trickling proxy error
+no longer delays reconciliation indefinitely); only the archive download records an archive
+refusal. 1 new test, failing on 26169ccb. Left open (minor): library recovery not guaranteed by
+the contract; Stop after a 410 still retries; device loss blamed on another Stop; repeated stale
+warnings under continuously slow polls.
+
+## 2026-12-22 · #344 fixes for the Codex review of 0ad0b552 (round 26)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head 0ad0b5529fece8a31b850e718a65b65b6c984cca · packet sha256 06fbe559c76ddad54bd78d032a6bd8a5df3bb88fc765b514f1d908fd8fcd4831 · verdict FINDINGS · 2026-12-22
+Fixes: the stale-poll check also runs while a poll is still downloading, a snapshot counts from
+when it was asked, and the clock starts when the Mac accepts the capture; refusal notes carry
+the generation that sent the request; Pause says "stopped recording, saving this part" while it
+downloads; a refused archive download says to pair again and open it from the TalkMap library;
+a 410 says the Mac no longer has the conversation. Contract: every kept capture that ended for
+any reason answers ok:true with endedReason; ok:false only for a refused or failed request.
+4 new tests, each failing on 0ad0b552.
+
+## 2026-12-22 · #344 fixes for the Codex review of f51213cb (round 25)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head f51213cbfc5f514586d962980ae4fc6d0bd38cd1 · packet sha256 e2ffe27294f62acae9a9e7585f1f0ec38f0fad2c363716b7ab60f0b290b46044 · verdict FINDINGS · 2026-12-22
+Fixes: archive exhaustion is a normal ending in the contract (`ok: true`, `endedReason:
+"archive_full"`) and the Site explains it instead of blaming another Stop; 30 s without a good
+snapshot warns once that recording cannot be confirmed (keeps polling, keeps the capture ID); a
+late success from an earlier attempt no longer clears a newer token refusal (fixed by
+inspection, no regression test: the sequence needs five interleaved replies). 2 new tests, each
+failing on f51213cb.
+
+## 2026-12-22 · #344 fixes for the Codex review of 560c67c0 (round 24)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2 only; account 1 hit its usage limit) · head 560c67c007da48d488f2107c5196227660b67738 · packet sha256 ef17c1f6f8fb19aad7b49334842782bd2c79bf97098ade37f3937f9f0a8f634b · verdict FINDINGS · 2026-12-22
+Fixes: a token refusal is remembered until an accepted request (a proxy 503 no longer clears
+it) and /start refusals count; Stop refused after a terminal poll says to pair again while
+keeping "no longer recording"; an untimed system-audio word is placed after the previous
+system-audio word, not after a microphone word. Contract: the archive stays under 4 GiB (at most
+48 kHz stereo 16-bit; TalkMap ends the capture with error "archive_full" before it would not
+fit). 3 new tests, each failing on 560c67c0.
+
+## 2026-12-22 · #344 fixes for the Codex review of afc46976 (round 23)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head afc4697631b9e54588a7d174bc403b20a50c0ee1 · packet sha256 819e7fa10fa0b29c6deeffb063b9ad59f8c6e9b1bed008d3c95521277ad0dc8b · verdict FINDINGS · 2026-12-22
+Fixes: Stop-during-Resume holds the same finalizing mark; a late confirming receipt releases a
+waiting retry in the error state as well as after Cancel; a refused token anywhere in recovery
+(operation lookup, operation or session Stop) adds "pair again" to every "may still be
+recording" warning, and refusal replies are read from the status alone; an end-only word sits
+0.001 ms before its end (fractional times). 4 new tests, each failing on afc46976.
+
+## 2026-12-22 · #344 fixes for the Codex review of 2fa2c4f6 (round 22)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 2fa2c4f619852072c0699f9ee88513c51125c8fa · packet sha256 5bd1092e8e23412c3a2b231b6cae2c1217597a55ac9681b4fd4b863871829220 · verdict FINDINGS · 2026-12-22
+Fixes: a Stop retry holds the same finalizing mark, and a confirming late receipt for a cancelled
+capture releases it (Start no longer skipped); an end-only word is placed just before its end
+for both slice choice and ordering; every reader cancels a body it does not read; 401/403 on
+operation issuance asks the person to pair again, and on Stop adds that note to the warning.
+4 new tests, each failing on 2fa2c4f6.
+
+## 2026-12-22 · #344 fixes for the Codex review of 5fcd0343 (round 21)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 5fcd0343aef5783a923cb28b346dc7135492edca · packet sha256 0726145abc6e1268cffc834afabb66ced7a0a41e7d6d70b1c2c8c56fab698783 · verdict FINDINGS · 2026-12-22
+Blocker introduced by round 20 and fixed: releasing a waiting Stop on Cancel let that Stop's
+continuation finish the next capture. Pause and Stop now record the generation they started in;
+after Cancel or a newer Start they only leave their receipt (no archive, no finish), and both
+use one finalizing mark that Cancel releases (Pause previously kept blocking Start). Also: slice
+holding visits each slice once (was quadratic per pass); a word with only one known time is
+placed at it; a refused poll's body is cancelled. 3 new tests, each failing on 5fcd0343.
+
+## 2026-12-22 · #344 fixes for the Codex review of f00e3c49 (round 20)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head f00e3c49921f3d3406dc2df572a468ce518065d6 · packet sha256 1aadf626cb575bb910488d46d552e94c2ab60c2f8cac8a4438533dcc85ece040 · verdict FINDINGS · 2026-12-22
+Fixes: slice holding is a fixed point (a covered word kept because its slice stays TalkMap's
+holds its neighbour); Cancel releases a Stop still waiting for its reply (the request keeps
+running so its receipt is still remembered; only the Stop that owns the mark clears it), so
+the next Start is not skipped; a poll's 401/403 is read from the status without waiting for a
+body. Contract: in_person is microphone-only (no system audio captured or archived), and the
+slice-holding rule names non-"Me" words. 3 new tests, each failing on f00e3c49. (Aborting the
+first Stop was tried and dropped: two existing tests showed its late receipt must be kept.)
+
+## 2026-12-22 · #344 fixes for the Codex review of 49c4cc80 (round 19)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 49c4cc80df9ddf64741f0263b5b9f4d24b5bbca1 · packet sha256 fca40cc203701e913c8910db7f921c545b28705af331fd8b1fde53c219025b5d · verdict FINDINGS · 2026-12-22
+Fixes: the archive passes through one counting TransformStream into Response.blob() (back-pressure
+kept; the tee could buffer ahead); any word not replaced, final or partial, holds every slice it
+touches, diarized or not; each poll has its own AbortController that Cancel/Stop retire, and
+only the owning poll clears the in-flight mark; the refused-token warning resets per capture; a
+401/403 on /health reads as "pair again", not "offline". 4 new tests, each failing on 49c4cc80.
+
+## 2026-12-22 · #344 fixes for the Codex review of e6645aa4 (round 18)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head e6645aa468a292d99d51c9af4bd0dfc185eaa532 · packet sha256 bf1da96c217c13472ec67e21502072be10e0aefe5fc71fe33e32ab2f9f652b3b · verdict FINDINGS · 2026-12-22
+Fixes: every JSON body (the final Stop snapshot of a long conversation included) is read on a
+stall deadline that restarts per chunk; the archive is kept by the browser (body tee: one
+branch becomes the Blob, the other only counts chunks) instead of in a JS array; a kept word
+crossing a slice boundary keeps every slice it touches; the one-word allowance admits
+apostrophes only (not hyphens); a 401/403 while polling warns once. 4 new tests, each failing
+on e6645aa4. Open, needs TalkMap: an abandoned page's accepted recording (contract note proposes
+a renewable lease); the emergency-Stop vs pending-Start race.
+
+## 2026-12-22 · #344 fixes for the Codex review of 65f52486 (round 17)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 65f524864b1b986b5ee10a2e192ace6ed8f15f8c · packet sha256 a9959fa5ce69ce5ba152d501b8f149eeb2526383fcc25fa93682b1dd7695480a · verdict FINDINGS · 2026-12-22
+Fixes: a Stop pressed after a Resume ended in error now waits for confirmation too, so a later
+Start finishes that conversation first; partial words advance the placement cursor; the 100 ms
+allowance applies only to one plain word; the archive download deadline is a 60 s stall timer
+that restarts on every chunk (a 30-minute recording takes minutes), not a whole-body limit;
+pause/Stop messages speak of this conversation, not the Mac. 4 new tests, each failing on 65f52486.
+Still open, needs TalkMap and the Site together: the emergency-Stop vs pending-Start race.
+
+## 2026-12-22 · #344 fixes for the Codex review of cf64ca32 (round 16)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head cf64ca32805b1347b9abf181e3e7de3bca3e0d41 · packet sha256 32018f5d21e0e5eba04319bd5b9de5ac5f0c3828c0ab3419caa3a24247016543 · verdict FINDINGS · 2026-12-22
+Fixes: a covered word's middle must lie inside the M5 span (an unheard negation within 100 ms no
+longer passes); untimed placement starts at the part's offset (Resume); a slice holding
+non-final Remote words or system speech under another label stays TalkMap's; late-receipt
+messages say "this conversation is no longer recording", not that the Mac is off; a Start whose
+recovery confirms a waiting Stop-during-Resume finishes that conversation before starting a new
+one. Strengthened the late-receipt-after-Cancel test (fails on d163ba2f). Open, needs TalkMap and
+the Site together: a Start whose /health read lands after the Mac's own Stop (contract note).
+
+## 2026-12-22 · #344 fixes for the Codex review of d163ba2f (round 15)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head d163ba2f05d78e88b753bc34b54b0fade39707d1 · packet sha256 2e48a4fc015e304f949f4a85974c0508a88ce99b7663a7f088ee503cee8dac9a · verdict FINDINGS · 2026-12-22
+Design change (rounds 4-14 kept finding new word-interleaving orders): diarization now replaces
+whole slices or nothing. A slice's Remote words give way to the M5's segments only when every one
+is timed and inside one M5 span ±100 ms; otherwise TalkMap keeps the slice. Kept words are never
+reordered, M5 segments merge in by time, slice lookup is a binary search (no quadratic pass).
+Also: Cancel clears a pending Stop-during-Resume finish and a late receipt never publishes a
+cancelled conversation; a late receipt in an error state says capture is off. Two of the new
+tests (late receipt after Cancel; M5 time order) pass on d163ba2f too, so they are guards, not
+evidence of those fixes.
+
+## 2026-12-22 · #344 fixes for the Codex review of 70958293 (round 14)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 709582934464b60ab7ce776ded5dbe3f27a8fee9 · packet sha256 cefd22adacde6b0be50f9e27bd1123c4d4d531ca0ca7c9a9737f51d8182b949f · verdict FINDINGS · 2026-12-22
+Fixes: the diarization merge is anchored in TalkMap's order (an M5 segment takes the place of the
+first word it replaced; an untimed word between two words replaced by one span goes with them);
+the ±250 ms slack applies only to a plain one-word token in a space-separated script; line breaks
+only around M5 segments and speaker changes; one owner (`_settledLate`) announces a late
+confirmation once and finishes a Stop-during-Resume left in error; a Start sharing a failed
+recovery is not refused once the uncertainty was cleared (fix by inspection: my regression test
+for it did not reproduce the race on the old code, so it was dropped rather than kept as evidence).
+
+## 2026-12-22 · #344 fixes for the Codex review of 544a4368 (round 13)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 544a4368f08987af43cb79de0f94279998124274 · packet sha256 e9762e4c84e4a354654d4d40ee4247c223a65f8fc9add3ca8e593c6e340f2389 · verdict FINDINGS · 2026-12-22
+Fixes: an M5 word starting exactly at a kept word's place goes after it (back-to-back exact
+replacements keep the untimed word between them); a several-word token needs full coverage without
+slack; confirmed-off captures are a set, so a late receipt for an older capture cannot unset a newer
+one; a confirming Stop or operation-Stop receipt is recorded even after Cancel or a newer Start,
+and replaces a "may still be recording" status; after a terminal poll a lost Stop reply asks to
+press Stop again instead of warning that the Mac may be recording; the WAV header read has a
+deadline. Remaining residual: none known on the Site; the contract still needs the TalkMap build.
+
+## 2026-12-22 · #344 fixes for the Codex review of 20c9a287 (round 12)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 20c9a287c81d07c8f2441bb78e74482faf649648 · packet sha256 227a4bde85d796d41b7ff5188f411524c28ee35f07a529df2f33b518f2d652e7 · verdict FINDINGS · 2026-12-22
+Fixes: diarization replaces a word only when its middle lies inside an M5 span (an exact match no
+longer deletes the next word), and the merge is a two-list merge that reorders neither TalkMap's
+words nor the M5's (the slot-based placement of round 11 is gone; a timing disagreement larger
+than half a word now shows both words instead of reordering or deleting); a Stop receipt that
+arrives after Cancel, or a terminal poll, marks the capture confirmed off; recovery is shared per
+capture/operation ID; Cancel also stops waiting for the recording's header read.
+
+## 2026-12-22 · #344 fixes for the Codex review of fd3cba80 (round 11)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head fd3cba80e2981abe59c6dbfdf3d8109cc4eacc54 · packet sha256 a243457944a1cdea463d7e5f8656229636c4e446dea7cc3564ab8c6a364f7bc6 · verdict FINDINGS · 2026-12-22
+Fixes: a diarized word takes the place in TalkMap's order of the first word it replaced (so a
+replacement starting up to 250 ms late no longer jumps past the untimed word after it); a
+successful recovery Stop counts as a confirmed stop for later Cancels; Cancel aborts the
+recording download so a new Start is not held up; ordering tests now prove diarization ran.
+Contract: the OPTIONS-preflight exception to per-request authentication is cross-referenced.
+
+## 2026-12-22 · #344 fixes for the Codex review of 1b1d71d3 (round 10)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 1b1d71d341efc8c7a2f1c3ee4771816a59878cc6 · packet sha256 a5551e73643f2455f045cf47aab5bf7b5d776d404714578b2d12be3eb2d34c2c · verdict FINDINGS · 2026-12-22
+Fixes: every reply to a sent Start (404 included) is reconciled through the operation; TalkMap's
+words keep TalkMap's order, with diarized words inserted by a never-decreasing place in time (an
+untimed word sits at the end of the word before it); when Stop supersedes a Pause, the complete
+archive waits for diarization so Cancel can still discard it; Stop retries an unconfirmed Cancel
+even while an earlier Stop is waiting; Cancel after a confirmed Stop sends no second Stop.
+Contract: the Site summary separates what a conforming Mac sends from what is reconciled
+defensively. Added a persistent-401 regression (already passing since round 9).
+
+## 2026-12-22 · #344 fixes for the Codex review of d64d3b19 (round 9)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head d64d3b193d9d0b00d2784b9253c2b6ab939a09c0 · packet sha256 065931aee25958dc0f9a2670250fa3f953b2de427c30eb5f07f04b8e00f38137 · verdict FINDINGS · 2026-12-22
+Fixes: every Start refusal except 400/404 is reconciled (a replay of a Start that recorded can get
+401/403 after a token rotation, or either 409), and the refusal only words the "did not start"
+message; untimed words keep their place relative to words diarization replaced; Stop after a
+failed Start claims no conversation; Stop publishes the archive after diarization so Cancel can
+still discard it (the recording itself is fetched first); attempts of slices cut short are given
+back when the batch is suspended, so Stop's rescheduling sees them. Contract: replay-refusal
+order and the Site summary. CI: one Sites CI run failed on a nuget download timeout (rerun).
+
+## 2026-12-22 · #344 fixes for the Codex review of 54b816a0 (round 8)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 54b816a0f0395ba91f97779bfee41f8cadc83cc7 · packet sha256 0900e093e1aac43f6ad36558bb6cb34e04f043d7278500a98f52242095cc0e75 · verdict FINDINGS · 2026-12-22
+Fixes: a second Stop while a Resume is being stopped waits for the Mac; Stop during a Resume
+finishes any open conversation with recorded parts (also when its audio was not saved); an
+`operation_cancelled` Start refusal is reconciled, since a replay of a Start that recorded and
+stopped gets it too; untimed words keep their spoken place when diarization sorts by time; a
+recovery Stop for a Start the page never received no longer says the conversation was saved; a
+slice job cut short anywhere by suspension gives back its attempt. Contract: terminal snapshots
+have every word final and no partial tokens.
+
+## 2026-12-22 · #344 fixes for the Codex review of c3a5937e (round 7)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head c3a5937e1402a2157f5220e32072cea2e325ea0e · packet sha256 c4b5abc68833fee28a4424e1c7bb43e46575c99acaca4cac8c2bcc5b358190c5 · verdict FINDINGS · 2026-12-22
+Fixes: a terminal poll retires audio work before (and regardless of) revision checks; unreadable
+final words no longer stop the recording being saved; Stop during a Resume settles that Start and
+finishes the conversation with its saved parts (the Start's part listed missing if it may have
+recorded); a job aborted mid-run gives back its attempt; token times are JSON numbers or unknown;
+the saved audio's length alone places a resumed part; revisions are non-negative safe integers;
+the epoch must be a string ID. Contract: revision type, token object format, replay precedence.
+The fake now sends string epochs and revisions by default.
+
+## 2026-12-22 · #344 fixes for the Codex review of 421ece1d (round 6)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 421ece1d910929fc8647b481c7b1f422f0a0f654 · packet sha256 2b85b593f9de0449e78c8e03c72689778cf72d625cc0806ebeaa361ee0edc0c1 · verdict FINDINGS · 2026-12-22
+Fixes: a cancelled conversation's audio is never published by a later Stop; Stop during a Pause's
+diarization wait publishes the archive as complete; revisions are read only from JSON numbers (a
+malformed one no longer strands a recording) and a Stop snapshot older than the one shown is not
+applied; a terminal poll retires audio work before rendering words; slice attempts count when a
+job runs; an invalid slice length schedules nothing; untimed or blank-timed Remote words are never
+replaced; a second fmt chunk is refused. Contract: forgotten operations answer `started:null`
+forever and lookup 404 means unknown; the exact WAV layout; ID and epoch grammar; slice length range.
+
+## 2026-12-22 · #344 fixes for the Codex review of 3ecc6c39 (round 5)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 3ecc6c3989f6dfe6367fd63049ce23c1c8b39e08 · packet sha256 7a645107f23951ff52629537a09216e7e1d3468060c5285b49fd1c418b7c6335 · verdict FINDINGS · 2026-12-22
+Fixes: operation Stop receipts need `started` (true/false/null) and a terminal state; a
+`captureEpoch` from /health is required to get a start ID, so the Mac's own Stop refuses a Start
+whose ID was still being requested; contract says IDs are never reused and `started:null` means
+"no longer known" (treated as maybe recorded). Slice jobs are aborted (downloads and M5 uploads)
+when the capture ends elsewhere or is cancelled, and requeued on Stop; Stop fetches the recording
+before diarization and bounds it to two minutes. Replacement ranges stay inside the slice the M5
+heard; tokens need both times. WAV: fmt before data, data last. Revision starts from the Start
+snapshot and is then required. Slice counts are bounded. The archive is republished when the
+last Resume or download fails. Probe and loopback auth normalize the token first.
+
+## 2026-12-22 · #344 fixes for the Codex review of 5f5e31ad (round 4)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 5f5e31ad14b7aa895c6ddae3fb6bf5109374391b · packet sha256 6230daa63c5630f8ca39db841fee3db702b91868105a0c4575c78f42225df253 · verdict FINDINGS · 2026-12-22
+(Recovery window, contradictory refusals, pause offsets and stale terminal polls confirmed fixed.) Fixes:
+- Start IDs are issued by the Mac (`POST /api/v2/capture/operations`, 60 s by the Mac's clock, used
+  up by any Start), closing the browser-clock and refused-ID replay gaps; the Mac's Stop control
+  expires outstanding IDs.
+- Slice jobs carry the generation, so a cancelled capture's audio is never sent while a later Start
+  resolves. One shared settlement per unresolved capture, so Cancel and a Stop retry cannot report
+  different outcomes.
+- WAV: integer PCM only with consistent rate/align/bits. Diarization replaces a word only when one
+  returned span covers all of it, within the slice's real length.
+- 410 must state `isRecording:false` (and this ID if named). Terminal polls update words only;
+  polls are serialized and honour a `revision`. Part numbers count recorded parts; a resumed part
+  that may have recorded but was not saved is listed as missing. Probe trims the token once.
+
+## 2026-12-22 · #344 fixes for the Codex review of 0a562af8 (round 3)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 0a562af8c605f46f56bbfa1dd7cc69f59ae9daf7 · packet sha256 0ceea56f1658c581e4f1f2ec3570a1d27039a481d269f351c214b2ac4f15d13a · verdict FINDINGS · 2026-12-22
+(3 blockers, ~8 majors on the Site; M1, M2, M4-M7 confirmed fixed.) Fixes:
+- Start owns the session before its first await (one Start at a time; Cancel during recovery wins).
+- Conversation continuity is its own flag (`conversationOpen`), cleared by Stop and Cancel, so a
+  cancelled conversation never carries into the next one even after a failed recovery.
+- A refusal that also claims this operation records is reconciled. Session stop: 200 final snapshot
+  for any capture the Mac has, 410 `capture_unknown` once gone; `capture_mismatch` removed.
+  Operation stop returns `started`; "did not start" only on `started: false`.
+- Late cancel replies (success or failure) are ignored once a newer Start or Stop owns the page;
+  Stop retries an unconfirmed cancel.
+- WAV check parses chunks (PCM fmt, non-empty frame-aligned data, unsigned sizes); Resume offsets use
+  the recorded audio's length; diarization replaces words only inside returned speech spans;
+  stale/overlapping polls are discarded; remote auth needs a token; malformed tokens are skipped;
+  transcript change detection includes speakers and times.
+- Contract: `issuedAt` window + 24 h durable operation records, Mac-side emergency Stop, shared
+  authority stated, snapshot schema, slice publication.
+
+## 2026-12-22 · #344 fixes for the Codex review of 4bd90130 (round 2)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 4bd901302687e4f55f8c9e3aa4cab0d8d05ccf59 · packet sha256 e510897bca13114ef240cf777a578e6083c69be3cdd21f46bfcb4bc5089c9f3f · verdict FINDINGS · 2026-12-22
+(5 blockers, 7 majors; credential binding, body timeouts and UUID export confirmed fixed.) Fixes:
+- Capture routes moved to `/api/v2/capture/...` so an older TalkMap answers 404 rather than running
+  an unscoped stop; 404 on Start = not started ("Update TalkMap"). Contract rewritten in
+  `docs/TALKMAP_BRIDGE_API.md` (operation lookup, single-use operation IDs, retention, ID format).
+- An unconfirmed start or cancel is kept as `unresolved` and stopped before any new Start (or the
+  Start is refused). Start replies need `ok` not false and a valid ID; only 400/401/403/404 and the
+  two documented 409s count as refusals, everything else is reconciled through
+  `GET /operations/{id}`, and the operation is always stopped unless adopted.
+- Receipts: one session-stop and one operation-stop validator; `capture_mismatch` needs a different
+  `activeSessionId` and never confirms an operation cancel. Cancel and late replies are bound to a
+  generation, so an old confirmation cannot overwrite a newer recording.
+- Per-capture state resets each Start (no duplicated diarized words after Resume); a new
+  conversation after Stop starts clean; slice jobs carry their capture ID.
+- Empty diarization keeps raw words; a bare stop receipt keeps the transcript; media must be 200,
+  named, and a whole WAV; polling stops and warns on a stopped/replaced capture; capture preflight
+  requires the token to be accepted now; no non-UUID operation IDs.
+- Library: failure envelopes and malformed rows are errors; rename needs the stored title; any
+  uncertain rename/Trash re-reads the library. Ollama needs a non-blank model.
+- Recording page: test that an open consent dialog naming the Mac closes when token or address changes.
+
+## 2026-12-22 · #344 fixes for the Codex review of 7eea0761 (round 1)
+
+High risk (live capture stop/consent, credentials, shared writes). Claude (Opus 5.5) on `integrate/344-final`.
+- **Capture-ID protocol, Site side (findings 1-4).** `talkMapLocalLiveSession.js`: live capture now
+  requires TalkMap to list `capture_id_v1` and is refused before any command otherwise ("Update
+  TalkMap"), because an older TalkMap cannot refuse a Stop meant for another capture. Start sends an
+  `operationId` and requires its echo plus a `sessionId`; a lost or malformed reply is reconciled from
+  the snapshot (adopt only this operation, otherwise stop it by `operationId`, otherwise warn). Stop,
+  snapshot, audio and slices name `sessionId`; media must carry `X-TalkMap-Session-Id`. Cancel is scoped
+  and warns until confirmed. Contract for the TalkMap change: `docs/TALKMAP_BRIDGE_API.md`, "Live capture".
+  **Effect today: live capture through the Mac is unavailable until TalkMap ships it.**
+- **(5)** M5 speech key bound to its origin like the bridge token (`sitesProviderCredentialStore.js`,
+  `SitesRuntimeProvider.jsx` `keyFor`, Settings test probe). A key saved before binding is hidden until
+  saved again for an address (one re-entry).
+- **(6)** Recording page drops its TalkMap connection and in-flight probe when address or token changes.
+- **(7)** A part whose audio did not download marks the archive incomplete (`missingParts`); export refuses it.
+- **(8)** `fetchWithTimeout` keeps deadline and cancellation through `json()`/`blob()` (`read` option).
+  Consequence: a cancelled export no longer reads a late receipt, so it stays uncertain (test updated).
+- **(9)** `/health` must state `authRequired` and `authenticated`; unauthenticated only on loopback when
+  stated. SraVaani ready only on `ready: true`; Ollama only with a model list.
+- **(10)** Diarization replaces TalkMap's Remote words only in slices the M5 answered; failed slices retry once.
+- **(11)** Library list throws instead of returning `[]`; Browse says "did not return its library list".
+  PATCH/DELETE need matching receipts (`trashed: true`); unconfirmed ones keep the row and re-read.
+- **(12)** Export only for UUID recording IDs, checked before any request.
+- **(13, 14)** New `talkMapCaptureProtocol.test.js`: a fake Mac that applies commands in arrival order and
+  can lose or hold replies. Test names narrowed (playback, Malayalam readiness).
+- RED: the new and changed tests, run against the previous source: 58 of 339 fail; all pass now.
+
+## 2026-12-21 22:45 IST · #344 independent review of the full head: FINDINGS, not mergeable yet
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 · head 7eea0761ab · packet sha256 9d17c3ab5c3a44a006bbaaf97b97c2d22ca8cc1e03386a2b037200289e63aed2 · verdict FINDINGS · 2026-12-21
+
+Packet: `git diff merge-base..7eea0761` without WORKLOG/ISSUES (343,053 bytes), read-only, ephemeral, empty dir.
+First review of the full PR head. 5 blockers, 8 majors, 1 minor. Spot-checked in code: 3, 5, 8, 9 hold.
+- **Needs TalkMap (Mac) protocol work, cannot be fixed in this repo alone:** (1) `/session/stop` and
+  `cancel()` carry no capture ID, so a stop can end another client's capture; (2) a lost Start reply or a
+  cancel during connect can leave the Mac recording with no warning (needs an operation ID and an
+  "outcome unknown" state); (4) `/session/audio` and `/session/remote-slices/{i}` are not capture-scoped,
+  so a draining old session can read, diarize or export a newer capture's audio.
+- **Client-side, fixable here:** (3) Start receipt without `sessionId` disables the identity checks (require
+  it; TalkMap's snapshot always has one); (5) `m5_tailnet` key is not origin-bound like the bridge key, so
+  switching speech host sends host A's key to host B; (6) the recording page caches the bridge URL+token
+  and is not invalidated when pairing changes; (7) a failed audio GET is dropped and a later part is
+  emitted `complete:true`; (8) `fetchWithTimeout` stops guarding before `json()`/`blob()`; (9) `/health`
+  without `authRequired` counts as authenticated, SraVaani `{}` counts as ready; (10) one diarized slice
+  drops every bridge `Remote` token, so a later failed slice loses text; (11) library PATCH/DELETE/list
+  turn failures into success or an empty library; (12) export does not validate the UUID before the POST.
+- Tests (13, 14): lifecycle tests do not model the Mac applying a late stop; some names overclaim.
+- Not merged. Full review kept outside the repo (local `tmp/reviews/`).
+
+## 2026-12-21 22:10 IST · #344 final integration: Mac stop confirmation from #339, merge main
+
+High risk (live capture stop and consent: the UI must not say the Mac microphone is off when it may not be).
+Claude (Opus 5.5) on `integrate/344-final`, pushed to #344's branch.
+- **Branch triage.** `consolidate/339-into-344` and `integrate/344-ede0182b` equal the #344 head `8b71e7cd`;
+  `fix/344-bridge-routing`, `fix/344-reviewed-export` are ancestors; `docs/344-bridge-guides` (`a33d801b`)
+  is in #344 by content (later wording edits only). `fix/talkmap-confirm-stop` (#339 line) carried two
+  commits the 2026-12-20 consolidation did not port: `d3b2f922` (contact the Mac helper only after explicit
+  connection) is superseded by #344's explicit "Connect" flow; `16843181` (require Mac confirmation before
+  declaring capture stopped) was missing and is ported here.
+- **Port of `16843181`** into `lct_app/src/services/cloud/talkMapLocalLiveSession.js` on #344's
+  authenticated client (Bearer headers, `redirect: 'error'`, `fetchWithTimeout`): the session records the
+  Mac's `sessionId` at start (`captureId`), applies only snapshots of that capture, and `pause()`/`stop()`
+  report paused/stopped and fetch audio only after a `/stop` reply for this capture with
+  `isRecording: false`. A lost or contradictory reply keeps the stage `recording` with a recoverable
+  "TalkMap may still be recording" warning; a later Stop re-checks the snapshot first and sends no second
+  `/stop` when the Mac already runs a different capture. `cancel()` sends no blind `/stop` while a stop is
+  pending or unconfirmed and tells the user to check the Mac. Stop during a pending pause finishes once.
+  TalkMap's `/stop` and `/snapshot` replies carry `sessionId` and `isRecording` (`SiteSyncService.swift`).
+- **Tests:** 13 confirmation cases appended to `talkMapLocalLiveSession.test.js` (12 fail on the previous
+  code); two older fixtures now send TalkMap's real `isRecording:false` stop reply. File 26/26; adjacent
+  recording/consent/browse suites 328 tests pass (4 `mapConsent` cases failed once under parallel load and
+  passed 20/20 alone, with and without this change). ESLint clean.
+- **Merged `origin/main`** (`d17b0e93`): conflicts only in `ISSUES.md` (kept both) and `docs/adr/INDEX.md`
+  (added the 2026-12-18 row).
+- Residual (ISSUES): TalkMap's `/stop` takes no session ID, so the Mac cannot refuse a stop meant for an
+  older capture. The client narrows the window; the Mac-side check remains a release item.
+
+## 2026-12-20 11:00 IST · Consolidate PR #339 into PR #344 & independent Grok review
+
+High risk (recording consent destinations, Bearer token origin binding, TalkMap live bridge lifecycle).
+- **Consolidation scope (from `fb477a43`):** Ported Draft PR #339's TalkMap Mac live capture, M5 FluidAudio remote WAV slice diarization, ADR-058 voice identity (`requestQualifiedVoiceSamples` / `readQualifiedVoiceSamples`), pause/resume offsets, WAV archive export, and explicit opt-in consent UX onto Draft PR #344's hardened Bearer-auth Tailscale/loopback bridge:
+  - `lct_app/src/services/cloud/recordingConsent.js` & `RecordingConsentDialog.jsx`: Added fail-closed `talkMapBridgeOrigin()`, `talkmap_mac` recipient naming (with optional meeting-mode M5 diarizer and zero Soniox fallback), whitespace-trimmed `m5Url`, and 6-second remote slice details.
+  - `lct_app/src/services/cloud/talkMapLocalLiveSession.js`: Upgraded `TalkMapLocalLiveSession` with full dual-channel Me/Remote capture, authenticated `bridgeHeaders(token)` + `redirect: 'error'` + `fetchWithTimeout` across every request, fail-closed `url` (no implicit loopback default when omitted) and fail-closed `m5Url` (`normalizeTailnetUrl`), per-start `AbortController`, pause/resume + complete archive on `stop()` from paused, and remote WAV diarization + ADR-058 voice samples.
+  - `lct_app/src/services/cloud/liveRecordingSessionFactory.js`, `ConversationServiceStatus.jsx`, `SitesNewConversation.jsx`: Wired `kind === 'talkmap'`, explicit `"Connect TalkMap Mac helper"` opt-in (refusing `token_required` / unauthenticated bridges), frozen bridge URL/token/mode/M5 plan across consent, and `talkmap_mac` indicator support.
+  - Tests: Added regression coverage across `recordingConsent.test.js`, `wave3bLiveSession.test.js`, `talkMapLocalLiveSession.test.js`, and `SitesNewConversation.test.jsx`. ESLint: 0 errors; focused Vitest: **199/199 passed** (+ 20/20 `SitesNewConversation.mapConsent.test.jsx`).
+- **Independent review — Round 1 (xAI Grok CLI 1.0.112, `grok-4.6-build`, tool-free read-only):**
+  Packet `123,580` bytes, SHA-256 `76df89638f5bfbee9d3de79aafd33cc947c49fa6f14b5388b017bc3d2e92377e`. Verdict: **CHANGES_REQUESTED** — 1 HIGH (stale `start()` duplicate `/stop` could kill a newer capture), 4 MEDIUMs (`stop()` from `paused` missing `complete: true`, constructor default loopback URL keeping token, `m5Destination` reuse + whitespace, documenting instance-only resume), plus LOWs (fetch timeouts, 6-second details note). All resolved with regression tests (including two-session race test).
+- **Independent review — Round 2 (xAI Grok CLI 1.0.112, `grok-4.6-build`, tool-free read-only):**
+  Packet `134,477` bytes, SHA-256 `360b39ecbe9e5ff73ecf9c540577a8324e41ce5ba7a397700792f64b125d3d0c`. Verdict: **APPROVED** (all Round 1 HIGH, MEDIUM, and LOW findings verified resolved; no blocking regressions).
+
+## 2026-12-19 00:50 IST · PR #344 independent Grok review & origin-fallback fix
+
+High risk (recording export destination, Bearer token origin binding, consent).
+- **Round 1 (xAI Grok CLI 1.0.112, `grok-4.6-build`, tool-free read-only):**
+  Reviewed `ede0182b..a61cd62c` (18 tracked runtime/CI files, 147,848 bytes,
+  SHA-256 `1083363abadf2050ded5707f35e22c4f52155192f1f751e60ed6fc8ffaf7a57f`;
+  exclusions: tests, docs, credentials, live data, operator identifiers; secret
+  scan clean; harness note: 2 turns because CLI offloaded large packet tail and
+  read remaining supplied lines). Verdict: **CHANGES_REQUESTED** — one material
+  defect: `useM5SessionSync.js:45` omitted `DEFAULT_TALKMAP_TAILNET_BRIDGE_URL`,
+  hiding the explicit Send button when a user saved a Bearer token without
+  editing the prefilled default URL. Three non-blocking uncertainties verified
+  safe in code (`BridgeLibraryStore.saveSessionAudio` returns `{ok, id, bytes}`,
+  `activity.quiet` applies only to reopened saved recordings, Malayalam Soniox
+  fallback requires explicit Start consent).
+- **Fix (`f484252d`):** Updated `lct_app/src/hooks/useM5SessionSync.js` (lines
+  3, 45) to resolve `talkMapBridgeUrl?.trim() || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL`
+  before `normalizeTalkMapBridgeUrl` (keeping untrusted URLs fail-closed), and
+  added regression coverage in `lct_app/src/hooks/useM5SessionSync.test.jsx`.
+  `eslint` clean; 10/10 focused Vitest suites (323/323 tests) passed.
+- **Round 2 (xAI Grok CLI 1.0.112, `grok-4.6-build`, 1 turn, tool-free read-only):**
+  Reviewed `a61cd62c..f484252d` (diff + full `useM5SessionSync.js`, 13,049 bytes,
+  SHA-256 `e2e086dbbba237504395bd366a2504331d49d0235088c205305a0dd0ee2c72c8`;
+  exclusions & secret scan clean). Verdict: **APPROVED**.
 
 ## 2026-12-18 00:10 IST · Proposed ADR: mlx-stt long recordings in bounded windows
 
@@ -12484,3 +12942,204 @@ Before merging #238 (Sites line → main), the owner chose to keep private mode 
 ## 2026-12-12 — Review by risk
 
 The owner replaced blanket independent review with three tiers in `AGENTS.md`, also read through `CLAUDE.md`. Medium risk for written workflow guidance. Self-review checked that ordinary docs require applicable CI, routine fixes add author review, and consent, identity, delivery or unclear changes still require independent review. The example now specifies the repository's merge-commit method. No CI jobs, scripts, provider permissions or release permissions changed.
+
+## 2026-12-16 20:58 IST — Wire `threads.adityaarpitha.com` (`lct_app`) to hardened TalkMap M5 Tailscale bridge
+
+- **Risk tier:** **High** — touches recording destinations (Malayalam/Manglish SraVaani STT via M5 Bridge), Bearer token credential storage (`talkmap_bridge`), authentication headers, Shared M5 Library sync, and `m5_ollama` provider routing. Independent AI-family review is required before merging to `main`.
+- **Changes:**
+  - `lct_app/src/services/tailnetEndpoint.js`: Added strict `normalizeTalkMapBridgeUrl` / `isAllowedTalkMapBridgeUrl` (only `https://<machine>.<trusted-tailnet>.ts.net[:port]` or local `http://127.0.0.1:<port>`, failing closed on arbitrary/Funnel hosts, subpaths, credentials, queries) plus `normalizeBridgeSttUrl` / `buildTalkMapSttUrl` for allowlisted SraVaani Malayalam/Manglish query params.
+  - `lct_app/src/services/cloud/sitesProviderPreferences.js` & `sitesProviderCredentialStore.js`: Added `talkMapBridgeUrl`, `m5SttLanguage`, `m5_ollama` in `MAP_PROVIDER_IDS`, and encrypted device-local `talkmap_bridge` Bearer token storage.
+  - `lct_app/src/services/cloud/talkMapLocalLiveSession.js`: Implemented TalkMap M5 bridge client with Bearer auth, Tailscale + local Mac (`127.0.0.1:8789`) fallback probing (`M5 Connected`, `Token Required`, `M5 Offline / Tailscale Disconnected`), Shared M5 Library CRUD + audio blob/URL fetch + audio upload, LLM model listing, and STT status.
+  - `lct_app/src/services/cloud/m5OllamaClient.js`, `openRouterClient.js`, `mapConsent.js`, `ConversationServiceStatus.jsx`: Wired `m5_ollama` directly to `POST <bridgeUrl>/api/v1/llm/chat` with Bearer auth, origin-keyed map consent, `openRouterGeneration.js` schema validation, and guaranteed isolation so `m5_ollama` and its Bearer token are never forwarded to `/api/cloud/*`.
+  - `lct_app/src/services/cloud/m5TailnetLiveSession.js` & `liveRecordingSessionFactory.js`: Added optional Malayalam / Manglish (`language: 'ml'`) live STT targeting `<bridgeUrl>/api/v1/stt/transcriptions?language=ml` with Bearer auth and `/api/v1/stt/status` readiness check.
+  - `lct_app/src/components/settings/M5BridgeSettingsCard.jsx` & `SitesProviderSettings.jsx`: Added M5 Tailscale Bridge settings UI (URL, encrypted Bearer token, Test M5 connection, status badges, Ollama models & SraVaani readiness, `m5_ollama` fallback chain option).
+  - `lct_app/src/components/browse/RecordedConversations.jsx`: Added Shared M5 Library via Tailscale with badge, open with `.threads` + fetched audio `File` for iPad playback, inline Rename (`PATCH`), and Move to Trash (`DELETE`).
+  - `lct_app/src/hooks/useScreenWakeLock.js`, `useM5SessionSync.js`, & `lct_app/src/pages/SitesNewConversation.jsx`: Added Screen Wake Lock while recording (re-acquired on `visibilitychange`, released on pause/stop/unmount), non-blocking post-recording auto-sync to M5 Library, and M5 live speech language selector (English FluidAudio vs Malayalam/Manglish SraVaani).
+- **Verification:**
+  - All 16 touched/new/related Vitest suites: 16/16 passed (419/419 tests), including `tailnetEndpoint.test.js`, `talkMapLocalLiveSession.test.js`, `m5OllamaClient.test.js`, `m5TailnetLiveSession.test.js`, `useScreenWakeLock.test.jsx`, `useM5SessionSync.test.jsx`, `RecordedConversations.test.jsx`, `SitesRuntimeSettings.test.jsx`, `SitesTailnetDefault.test.jsx`, `recordingConsent.test.js`, `mapConsent.test.js`, `SitesNewConversation.mapConsent.test.jsx`, `SitesNewConversation.test.jsx`.
+  - Full `npm test`: 298/299 suites passed (4,231 tests; sole remaining failure is preexisting Windows-only `sitesRelease.test.js` symlink/git path check).
+  - ESLint on all 22 touched/new files: 0 errors.
+  - `npm run build` and `npm run build:sites-worker`: both succeeded cleanly.
+
+## 2026-12-16 21:50 IST · Isolate pre-push Git and release fixtures
+
+- scripts/ci_local.sh lines 147–158 and 213–220 count paths portably and clear Git's local repository variables after deciding which checks apply. The scope and checks are unchanged.
+- scripts/test_ci_local_gating.sh lines 194–219 exercise a linked worktree pushing to a temporary bare repository. The new test failed before isolation (27/29 checks passed) and passed afterwards (29/29 on the Mac).
+- lct_app/src/services/serverless/sitesRelease.test.js lines 99–103 and 239–305 keep synthetic Git writes independent, preserve exact fixture bytes, and check symlink paths and file modes using native semantics. All 23 Mac release tests passed. Windows previously failed 5/23, then 1/23 with automatic line ending conversion disabled. Windows chmod reported 0666 for both modes.
+- lct_app/tests/intent/site-release-provenance.md records the platform contract. ISSUES.md records the stale shared Python packages and docs/TECH_DEBT.md records the next split points.
+- Both hosts passed the OpenAI egress test using the existing 2.16.0 pin in disposable directories. No shared Python packages or global Git settings changed. The bridge still needs independent review before merge.
+
+## 2026-12-17 00:19 IST · PR 344 recording export
+
+Codex owns fix/bridge-ci-isolation from 82853d92. High risk (recording consent).
+SitesNewConversation.jsx 620,873 and useM5SessionSync.js 1–91 replace automatic
+sync with a single named send in Files & export. talkMapLocalLiveSession.js
+146 confines authenticated probes to one origin. Adjacent tests and
+tests/intent/recording-consent-once.md cover both storage choices, cancellation,
+retries, complete remux or refusal, and partial receipts. 264/264 focused tests
+passed, worker built, lint had four existing hook warnings. Next gate is
+independent review, then real iPad acceptance separately. No deployment.
+
+## 2026-12-17 00:30 IST · PR 344 retry verification and review receipt
+
+- Root is integration owner; authoritative task checkout is `/private/tmp/lct-bridge-check.CqZ4mydf/fix`, source `1dd57112` (after `fd2c0231`, base `82853d92`). High risk: recording export and partial remote writes. No push, merge or deployment.
+- Outcome: explicit recording snapshot export, complete audio or refusal, and audio-only retry without replacing a shared session. Acceptance: prior focused 266/266 tests; final hook suite 12/12 and Sites Worker build passed at `1dd57112`. Existing lint warnings remain. Real iPad acceptance remains separate.
+- Independent review: xAI Grok `grok-4.6`, read-only/no-memory, empty tools, web disabled, permission mode dontAsk. Coordinator inspected and scanned bounded packets; exclusions were credentials, personal data, transcripts, logs and unrelated files. Initial packet `bridge.txt`: 12618 bytes, SHA256 `f7c0bcc96b6faeb2b20a4e91eaa8b378d1e6200f03b9e138877c215015182efa`; retry packet `retry.txt`: 8555 bytes, SHA256 `1e275c4b931bf76a57228bbe01c79da2d272c01582330cff8e383522c6915143`.
+- Initial packet was the `fd2c0231~..fd2c0231` diff (-U1) for the hook, page export integration and client probe; no test source was sent. It flagged repeat upserts and status resets; `1dd57112` preserves write state per origin/session, blocks uncertain session retries and retries audio only. Receipt-shape concern was checked against TalkMap server source and client JSON passthrough. Invalid timestamps now fail eligibility. Single-part completeness relies on the existing playableParts producer contract; probe origin is normalized on both sides.
+- Follow-up packet contains the final hook and page diff at `1dd57112`, focused on retry and consent; no test source was sent. Output remained empty after a further 90-second wait; empty output is not a review verdict. Harness stderr reports two hook-loading errors. Independent final review is PENDING and remains the next evidence checkpoint; do not treat this receipt as approval. No new reviewer invocation or product change in this verification slice.
+
+## 2026-12-17 00:33 IST · Confirm receipts through cancellation
+
+Follow-up Grok review arrived: confirmed POST/PUT receipts could be lost after cancellation, and retries could display stale errors. The hook now stores valid receipts before checking cancellation, while cancellation still prevents continued uploads and view updates. Lost/invalid POST receipts deliberately remain fail-closed. Added deferred POST/PUT cancellation and audio-only retry tests, plus current probe-error coverage: 15/15 hook tests pass, final Worker build passes. High risk unchanged; substantive change requires fresh independent review.
+
+- Cancellation fix source: `99be1a69`; changed hook and hook tests also pass ESLint with zero warnings/errors. Fresh xAI/Grok `grok-4.6` review launched with no-memory, empty tools, web disabled and dontAsk in clean `safe-review`; packet contains only the final hook plus review instructions (6347 bytes, SHA256 `eb2883d02d8c132b379ce987a1f86fd8e83d558e4f56624e07937b2f551613cc`). Packet manually inspected and scanned; no credentials, personal data, runtime artifacts or unrelated sources. Output remains empty after about 100 seconds; stderr reports two hook-loading errors. Review session `97565`, output `../safe-review/receipt.out`, remains pending and does not certify the fix. No push/deploy.
+
+## 2026-12-17 01:33 IST · PR 344 local export gate
+
+The delayed independent xAI Grok 4.6 review of the scanned hook packet
+for 99be1a69053dde560940a02ee5d06c8a9acaed60 returned PASS. It confirms
+cancellation prevents subsequent sends, valid receipts survive cancellation,
+and an uncertain session write cannot be retried as a replacement. The packet
+and exclusions are recorded above. Five final Vitest files passed 269/269,
+including both storage choices on the page, receipt recovery and remux checks.
+This covers the consent repair only. It does not certify the full bridge PR,
+the physical tablet route, or production. The upstream draft remains 82853d92.
+
+## 2026-12-17 10:22 IST · PR #344 documentation and privacy
+
+Root integrates from draft head 5c898856 on docs/344-bridge-guides in
+`/private/tmp/lct-344-docs-5c898856`. High risk because readers rely on the
+disclosure to decide who receives recordings and text. No change to routing,
+permissions, sync behavior or Calendar access. See the Sites migration board
+(lines 1–13) for scope and the remaining release gates.
+
+- ADR-074 (1–46), ADR-075 (1–49) and ADR-076 (1–45) document the proposed
+  bridge boundary, explicit export and mixed-provider behavior. INDEX.md
+  (1–118) includes all 84 decisions exactly once, with both 071 files preserved.
+  IPAD_SETUP.md (1–108) and TALKMAP_BRIDGE_API.md (1–118) cover setup,
+  recovery and synthetic HTTP examples. Checked against local TalkMap 078f2f5,
+  including router and library code identical to ef16422. Calendar instructions
+  also checked against TemporalCoordination f5abf9c1. No live meeting used.
+- ISSUES.md (1–20) records the web Calendar request and outstanding review
+  of mixed fallback, saved Malayalam resume, host changes and large uploads.
+  TECH_DEBT.md (625–630) records the historical log navigation issue. These
+  release concerns do not block describing the draft accurately.
+- SitesPrivacy.jsx (14,36–47) explains shared reads, explicit sends, access
+  after removing a token, processing and fallback. SitesPrivacy.test.jsx
+  (47–66) and tests/intent/sites-privacy-disclosure.md in lct_app describe
+  and test these distinctions. The previous page failed both new expectations.
+  Ten focused suites passed 303/303, changed JSX lint and Sites Worker build
+  passed. Documentation checks verified 114 local links and six JSON examples.
+- Combined CI first hit sandbox loopback and /dev/fd restrictions plus an old
+  shared telemetry installation missing pkg_resources. The isolated loopback
+  test passed 15/15. With the existing disposable pinned OpenAI 2.16.0 and
+  OpenTelemetry 1.41.1/0.62b1 packages and disposable runtime roots, all six
+  scripts/ci_local.sh checks passed. Vitest 4253/4253 in 299 files, backend
+  2183 passed and 6 skipped, observability contracts 19 passed and 6 skipped.
+  Promtool used the standard no-sibling stub. No shared packages changed.
+- Review against 5c898856 plus the documentation delta. Gemini quota exhausted.
+  Grok 4.6 reviewed the three proposed ADRs, both guides, changed disclosure
+  excerpts and applicable privacy test and intent excerpts. Packet 26117 bytes,
+  SHA256 `384a40a2489b7bb1e71ab2e1d1c1379822eb6b9c04355340f3aeada1bc1af6a2`.
+  All three findings confirmed in source. Clarified mixed map fallback on lost
+  replies, token transmission when testing another address and token survival
+  across Site sign-out. Updated the iPad guide and assertions. Final privacy
+  and access tests passed 44/44, changed JSX lint and both builds passed.
+  The combined run above predates these wording corrections.
+- Follow-up covers only those corrected privacy, guide and test excerpts,
+  3003 bytes, SHA256 `7b2c1b0a106a9d2aeca4732647957d92f73cb8746273b5a9826fc04b29252a9d`.
+  Both Grok packets were inspected and scanned, excluding credentials,
+  participant data, private logs, transcripts and unrelated files. Fresh
+  sessions with memory, web and tools disabled reported two hook-loading
+  errors. Neither packet certifies the bridge implementation or deployment.
+- Grok 4.6 follow-up reported one remaining omission in the tablet excerpt.
+  Reused the reviewed privacy sentence verbatim beside the iPad map choice
+  and verified exact text parity after whitespace normalization. This is a
+  placement change only. No blanket PASS claimed. Complete high-risk PR
+  review remains required before merge.
+
+## 2026-12-18 00:03 IST · #344 recipient and credential checks
+
+Owner is Codex on fix/344-bridge-routing at ff002c99. High risk for
+credentials, consent and recipient selection. Test intent
+- An uncertain reply in either order must stop map, claim and epistemic
+  generation. Explicit provider refusals may advance to approved fallback.
+- An encrypted bridge token must authenticate its saved origin. No draft,
+  changed address or other tab may forward it elsewhere.
+- A paused Malayalam session must keep its language and ask before a new
+  destination, without storing any bearer token in the recording.
+
+Evidence for the same slice
+- On ff002c99 the four focused suites had 7 failures and 102 passes.
+  On the repair all 109 passed. The adjacent run passed 439 tests across
+  18 suites. The export suite subsequently passed all 16 tests including
+  one byte above the body threshold and the exact 64 MiB control.
+- sitesProviderCredentialStore and SitesRuntimeProvider bind AES-GCM to
+  origin, refuse unbound keys and keep bridge credentials out of cloud
+  provider checks. M5BridgeSettingsCard withholds tokens on draft changes.
+  RecordedConversations resets the library and cancels pending reads.
+- SitesNewConversation resolves the same Malayalam route for new and
+  saved recordings. openRouterClient limits mixed recipient changes to
+  explicit 401, 403, 404 and 429 provider refusals. useM5SessionSync guards
+  both request sizes before posting. See ADR-074, ADR-075 and ADR-076.
+- Vite and Sites Worker builds passed. ESLint reported zero errors and
+  four hook-dependency warnings in SitesNewConversation. No production
+  device acceptance, change to the hosted draft or permission expansion.
+- Full Vitest at this revision passed 4,267 of 4,268 tests in the sandbox.
+  The sole failure was a denied loopback listen in publicDrive.test.js.
+  With loopback allowed, all 15 tests in that file passed, including the
+  redirect refusal. This was a focused rerun, not a second full run.
+
+## 2026-12-18 00:17 IST · #344 library selection and review
+
+High risk for credentials and shared-library writes. Codex owns the
+fix/344-bridge-routing checkout. The base candidate 984d0c5e passed all
+119 Chromium Site scenarios. A separate 820×1180 Chromium touch test with
+all requests intercepted showed an unauthenticated first probe, token
+recovery after reload, authorized status requests to the first host, no
+plaintext token in localStorage and no authorization to the next host.
+
+Grok 4.6 (reported grok-4.6-build, two hook loader warnings) requested
+changes on 984d0c5e vs 25210e07. The pseudonymized code and test packet
+was 206215 bytes, SHA-256
+6bca8908305def7e3d81de370eec72233fd0661a7b5015331c8753fff506520f.
+
+- Confirmed in two failing component cases that token-free localhost
+  Browse could substitute the loopback library for an offline or locked
+  remote. RecordedConversations now normalizes the selected destination,
+  disables fallback and checks the returned URL before listing entries.
+  All 27 library, bridge and export checks passed after correction.
+- The proposed repeat POST on reopening a finished recording did not
+  reproduce. SitesNewConversation restores it with quiet set, savedRecording
+  refuses to resume it, and useM5SessionSync excludes quiet pages. All
+  73 resume tests passed, including the new paired, stopped, no-map case.
+  Retry after leaving remains unavailable. No new receipt storage.
+- ESLint passed on all three changed files. The next checkpoint is
+  independent disposition of both findings. No publishing or live edits.
+- A merge simulation against #339 d3b2f922 produced six conflicts in the
+  Browse, new conversation and bridge modules and their tests.
+- On this Mac the 5449 Serve route pointed to 127.0.0.1:8789, which
+  refused connections. Remote health and both preflights returned 502.
+  This blocks live validation until TalkMap serves the bridge again.
+
+## 2026-12-18 00:20 IST · #344 review and local acceptance
+
+Code head 45b72bb5f0c58f372e827c49b8b47e0230ca10e9. Grok 4.6 reported
+grok-4.6-build and APPROVED the scoped follow-up. Both prior findings
+closed. The CLI logged two hook loader warnings. The follow-up contained
+the code and test diff from 984d0c5e and relevant caller excerpts only.
+18969 bytes, SHA-256
+c792a8fffb3e043030fc5e5cd0e72ad56e0093996545a9777733c443fef7ae5d.
+
+The combined Vitest run passed 4271 of 4271 tests across 299 files with
+loopback allowed. The Site client and server build passed. The simulated
+Chromium tablet check on the rebuilt app included Browse and saw only the
+unauthenticated health probe to the selected locked bridge after switching
+hosts. The earlier 119-case Chromium run predates the library correction.
+No private recording, real token or physical iPad participated in these tests.
+
+Public draft #344 remains at ff002c99. Publication, hosted checks,
+restoring the Mac listener, Site release and device acceptance remain.
+Production reported 24eb1e72 during this check. The next device evidence
+is a healthy bridge, an accepted Site origin and a refused unrelated origin
+before testing playback with disposable audio.

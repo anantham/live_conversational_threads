@@ -15,3 +15,9 @@ What this guards against: publishing something other than main by accident (a br
 - git runs with the variables that relocate a repository removed (GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES and the like), so a shell left with one set still exports repoRoot's commit. lct_app at the commit root must be a directory: a symlink or a missing lct_app refuses, as a symlink there would become the export's root.
 - Guards were proven red: making the ls-remote parser take the first sha fails the decoy tests; disabling the cap or in-flight checks in the live-checks decision fails the loop harness.
 - Release-guard fixes of 2026-11-29 were proven red one at a time and restored: putting the environment fallback back, dropping the remote check, letting an empty allowRemote match a missing remote, skipping the insteadOf resolution, dropping the exporter check, comparing the exporter with git diff (which trusts the index), dropping the regular-file check (git hash-object follows a symlink to identical bytes), going back to git archive, honouring replace refs, and dropping the tree path guard each fail a test. Later the same day: inheriting the environment (GIT_DIR pointing elsewhere) and accepting a root lct_app that is not a directory each fail a test.
+
+## 2026-12-16 · Linked worktrees and Windows
+
+- A real pre-push check in a linked worktree must let child Git commands see their own fixture repository. The checked-out branch and its index must stay unchanged.
+- Compare the exported bytes and symlink destination with the committed fixture on both systems, even if the developer has automatic line ending conversion enabled.
+- Prove that the Git tree contains an executable. Check full POSIX permissions on POSIX and the writable bit on Windows, where chmod cannot express execute permission.

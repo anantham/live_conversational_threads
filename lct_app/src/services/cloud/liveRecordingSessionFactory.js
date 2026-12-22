@@ -1,5 +1,6 @@
 import { CloudConversationSession } from './cloudConversationSession.js';
 import { M5TailnetLiveSession } from './m5TailnetLiveSession.js';
+import { TalkMapLocalLiveSession } from './talkMapLocalLiveSession.js';
 import { savedPart } from './playableAudio.js';
 import { AUDIO_ONLY_SECONDS } from './recordingLimits.js';
 
@@ -49,12 +50,13 @@ export function createLiveRecordingSession({
   onStoppedClearRecoverable,
   voiceStartedRef,
   voiceFirstRef,
-  SessionClasses = { M5TailnetLiveSession, CloudConversationSession },
+  SessionClasses = { M5TailnetLiveSession, CloudConversationSession, TalkMapLocalLiveSession },
 }) {
   const {
     transcribe = false,
     m5Url = '',
     m5Token = '',
+    sttLanguage = '',
     includeVoiceSamples = false,
     voiceRecordingId = null,
   } = plan || {};
@@ -97,10 +99,54 @@ export function createLiveRecordingSession({
     if (shown()) onMicStream(value);
   };
 
+  // Note: TalkMap pause/resume is instance-only (requestSaved never builds a new 'talkmap' session from `from`).
+  if (kind === 'talkmap') {
+    made = new SessionClasses.TalkMapLocalLiveSession({
+      url: plan.talkMapUrl,
+      token: plan.talkMapToken || '',
+      mode: plan.talkMapMode,
+      m5Url,
+      m5Token,
+      onStage: value => {
+        handleStage(value);
+        if (shown() && value.stage === 'stopped') onStoppedClearRecoverable?.();
+      },
+      onAudio: handleAudio,
+      onAudioChunk: handleAudioChunk,
+      onVoiceSamples: includeVoiceSamples && voiceRecordingId
+        ? values => { if (shown()) onVoiceSamples?.(voiceRecordingId, values); }
+        : undefined,
+      onTranscript: value => {
+        keep({ transcript: value });
+        if (!shown()) return;
+        onTranscript(value);
+        if (value.finalTokens.length || value.partialTokens.length) {
+          voiceFirstRef.current = true;
+          onVoiceHealth({
+            service: 'talkmap_mac',
+            ok: true,
+            at: Date.now(),
+            detail: 'Receiving on-device transcript from TalkMap bridge.',
+          });
+        }
+      },
+      onMetrics: metrics => {
+        if (shown()) onVoiceMetrics(prev => ({ ...metrics, lastWordAt: metrics.lastWordAt ?? prev?.lastWordAt ?? null }));
+      },
+      onFailure: failure => {
+        if (shown()) {
+          onFailure({ failure, service: 'talkmap_mac', reportHealth: true });
+        }
+      },
+    });
+    return made;
+  }
+
   if (kind === 'm5') {
     made = new SessionClasses.M5TailnetLiveSession({
       url: m5Url,
       token: m5Token,
+      ...(sttLanguage ? { language: sttLanguage } : {}),
       ...(from ? { resumeFrom: from } : {}),
       onStage: value => {
         handleStage(value);
@@ -198,7 +244,7 @@ export function startLiveRecordingSession({
   capabilities,
   requestTranscriptionSession,
 }) {
-  if (kind === 'm5') {
+  if (kind === 'm5' || kind === 'talkmap') {
     return session.start();
   }
   const key = runtime?.keys?.soniox;

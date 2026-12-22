@@ -38,7 +38,7 @@
 //   refusal of a slice too long for it (half a second, or a tenth for "no audio"), is a failure as before.
 
 import { DEFAULT_M5_TAILNET_URL, parseM5Segments, probeM5TailnetEndpoint } from './m5TailnetFileSession.js';
-import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { normalizeBridgeSttUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
 import { UNATTRIBUTED_SPEAKER } from '../speakerDisplay.js';
 import { PCM_HOP_MS, PCM_WINDOW_MS, PcmWindowBuffer, reconcileWindowPassages } from './pcmWindowBuffer.js';
 import { readQualifiedVoiceSamples, requestQualifiedVoiceSamples } from './voiceIdentity.js';
@@ -120,10 +120,49 @@ function stopStream(stream) {
   }
 }
 
+async function probeBridgeSttEndpoint(url, { token = '', language = 'ml', timeoutMs = 8000, signal } = {}) {
+  const valid = normalizeBridgeSttUrl(url);
+  if (!valid) {
+    return { ok: false, message: 'M5 Bridge STT URL must use HTTPS on the configured tailnet or http://127.0.0.1:<port>.' };
+  }
+  const statusUrl = new URL('/api/v1/stt/status', new URL(valid).origin).href;
+  const controller = new AbortController();
+  const relay = () => controller.abort();
+  signal?.addEventListener?.('abort', relay, { once: true });
+  if (signal?.aborted) controller.abort();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers = typeof token === 'string' && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {};
+    const res = await fetch(statusUrl, { method: 'GET', headers, cache: 'no-store', redirect: 'error', signal: controller.signal });
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, message: 'M5 Bridge token is required for Malayalam/Manglish STT. Add it in Settings → M5 Tailscale Bridge.' };
+    }
+    if (!res.ok) {
+      return { ok: false, message: `M5 Bridge STT status returned HTTP ${res.status}. Your audio was not sent to it.` };
+    }
+    const payload = await res.json().catch(() => null);
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, message: 'M5 Bridge STT status returned an unreadable reply. Your audio was not sent to it.' };
+    }
+    if ((language === 'ml' || language === 'manglish') && payload?.engines?.sravaani?.ready !== true) {
+      // Ready only when the bridge says so; a missing field is not readiness.
+      return { ok: false, message: 'SraVaani Malayalam/Manglish STT is not ready on your M5 Mac.' };
+    }
+    return { ok: true };
+  } catch {
+    if (signal?.aborted) return { ok: false, message: 'Stopped.' };
+    return { ok: false, message: 'Could not reach M5 Bridge STT over Tailscale. Check Tailscale and TalkMap on your M5.' };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.('abort', relay);
+  }
+}
+
 export class M5TailnetLiveSession {
   constructor({
     url = DEFAULT_M5_TAILNET_URL,
     token = '',
+    language = '',
     diarize = true,
     sliceMs = PCM_HOP_MS,
     sliceTimeoutMs = DEFAULT_SLICE_TIMEOUT_MS,
@@ -138,7 +177,10 @@ export class M5TailnetLiveSession {
     resumeFrom = null,
   } = {}) {
     // An empty address means the default; anything else is kept as given so the health check can refuse it.
-    this.url = typeof url === 'string' && url.trim() ? (normalizeTailnetUrl(url) || url.trim()) : DEFAULT_M5_TAILNET_URL;
+    this.language = language === 'ml' || language === 'manglish' ? 'ml' : '';
+    this.url = typeof url === 'string' && url.trim()
+      ? ((this.language ? normalizeBridgeSttUrl(url) : normalizeTailnetUrl(url)) || url.trim())
+      : DEFAULT_M5_TAILNET_URL;
     this.token = typeof token === 'string' ? token.trim() : '';
     this.diarize = diarize;
     this.sliceMs = sliceMs;
@@ -277,7 +319,9 @@ export class M5TailnetLiveSession {
     if (this.state !== 'idle') return;
     this.state = 'connecting';
     this.onStage?.({ stage: 'connecting', message: 'Checking M5 Tailnet STT.', startedAt: Date.now() });
-    const health = await probeM5TailnetEndpoint(this.url, { token: this.token, signal: this.controller.signal });
+    const health = this.language
+      ? await probeBridgeSttEndpoint(this.url, { token: this.token, language: this.language, signal: this.controller.signal })
+      : await probeM5TailnetEndpoint(this.url, { token: this.token, signal: this.controller.signal });
     if (this.state !== 'connecting') return; // stopped or cancelled while checking
     if (!health.ok) this.failStart(health.message || 'M5 Tailnet STT could not be reached.', { reason: 'health', canTryNext: true });
     this.state = 'microphone';
@@ -519,6 +563,7 @@ export class M5TailnetLiveSession {
       form.append('file', slice.blob, filename);
       form.append('response_format', 'verbose_json');
       form.append('live_slice', 'true');
+      if (this.language) form.append('language', this.language);
       if (this.diarize) {
         form.append('diarize', 'true');
         if (this.sessionId) form.append('session_id', this.sessionId);
@@ -725,7 +770,9 @@ export class M5TailnetLiveSession {
   /** Checks the server and transcribes the stored slices, in bounded time. Resolves to how many are still without words. */
   async transcribeStored() {
     if (!this.untranscribed.size) return 0;
-    const health = await probeM5TailnetEndpoint(this.url, { token: this.token, signal: this.uploadController.signal });
+    const health = this.language
+      ? await probeBridgeSttEndpoint(this.url, { token: this.token, language: this.language, signal: this.uploadController.signal })
+      : await probeM5TailnetEndpoint(this.url, { token: this.token, signal: this.uploadController.signal });
     if (this.left) return this.untranscribed.size;
     if (!health.ok) throw new Error(health.message || 'M5 Tailnet STT could not be reached.');
     this.recordingStartedAt ||= Date.now();

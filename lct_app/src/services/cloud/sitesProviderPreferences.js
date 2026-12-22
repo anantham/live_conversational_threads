@@ -1,7 +1,10 @@
-import { normalizeTailnetUrl } from '../tailnetEndpoint.js';
+import { normalizeTalkMapBridgeUrl, normalizeTailnetUrl } from '../tailnetEndpoint.js';
 
 
-export const MAP_PROVIDER_IDS = ['openrouter', 'gemini', 'anthropic'];
+export const CLOUD_MAP_PROVIDER_IDS = ['openrouter', 'gemini', 'anthropic'];
+export const MAP_PROVIDER_IDS = [...CLOUD_MAP_PROVIDER_IDS, 'm5_ollama'];
+export const TALKMAP_BRIDGE_CREDENTIAL_ID = 'talkmap_bridge';
+export const M5_SPEECH_CREDENTIAL_ID = 'm5_tailnet';
 export const MAX_MAP_ROUTES = 6;
 // The one model OpenRouter Audio sends recordings to, and who runs it. OpenRouter is a router: it passes the audio
 // on to that host. The import consent, Settings and the Privacy page are all written from these three values, so
@@ -90,6 +93,8 @@ export function normalizeProviderPreferences(value) {
   const openrouterProvider = chainProvider || (!hasChain && typeof value?.openrouterProvider === 'string' && providerPattern.test(value.openrouterProvider) ? value.openrouterProvider : '');
   // normalizeTailnetUrl owns the length cap (on the canonical href), as the settings field does.
   const m5TailnetUrl = typeof value?.m5TailnetUrl === 'string' ? normalizeTailnetUrl(value.m5TailnetUrl) || '' : '';
+  const talkMapBridgeUrl = typeof value?.talkMapBridgeUrl === 'string' ? normalizeTalkMapBridgeUrl(value.talkMapBridgeUrl) || '' : '';
+  const m5SttLanguage = value?.m5SttLanguage === 'ml' || value?.m5SttLanguage === 'manglish' ? 'ml' : '';
   const order = normalizeOrder(value?.speech, Object.keys(SPEECH_PROVIDERS), 'soniox');
   const speechChosen = speechWasChosen(value, order);
   return {
@@ -101,6 +106,8 @@ export function normalizeProviderPreferences(value) {
     models,
     openrouterProvider,
     m5TailnetUrl,
+    talkMapBridgeUrl,
+    m5SttLanguage,
     guidance: typeof value?.guidance === 'string' ? value.guidance.slice(0, MAP_GUIDANCE_LIMIT) : '',
   };
 }
