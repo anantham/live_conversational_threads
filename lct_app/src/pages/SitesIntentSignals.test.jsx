@@ -11,14 +11,14 @@ const signal = { id: ID, conversation_id: "c1", conversation_name: "Garden call"
   context_window: "Before. Could we keep this open? After.", speaker_id: "S1", source_utterance_ids: ["u1"],
   status: "ready", human_reviewed: false, human_review_note: null, sightings: [] };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-let host, root, calls, owner;
+let host, root, calls, owner, patch;
 
-function mockFetch(initialOwner, { list } = {}) {
-  calls = []; owner = initialOwner;
+function mockFetch(initialOwner, { list, onPatch } = {}) {
+  calls = []; owner = initialOwner; patch = onPatch;
   vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
     calls.push({ url: String(url), init });
-    if (url === "/api/cloud/owner") return json({ owner });
-    if (init.method === "PATCH") return json({ ...signal, ...JSON.parse(init.body), human_reviewed: true });
+    if (url === "/api/cloud/owner") return typeof owner === "function" ? owner() : json({ owner });
+    if (init.method === "PATCH") return patch ? patch(init) : json({ ...signal, ...JSON.parse(init.body), human_reviewed: true });
     return list ? list(url, init) : json({ count: 1, items: [signal] });
   }));
 }
@@ -74,8 +74,9 @@ it("keeps the token in memory only, lists the owner's signals and keeps an unrev
   expect(host.textContent).toContain("ready, not yet reviewed");
   await act(async () => button("Keep").click());
   await flush();
-  expect(backendCalls().at(-1).init.method).toBe("PATCH");
-  expect(host.textContent).toContain("kept");
+  expect(backendCalls().filter((c) => c.init.method === "PATCH")).toHaveLength(1);
+  // The saved review is reconciled by reloading the current filter.
+  expect(backendCalls().at(-1).init.method).toBe("GET");
 });
 
 it("drops the token and every signal when ownership is lost while the page is open", async () => {
@@ -108,4 +109,46 @@ it("shows the latest filter even when an earlier reply arrives last", async () =
   await flush();
   expect(host.textContent).toContain("No intent signals here.");
   expect(host.textContent).not.toContain("Could we keep this open?");
+});
+
+it("sends no review once the token is forgotten while the review's owner check is pending", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  let releaseCheck;
+  owner = () => new Promise((resolve) => { releaseCheck = () => resolve(json({ owner: true })); });
+  await act(async () => button("Keep").click());
+  await act(async () => button("Close and forget token").click());
+  await act(async () => releaseCheck());
+  await flush();
+  expect(backendCalls().filter((c) => c.init.method === "PATCH")).toEqual([]);
+  expect(host.querySelector("#lct-backend-token")).not.toBeNull();
+});
+
+it("hides private content as soon as the tab is hidden, until a fresh check passes", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  let releaseCheck;
+  owner = () => new Promise((resolve) => { releaseCheck = () => resolve(json({ owner: false })); });
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  visibility.mockReturnValue("visible");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  await act(async () => releaseCheck());
+  await flush();
+  expect(host.textContent).toContain("only for the Site owner");
+});
+
+it("ends the session when the backend refuses the token on a review", async () => {
+  mockFetch(true, { onPatch: () => json({ detail: "no" }, 401) });
+  await render();
+  await enterToken();
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  expect(host.textContent).toContain("refused this token");
+  expect(host.querySelector("#lct-backend-token")).not.toBeNull();
 });

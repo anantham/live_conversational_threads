@@ -158,29 +158,32 @@ async def list_signals(db: AsyncSession, statuses: Optional[List[str]], limit: i
 
 async def review_signal(db: AsyncSession, signal_id: uuid.UUID, review: Review, note_given: bool) -> Signal:
     """Locks the signal and its conversation together, so a concurrent delete, owner
-    change or formalization either commits first (and is seen here) or waits for this."""
-    row = (await db.execute(select(IntentSignal, Conversation.conversation_name)
-                            .join(Conversation, Conversation.id == IntentSignal.conversation_id)
-                            .where(IntentSignal.id == signal_id, *owner_predicates())
-                            .with_for_update(of=(Conversation, IntentSignal)))).first()
-    if row is None:
+    change or formalization either commits first (and is seen here) or waits for this.
+    Any failure before the commit rolls the transaction back explicitly."""
+    try:
+        row = (await db.execute(select(IntentSignal, Conversation.conversation_name)
+                                .join(Conversation, Conversation.id == IntentSignal.conversation_id)
+                                .where(IntentSignal.id == signal_id, *owner_predicates())
+                                .with_for_update(of=(Conversation, IntentSignal)))).first()
+        if row is None:
+            raise SignalNotFound()
+        signal, name = row
+        if signal.status == "formalized":
+            raise ReviewConflict("A formalized intent signal cannot be reclassified.")
+        prior = signal.status
+        signal.status = review.status
+        signal.human_reviewed = True
+        signal.updated_at = datetime.now(timezone.utc)
+        if note_given:
+            signal.human_review_note = (review.human_review_note or "").strip() or None
+        # Built before the commit, so a failure reading sightings or serializing is rolled back
+        # rather than reported as a failure after the review was saved.
+        grouped = await _sightings(db, [signal.id])
+        reply = serialize(signal, name, grouped.get(signal.id, []))
+        await db.commit()
+    except BaseException:
         await db.rollback()
-        raise SignalNotFound()
-    signal, name = row
-    if signal.status == "formalized":
-        await db.rollback()
-        raise ReviewConflict("A formalized intent signal cannot be reclassified.")
-    prior = signal.status
-    signal.status = review.status
-    signal.human_reviewed = True
-    signal.updated_at = datetime.now(timezone.utc)
-    if note_given:
-        signal.human_review_note = (review.human_review_note or "").strip() or None
-    # The reply is built before the commit: a failure after this point leaves nothing persisted
-    # that the caller was told failed.
-    grouped = await _sightings(db, [signal.id])
-    reply = serialize(signal, name, grouped.get(signal.id, []))
-    await db.commit()
+        raise
     logger.info("[intent-signals] reviewed %s: %s -> %s", reply.id, prior, review.status)
     return reply
 

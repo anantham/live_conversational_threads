@@ -155,3 +155,4 @@ def test_a_failure_while_building_the_reply_commits_nothing(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(api.review_signal(db, signal.id, api.Review(status="ready"), False))
     db.commit.assert_not_awaited()
+    db.rollback.assert_awaited_once()

@@ -86,13 +86,13 @@ export async function listIntentSignals({ token, filter = 'open', fetchImpl = fe
   return body.items;
 }
 
-export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch } = {}) {
+export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch, signal } = {}) {
   if (!['ready', 'abandoned'].includes(status)) throw new IntentSignalsError('status', 'Choose keep or let go.');
   if (!text(id) || !UUID.test(id)) throw new IntentSignalsError('missing', 'That intent signal is no longer available.');
   const trimmed = text(note) ? note.trim().slice(0, MAX_NOTE) : '';
   const body = await call(`/api/intent-signals/${id}`, token, { method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status, ...(trimmed ? { human_review_note: trimmed } : {}) }) }, fetchImpl);
+    body: JSON.stringify({ status, ...(trimmed ? { human_review_note: trimmed } : {}) }) }, fetchImpl, signal);
   // The reply must be the review we asked for, applied; anything else is reported, never shown.
   if (!validSignal(body) || body.id.toLowerCase() !== id.toLowerCase() || body.status !== status || body.human_reviewed !== true) {
     throw new IntentSignalsError('malformed', 'The backend returned an unexpected review result. Reload to see the saved state.');

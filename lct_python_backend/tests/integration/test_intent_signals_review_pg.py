@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from lct_python_backend import intent_signals_review_api as api
 from lct_python_backend.models import Conversation, IntentSignal, IntentSignalSighting
@@ -67,15 +67,50 @@ def test_review_is_limited_to_the_owners_live_conversations(monkeypatch):
                 reply = await api.review_signal(db, keep_id, api.Review(status="ready", human_review_note=" yes "), True)
                 assert (reply.status, reply.human_reviewed, reply.human_review_note) == ("ready", True, "yes")
 
-                db.expire_all()
-                rows = {row.id: row for row in (await db.execute(select(IntentSignal).where(
-                    IntentSignal.id.in_([keep_id, done_id, gone_id, theirs_id])))).scalars()}
-                assert (rows[keep_id].status, rows[keep_id].human_reviewed, rows[keep_id].raw_text) == (
-                    "ready", True, "Could we keep this open?")
+                # Read back through a separate connection: only committed state is visible there.
+                async with pg_session() as other_db:
+                    rows = {row.id: row for row in (await other_db.execute(select(IntentSignal).where(
+                        IntentSignal.id.in_([keep_id, done_id, gone_id, theirs_id])))).scalars()}
+                assert (rows[keep_id].status, rows[keep_id].human_reviewed, rows[keep_id].human_review_note,
+                        rows[keep_id].raw_text) == ("ready", True, "yes", "Could we keep this open?")
                 assert rows[done_id].status == "formalized" and not rows[done_id].human_reviewed
                 for untouched in (gone_id, theirs_id):
                     assert rows[untouched].status == "active" and not rows[untouched].human_reviewed
             finally:
                 await cleanup_conversations(db, [mine_id, deleted_id, foreign_id])
+
+    asyncio.run(run())
+
+
+def test_a_review_waiting_on_a_concurrent_delete_is_refused_after_it_commits(monkeypatch):
+    owner = unique_owner()
+    monkeypatch.setenv("LCT_OWNER_ID", owner)
+
+    async def run():
+        async with pg_session() as setup, pg_session() as deleter, pg_session() as reviewer:
+            conversation = _conversation(owner)
+            signal = _signal(conversation)
+            conversation_id, signal_id = conversation.id, signal.id
+            setup.add(conversation)
+            await setup.flush()
+            setup.add(signal)
+            await setup.commit()
+            try:
+                # The deleter holds the conversation row (uncommitted soft delete).
+                await deleter.execute(update(Conversation).where(Conversation.id == conversation_id)
+                                      .values(deleted_at=datetime.now(timezone.utc)))
+                pending = asyncio.ensure_future(
+                    api.review_signal(reviewer, signal_id, api.Review(status="ready"), False))
+                await asyncio.sleep(0.5)
+                assert not pending.done(), "the review must wait for the conversation lock"
+                await deleter.commit()
+                with pytest.raises(api.SignalNotFound):
+                    await asyncio.wait_for(pending, timeout=10)
+                async with pg_session() as check:
+                    row = (await check.execute(select(IntentSignal).where(IntentSignal.id == signal_id))).scalar_one()
+                assert row.status == "active" and not row.human_reviewed
+            finally:
+                await deleter.rollback()
+                await cleanup_conversations(setup, [conversation_id])
 
     asyncio.run(run())

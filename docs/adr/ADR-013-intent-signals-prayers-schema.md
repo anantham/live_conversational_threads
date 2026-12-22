@@ -390,9 +390,18 @@ immutable evidence) and decides where the panel runs now.
   nor used for ordering (newest first instead). A review locks the signal and its conversation
   together and builds its reply before committing.
 
-**Review (2026-12-22).** OpenAI `gpt-6.3-astra` via the Codex CLI found two blockers in the
-first version (a client that accepted any origin; a persisted token any later account in the same
-browser could use) and ten other findings; all were fixed or are recorded here.
+- Page sessions: forgetting the token, losing ownership or leaving the page ends the session;
+  nothing started earlier may send a request afterwards. Hiding the tab hides private content
+  until a fresh owner check passes. A rejected token ends the session; a vanished or formalized
+  signal reloads the list; a saved review reloads the current filter. A failed identity check in
+  the Worker answers 503, which the page shows as "could not be checked", never as "not owner".
+- A review rolls back explicitly on any failure before its commit.
+
+**Review (2026-12-22).** OpenAI `gpt-6.3-astra` via the Codex CLI. Round 1: two blockers (a
+client that accepted any origin; a persisted token any later account in the same browser could
+use) and ten more findings. Round 2: two blockers in the page lifecycle (a review could still be
+sent after forgetting the token; content stayed visible during re-checks) and five more. All were
+fixed with regression tests, or are recorded here.
 
 **Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page
 shows. It uses the Site's existing identity resolution (Google session cookie, or the hosting

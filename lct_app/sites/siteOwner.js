@@ -12,12 +12,14 @@ function ownerJSON(status, body) {
     'Cache-Control': 'private, no-store', Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff' } });
 }
 
-/** True only when an owner is configured and the request's verified identity is that owner. */
+/**
+ * True only when an owner is configured and the request's verified identity is that owner.
+ * Throws when identity resolution itself fails, so the caller can report "unknown", not "no".
+ */
 export async function isSiteOwner(request, env) {
   const owner = env.LCT_MEETINGS_OWNER;
   if (typeof owner !== 'string' || !OWNER.test(owner)) return false;
-  let identity = null;
-  try { identity = await resolveIdentity(request, env); } catch { return false; }
+  const identity = await resolveIdentity(request, env);
   if (!identity) return false;
   return `${identity.provider}:${identity.id}` === owner;
 }
@@ -25,5 +27,10 @@ export async function isSiteOwner(request, env) {
 export async function handleSiteOwner(request, env) {
   if (new URL(request.url).pathname !== SITE_OWNER_PATH) return null;
   if (request.method !== 'GET') return ownerJSON(405, { error: 'Use GET.' });
-  return ownerJSON(200, { owner: await isSiteOwner(request, env) });
+  try {
+    return ownerJSON(200, { owner: await isSiteOwner(request, env) });
+  } catch (error) {
+    console.warn(JSON.stringify({ event: 'site_owner_check_failed', error: error?.name || 'Error' }));
+    return ownerJSON(503, { error: 'The owner check could not be completed.' });
+  }
 }

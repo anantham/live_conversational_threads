@@ -58,19 +58,31 @@ export default function SitesIntentSignals() {
   const [filter, setFilter] = useState("open");
   const [signals, setSignals] = useState(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(() => new Set());
-  const generation = useRef(0);
-  const inflight = useRef(null);
+  const [busy, setBusy] = useState(() => new Map()); // signal id -> the review that owns the marker
+  // `session` ends whenever private state is dropped (forget, lost ownership, unmount): nothing
+  // started in an earlier session may send a request or touch state afterwards.
+  const session = useRef(0);
+  const checkSeq = useRef(0);
+  const listSeq = useRef(0);
+  const controllers = useRef(new Set());
 
-  // Everything private goes at once: token, rows, pending loads.
+  const track = () => { const controller = new AbortController(); controllers.current.add(controller); return controller; };
+  const release = (controller) => controllers.current.delete(controller);
+
+  // Everything private goes at once: token, unsubmitted token, rows, pending requests.
   const closeAll = useCallback((next) => {
-    generation.current += 1;
-    inflight.current?.abort();
-    setToken(""); setSignals(null); setBusy(new Set()); setAccess(next);
+    session.current += 1;
+    for (const controller of controllers.current) controller.abort();
+    controllers.current.clear();
+    setToken(""); setDraft(""); setSignals(null); setBusy(new Map()); setAccess(next);
   }, []);
 
+  /** True only if this is still the same session and the newest check says owner. */
   const confirmOwner = useCallback(async () => {
+    const mySession = session.current;
+    const mine = ++checkSeq.current;
     const result = await readSiteOwner();
+    if (mySession !== session.current || mine !== checkSeq.current) return false;
     if (result !== "owner") { closeAll(result); return false; }
     setAccess("owner");
     return true;
@@ -78,40 +90,69 @@ export default function SitesIntentSignals() {
 
   useEffect(() => {
     void confirmOwner();
-    const recheck = () => { if (document.visibilityState === "visible") void confirmOwner(); };
+    // Leaving the tab hides private content at once; it is shown again only after a fresh check.
+    const hide = () => { if (document.visibilityState === "hidden") setAccess((a) => (a === "owner" ? "checking" : a)); };
+    const recheck = () => {
+      if (document.visibilityState !== "visible") return;
+      setAccess((a) => (a === "owner" ? "checking" : a));
+      void confirmOwner();
+    };
     window.addEventListener("focus", recheck);
+    window.addEventListener("pageshow", recheck);
+    document.addEventListener("visibilitychange", hide);
     document.addEventListener("visibilitychange", recheck);
-    return () => { window.removeEventListener("focus", recheck); document.removeEventListener("visibilitychange", recheck); };
+    const sessionRef = session;
+    const controllerRef = controllers;
+    return () => {
+      window.removeEventListener("focus", recheck);
+      window.removeEventListener("pageshow", recheck);
+      document.removeEventListener("visibilitychange", hide);
+      document.removeEventListener("visibilitychange", recheck);
+      sessionRef.current += 1;
+      for (const controller of controllerRef.current) controller.abort();
+    };
   }, [confirmOwner]);
 
+  // Backend refusals: a rejected token ends the session; a vanished or formalized signal refreshes.
+  const refused = useCallback((cause, reload) => {
+    setError(cause.message);
+    if (cause.code === "token") closeAll("owner");
+    else if (cause.code === "missing" || cause.code === "formalized") void reload();
+  }, [closeAll]);
+
   const load = useCallback(async () => {
-    const mine = ++generation.current;
-    inflight.current?.abort();
-    const controller = new AbortController();
-    inflight.current = controller;
-    setError(""); setSignals(null);
-    if (!(await confirmOwner()) || mine !== generation.current) return;
+    const mySession = session.current;
+    const mine = ++listSeq.current;
+    const current = () => mySession === session.current && mine === listSeq.current;
+    if (!(await confirmOwner()) || !current()) return;
+    const controller = track();
     try {
       const rows = await listIntentSignals({ token, filter, signal: controller.signal });
-      if (mine === generation.current) setSignals(rows);
+      if (current()) setSignals(rows);
     } catch (cause) {
-      if (mine !== generation.current || cause.code === "aborted") return;
-      setError(cause.message);
-      if (cause.code === "token") setToken("");
-    }
-  }, [token, filter, confirmOwner]);
+      if (current() && cause.code !== "aborted") { setError(cause.message); if (cause.code === "token") closeAll("owner"); }
+    } finally { release(controller); }
+  }, [token, filter, confirmOwner, closeAll]);
 
   useEffect(() => { if (access === "owner" && token) void load(); }, [access, token, load]);
+  useEffect(() => { setSignals(null); setError(""); }, [filter]);
 
   const review = async (signal, status, note) => {
-    setBusy((ids) => new Set(ids).add(signal.id)); setError("");
-    const mine = generation.current;
+    const mySession = session.current;
+    const op = Symbol(signal.id);
+    setBusy((marks) => new Map(marks).set(signal.id, op)); setError("");
+    const controller = track();
     try {
-      if (!(await confirmOwner())) return;
-      const updated = await reviewIntentSignal({ token, id: signal.id, status, note });
-      if (mine === generation.current) setSignals((rows) => rows?.map((row) => (row.id === updated.id ? updated : row)));
-    } catch (cause) { if (mine === generation.current) setError(cause.message); }
-    finally { setBusy((ids) => { const next = new Set(ids); next.delete(signal.id); return next; }); }
+      if (!(await confirmOwner()) || mySession !== session.current) return;
+      await reviewIntentSignal({ token, id: signal.id, status, note, signal: controller.signal });
+      // The saved review is reconciled with the current filter by reloading it.
+      if (mySession === session.current) await load();
+    } catch (cause) {
+      if (mySession === session.current && cause.code !== "aborted") refused(cause, load);
+    } finally {
+      release(controller);
+      setBusy((marks) => { if (marks.get(signal.id) !== op) return marks; const next = new Map(marks); next.delete(signal.id); return next; });
+    }
   };
 
   const submitToken = (event) => {
