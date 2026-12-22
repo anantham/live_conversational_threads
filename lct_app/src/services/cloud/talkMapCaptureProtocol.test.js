@@ -1678,6 +1678,39 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 24.
+  it('a Stop refused after a terminal poll says to pair again, and still that capture is off', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    mac.stopActiveLocally();
+    await session._pollOnce();
+    replyFor(mac, (m, path) => m === 'POST' && path === STOP, () => json({ ok: false, error: 'unauthorized' }, 401));
+    await session.stop();
+    expect(warnings.at(-1)).toMatch(/pair again/);
+    expect(warnings.at(-1)).toMatch(/no longer recording/);
+  });
+
+  it('a Start refused at /start, whose recovery fails on the network, still says to pair again', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    replyFor(mac, (m, path) => m === 'POST' && path === START, () => json({ ok: false, error: 'unauthorized' }, 401));
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`) || (m === 'POST' && path === STOP), () => json({ ok: false, error: 'bad gateway' }, 503));
+    await expect(session.start()).rejects.toMatchObject({ message: expect.stringMatching(/pair again/) });
+  });
+
+  it('an untimed Remote word follows the Remote word before it, not a later microphone word', async () => {
+    const out = await diarizeWith([
+      [{ text: 'go home', speaker: 'S', start: 5.2, end: 5.9 }],
+      [{ text: 'later', speaker: 'S', start: 3.0, end: 3.5 }],
+    ], [
+      { text: 'yes', speaker: 'Me', startMs: 6500, endMs: 6800 },
+      { text: ' go', speaker: 'Remote', startMs: 5200, endMs: 5500 },
+      { text: ' home', speaker: 'Remote', startMs: null, endMs: null },
+    ]);
+    expect(out.finalText.match(/home/g)).toHaveLength(1);
+  });
+
   // Round 23.
   it('a Stop retry from an error state stops blocking Start once a late receipt confirms the capture off', async () => {
     const mac = new FakeMac();

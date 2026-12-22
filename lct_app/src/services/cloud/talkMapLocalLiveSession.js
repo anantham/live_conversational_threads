@@ -826,6 +826,14 @@ export class TalkMapLocalLiveSession {
     // or for an untimed word the end of the word before it).
     let lastKey = offset;
     let lastEnd = offset;
+    // Where a system-audio word without times was heard: after the system-audio word before it
+    // (microphone words run on their own clock and say nothing about it).
+    let heardEnd = offset;
+    const placeHeard = (start, end) => {
+      const at = anchorOf(start, end, heardEnd);
+      heardEnd = Number.isFinite(end) ? end : Number.isFinite(start) ? start : at;
+      return at;
+    };
     const entries = rawFinal.map(t => {
       const start = shiftTime(t.startMs, offset);
       const end = shiftTime(t.endMs, offset);
@@ -833,7 +841,8 @@ export class TalkMapLocalLiveSession {
       const key = Math.max(lastKey, anchorOf(start, end, lastEnd));
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
-      const slice = t.speaker === 'Me' ? null : sliceAt(timed ? (start + end) / 2 : anchorOf(start, end, key));
+      const place = t.speaker === 'Me' ? null : placeHeard(start, end);
+      const slice = t.speaker === 'Me' ? null : sliceAt(timed ? (start + end) / 2 : place);
       // Covered: a Remote word whose middle lies inside one span the M5 heard, and the whole word
       // within that span give or take COVER_SLACK_MS. Any other word placed in the slice (an
       // untimed one, or system-audio speech under another label) keeps the slice TalkMap's.
@@ -841,8 +850,7 @@ export class TalkMapLocalLiveSession {
       const slack = ONE_WORD.test(tokenText(t.text).trim()) ? COVER_SLACK_MS : 0;
       const covered = slice && t.speaker === 'Remote' && timed && slice.spans.some(([from, to]) => middle >= from && middle <= to
         && start >= from - slack && end <= to + slack);
-      const anchor = anchorOf(start, end, key);
-      if (t.speaker !== 'Me' && !covered) holdSlices(timed ? start : anchor, timed ? end : anchor);
+      if (t.speaker !== 'Me' && !covered) holdSlices(timed ? start : place, timed ? end : place);
       return { t, key, timed, start, end, slice: t.speaker === 'Remote' ? slice : null };
     });
     // Words TalkMap has not finalized yet keep their slice TalkMap's too, so live text never shows
@@ -854,8 +862,9 @@ export class TalkMapLocalLiveSession {
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
       if (t.speaker === 'Me') continue;
+      const place = placeHeard(start, end);
       if (Number.isFinite(start) && Number.isFinite(end) && end >= start) holdSlices(start, end);
-      else { const anchor = anchorOf(start, end, key); holdSlices(anchor, anchor); }
+      else holdSlices(place, place);
     }
     // A covered word kept because its slice stays TalkMap's holds every slice it touches as well;
     // repeat until nothing changes, so no kept word sits beside a replacement of itself.
@@ -1004,7 +1013,9 @@ export class TalkMapLocalLiveSession {
   // warning also says what to do about it.
   _noteRefusal(res) {
     if (!res) return;
-    this.tokenRefused = res.status === 401 || res.status === 403;
+    // Only an accepted request clears a refusal; a proxy error says nothing about the token.
+    if (res.status === 401 || res.status === 403) this.tokenRefused = true;
+    else if (res.ok) this.tokenRefused = false;
   }
 
   _uncertain(message) {
@@ -1358,6 +1369,7 @@ export class TalkMapLocalLiveSession {
         headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ mode: this.mode, operationId }),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readAnyJson }));
+      this._noteRefusal(res);
     } catch {
       res = null;
     } finally {
@@ -1582,7 +1594,9 @@ export class TalkMapLocalLiveSession {
     if (this.generation !== generation || this.state === 'cancelled' || this.captureId !== captureId) return false;
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId) && this.confirmedOff.has(captureId)) {
       // The Mac already said this capture is off; only the final snapshot is missing.
-      const message = 'TalkMap did not answer Stop. This conversation is already no longer recording; press Stop again to save what it recorded.';
+      const message = this.tokenRefused
+        ? `TalkMap refused this page's bridge token, so it could not save this conversation, which is already no longer recording. ${STOP_REFUSED_NOTE}`
+        : 'TalkMap did not answer Stop. This conversation is already no longer recording; press Stop again to save what it recorded.';
       this._emitStage('recording', message);
       this.onFailure?.({ recoverable: true, message });
       return false;

@@ -1,3 +1,13 @@
+## 2026-12-22 · #344 fixes for the Codex review of 560c67c0 (round 24)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2 only; account 1 hit its usage limit) · head 560c67c007da48d488f2107c5196227660b67738 · packet sha256 ef17c1f6f8fb19aad7b49334842782bd2c79bf97098ade37f3937f9f0a8f634b · verdict FINDINGS · 2026-12-22
+Fixes: a token refusal is remembered until an accepted request (a proxy 503 no longer clears
+it) and /start refusals count; Stop refused after a terminal poll says to pair again while
+keeping "no longer recording"; an untimed system-audio word is placed after the previous
+system-audio word, not after a microphone word. Contract: the archive stays under 4 GiB (at most
+48 kHz stereo 16-bit; TalkMap ends the capture with error "archive_full" before it would not
+fit). 3 new tests, each failing on 560c67c0.
+
 ## 2026-12-22 · #344 fixes for the Codex review of afc46976 (round 23)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head afc4697631b9e54588a7d174bc403b20a50c0ee1 · packet sha256 819e7fa10fa0b29c6deeffb063b9ad59f8c6e9b1bed008d3c95521277ad0dc8b · verdict FINDINGS · 2026-12-22
