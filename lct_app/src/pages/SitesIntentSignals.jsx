@@ -38,7 +38,7 @@ function SignalCard({ signal, busy, note, onNote, onReview }) {
     </details>
     {signal.status !== "formalized" && <div className="mt-3 flex flex-wrap items-center gap-2">
       <label className="sr-only" htmlFor={`note-${signal.id}`}>Note (optional)</label>
-      <input id={`note-${signal.id}`} value={note} onChange={(e) => onNote(signal.id, e.target.value)} maxLength={2000}
+      <input id={`note-${signal.id}`} value={note} disabled={busy} onChange={(e) => onNote(signal.id, e.target.value)} maxLength={2000}
         placeholder="Note (optional)" className="min-h-9 min-w-0 flex-1 rounded border border-slate-200 px-2 text-xs" />
       <button type="button" disabled={busy || (kept && !note.trim())} onClick={() => onReview(signal, "ready")}
         className="min-h-9 rounded bg-amber-50 px-3 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50">Keep</button>
@@ -61,19 +61,20 @@ export default function SitesIntentSignals() {
   const [draft, setDraft] = useState("");
   const [filter, setFilter] = useState("open");
   const [signals, setSignals] = useState(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(""); // the latest action's or check's message
+  const [listError, setListError] = useState(""); // why the current list could not be read
   const [notes, setNotes] = useState(() => new Map());
   const [busy, setBusy] = useState(() => new Set());
   const [refresh, setRefresh] = useState(0);
   const epoch = useRef({ id: 0, controller: new AbortController(), check: null });
-  const tokenRef = useRef("");
-  tokenRef.current = token;
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
 
   /** Ends the current epoch: every request of it is aborted and its results are ignored. */
-  const endEpoch = useCallback(() => {
+  const endEpoch = useCallback((next = "checking") => {
     epoch.current.controller.abort();
     epoch.current = { id: epoch.current.id + 1, controller: new AbortController(), check: null, settled: false };
-    setSignals(null); setBusy(new Set()); setAccess("checking");
+    setSignals(null); setBusy(new Set()); setAccess(next);
   }, []);
 
   /**
@@ -88,21 +89,24 @@ export default function SitesIntentSignals() {
       const check = readSiteOwner(fetch, current.controller.signal).then((result) => {
         if (epoch.current !== current || current.check !== check) return null;
         current.settled = true;
-        if (result !== "owner") { setToken(""); setDraft(""); setNotes(new Map()); }
-        setAccess(result);
+        if (result === "owner") { setAccess("owner"); return result; }
+        // Anything but "owner" ends the epoch. A confirmed "not owner" also drops the token and
+        // unsent notes; an "unknown" keeps them unrendered for a successful retry.
+        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); }
+        endEpoch(result);
         return result;
       });
       current.check = check;
     }
     return current.check;
-  }, []);
+  }, [endEpoch]);
 
   const startEpoch = useCallback(() => { endEpoch(); void authorize(); }, [endEpoch, authorize]);
 
   // A rejected token is dropped for this epoch and anything still using it is cancelled; the owner
   // check is unaffected, so the token form appears only for a verified owner.
-  const rejectToken = useCallback((rejected, message) => {
-    if (rejected !== tokenRef.current) return;
+  const rejectToken = useCallback((from, message) => {
+    if (from !== epoch.current) return; // a refusal from an ended epoch changes nothing
     setToken(""); setError(message);
     startEpoch();
   }, [startEpoch]);
@@ -112,6 +116,9 @@ export default function SitesIntentSignals() {
     const onVisibility = () => { if (document.visibilityState === "hidden") endEpoch(); else startEpoch(); };
     const onLeave = () => { endEpoch(); setToken(""); setDraft(""); setNotes(new Map()); };
     const onReturn = (event) => { if (event.persisted) startEpoch(); };
+    // Returning to a visible window (another window may have changed the Site account) re-checks.
+    const onFocus = () => { if (document.visibilityState === "visible") startEpoch(); };
+    window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onLeave);
     window.addEventListener("pageshow", onReturn);
@@ -120,6 +127,7 @@ export default function SitesIntentSignals() {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onLeave);
       window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("focus", onFocus);
       epochRef.current.controller.abort();
       epochRef.current = { id: epochRef.current.id + 1, controller: new AbortController(), check: null };
     };
@@ -133,20 +141,22 @@ export default function SitesIntentSignals() {
     const abort = () => local.abort();
     current.controller.signal.addEventListener("abort", abort, { once: true });
     (async () => {
-      if ((await authorize()) !== "owner" || epoch.current !== current || local.signal.aborted) return;
+      // Every read is preceded by a fresh owner check (shared while one is pending).
+      if ((await authorize(true)) !== "owner" || epoch.current !== current || local.signal.aborted) return;
       try {
         const rows = await listIntentSignals({ token, filter, signal: local.signal });
-        if (epoch.current === current && !local.signal.aborted) setSignals(rows);
+        if (epoch.current === current && !local.signal.aborted) { setSignals(rows); setListError(""); }
       } catch (cause) {
-        if (cause.code === "token") rejectToken(token, cause.message);
-        else if (epoch.current === current && !local.signal.aborted) setError(cause.message);
+        if (epoch.current !== current) return;
+        if (cause.code === "token") rejectToken(current, cause.message);
+        else if (!local.signal.aborted) setListError(cause.message);
       }
     })();
     return () => { local.abort(); current.controller.signal.removeEventListener("abort", abort); };
   }, [access, token, filter, refresh, authorize, rejectToken]);
 
   // A new filter or token shows nothing until its own list arrives; a refresh keeps the rows.
-  useEffect(() => { setSignals(null); }, [filter, token]);
+  useEffect(() => { setSignals(null); setListError(""); }, [filter, token]);
 
   const review = async (signal, status) => {
     const current = epoch.current;
@@ -156,14 +166,14 @@ export default function SitesIntentSignals() {
       if ((await authorize(true)) !== "owner" || epoch.current !== current) return;
       const updated = await reviewIntentSignal({ token, id: signal.id, status, note, signal: current.controller.signal });
       if (epoch.current !== current) return;
-      // Applied at once from the validated reply, then the current filter is re-read.
-      setSignals((rows) => rows && (inFilter(filter, updated.status)
+      // Applied at once from the validated reply against the filter shown now, then re-read.
+      setSignals((rows) => rows && (inFilter(filterRef.current, updated.status)
         ? rows.map((row) => (row.id === updated.id ? updated : row)) : rows.filter((row) => row.id !== updated.id)));
-      setNotes((all) => { const next = new Map(all); next.delete(signal.id); return next; });
+      setNotes((all) => { if ((all.get(signal.id) || "") !== note) return all; const next = new Map(all); next.delete(signal.id); return next; });
       setRefresh((n) => n + 1);
     } catch (cause) {
-      if (cause.code === "token") { rejectToken(token, cause.message); return; }
       if (epoch.current !== current || cause.code === "aborted") return;
+      if (cause.code === "token") { rejectToken(current, cause.message); return; }
       setError(cause.message);
       // A vanished or formalized signal leaves the list at once; the list is then re-read.
       if (cause.code === "missing" || cause.code === "formalized") {
@@ -203,13 +213,14 @@ export default function SitesIntentSignals() {
   else body = <>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div role="group" aria-label="Show" className="inline-flex rounded-full bg-stone-200/70 p-0.5">
-        {Object.keys(REVIEW_FILTERS).map((key) => <button key={key} type="button" aria-pressed={filter === key} onClick={() => { setFilter(key); setError(""); }}
+        {Object.keys(REVIEW_FILTERS).map((key) => <button key={key} type="button" aria-pressed={filter === key} onClick={() => { setError(""); if (key === filter) setRefresh((n) => n + 1); else setFilter(key); }}
           className="min-h-9 rounded-full px-3 text-xs text-slate-600 aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-slate-900">{FILTER_LABELS[key]}</button>)}
       </div>
       <button type="button" onClick={forget} className="text-xs text-slate-500 underline-offset-4 hover:underline">Close and forget token</button>
     </div>
-    {signals === null && !error && <p className="mt-4 text-sm text-slate-500">Loading…</p>}
-    {signals === null && error && <button type="button" onClick={() => setRefresh((n) => n + 1)} className="mt-4 text-sm underline underline-offset-4">Try again</button>}
+    {listError && <div role="alert" className="mt-4 space-y-1 text-sm text-red-700"><p>{listError}</p>
+      <button type="button" onClick={() => { setListError(""); setRefresh((n) => n + 1); }} className="text-sm text-slate-700 underline underline-offset-4">Try again</button></div>}
+    {signals === null && !listError && <p className="mt-4 text-sm text-slate-500">Loading…</p>}
     {signals && (signals.length
       ? <ul className="mt-4 space-y-3">{signals.map((signal) => <SignalCard key={signal.id} signal={signal} busy={busy.has(signal.id)}
         note={notes.get(signal.id) || ""} onNote={setNote} onReview={review} />)}</ul>

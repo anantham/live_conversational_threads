@@ -173,18 +173,59 @@ it("ends the token when the backend refuses it on a review, and asks again", asy
   expect(host.querySelector("#lct-backend-token")).not.toBeNull();
 });
 
-it("removes a signal that vanished and keeps the reason visible", async () => {
-  mockFetch(true, { onPatch: () => json({ detail: "gone" }, 404) });
+it.each([[404, "no longer available"], [409, "cannot be changed"]])("removes a signal refused with %i at once and keeps the reason", async (status, reason) => {
+  let reads = 0;
+  mockFetch(true, { onPatch: () => json({ detail: "x" }, status),
+    list: () => (reads++ === 0 ? json({ count: 1, items: [signal] }) : new Promise(() => {})) });
   await render();
   await enterToken();
-  await act(async () => button("Let go").click()); // the filter button, not the card's
+  await act(async () => button("Keep").click());
   await flush();
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  expect(host.textContent).toContain(reason);
+});
+
+it("re-checks ownership when a visible window regains focus", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  owner = false;
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  expect(host.textContent).toContain("only for the Site owner");
+});
+
+it("keeps unsent notes through a failed check and restores them after a successful retry", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  const input = host.querySelector(`#note-${ID}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "half a thought");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  owner = "garbled";
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(host.textContent).toContain("could not be checked");
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  owner = true;
+  await act(async () => button("Try again").click());
+  await flush();
+  expect(host.querySelector(`#note-${ID}`).value).toBe("half a thought");
+});
+
+it("retries a failed list by choosing the same filter again", async () => {
+  let reads = 0;
+  mockFetch(true, { list: () => (reads++ === 0 ? json({}, 500) : json({ count: 1, items: [signal] })) });
+  await render();
+  await enterToken();
+  expect(host.textContent).toContain("HTTP 500");
   await act(async () => button("Open").click());
   await flush();
-  const letGo = [...host.querySelectorAll("li button")].find((b) => b.textContent === "Let go");
-  await act(async () => letGo.click());
-  await flush();
-  expect(host.textContent).toContain("no longer available");
+  expect(host.textContent).not.toContain("HTTP 500");
+  expect(host.textContent).toContain("Could we keep this open?");
 });
 
 it("lets two overlapping reviews both complete", async () => {
