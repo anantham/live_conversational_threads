@@ -344,6 +344,57 @@ re-entry phrasing (generated or templated).
 
 ---
 
+## Amendment — 2026-12-22: owner-only review panel on the Site
+
+**Owner decision 5A (2026-12-22):** rebuild the intent-signals review panel on the Site; the
+data already lives in `intent_signals` / `intent_signal_sightings` (PostgreSQL on the owner's
+LCT backend). Owner-only access. The September 2026 branch `feat/cost-tracking-wire-up`
+(`7141e469`) built a per-conversation review API and tray on the old self-hosted page; it was
+never merged. This amendment keeps its intent (owner-scoped read, two human lifecycle actions,
+immutable evidence) and decides where the panel runs now.
+
+**Positions considered.**
+1. *Copy the rows into the Site's D1 and serve them from the Worker.* Rejected: it would move
+   verbatim private quotes and context windows to Cloudflare, a new disclosure the owner has not
+   approved, and it needs a sync job that does not exist.
+2. *The Worker proxies to the backend.* Rejected: the backend is reachable only on the tailnet
+   (`tailscale serve`, no Funnel); exposing it publicly is an infrastructure change.
+3. **Chosen — the owner's browser reads the backend directly over the tailnet**, the same
+   pattern as the TalkMap bridge (ADR-074) and the M5 speech endpoint. The Worker serves only the
+   page and a yes/no owner check; it never sees the token or the signals.
+
+**Decision.**
+- Backend: `GET /api/intent-signals?status=…&limit=…` lists signals of the configured owner's
+  non-deleted conversations (default statuses active, accumulating, ready; `all` lifts the
+  filter; unknown statuses are refused with 422). `PATCH /api/intent-signals/{id}` sets
+  `status` to `ready` or `abandoned`, `human_reviewed = true` and an optional note, then commits;
+  formalized signals are refused (409); others are 404. `raw_text`, `context_window` and source
+  anchors never change. Every route requires the backend bearer token in the handler
+  (`AUTH_TOKEN`, else `ADMIN_AUTH_TOKEN`) and refuses with 503 when none is configured; the
+  prefix is also listed in `ADMIN_PATH_PREFIXES`.
+- Worker: `GET /api/cloud/owner` → `{owner: true|false}`, true only when `LCT_MEETINGS_OWNER` is
+  configured and equals the verified identity (`provider:id`). No identifier is returned.
+- Site page `/intent-signals` (Sites builds only; linked from Settings for the owner only): a
+  non-owner sees a closed page and nothing is sent to the backend. The owner pastes the backend
+  token once; it is stored with the existing encrypted browser credential store, bound to the
+  build-time backend origin `https://asus-strix-scar.tail4741ad.ts.net` (validated as an https
+  machine on the trusted tailnet, no path). It is never sent to the Worker (the provider check
+  refuses this slot). Each signal shows the quote, speaker, conversation and context on demand,
+  with **Keep** (ready) and **Let go** (abandoned) and an optional note.
+
+**Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page
+shows. The data is protected by the backend token plus tailnet membership; the backend does not
+know the Site identity. Anyone holding the backend token on the tailnet could call the API
+directly, as with every other backend route today.
+
+**Activation (not done by merging).** (1) Deploy the backend change on the Asus and restart.
+(2) Add the Site origin `https://threads.adityaarpitha.com` to `CORS_ALLOW_ORIGINS` on the
+backend, or the browser will refuse the reply. (3) Publish the Site. (4) Signals exist only if
+`INTENT_SIGNAL_DETECTION_ENABLED=true` has been running; otherwise the panel is correctly empty.
+
+**Still out of scope:** formalization, merging duplicates, lull cards, and links from a signal to
+its conversation map on the Site (the backend's conversation ids do not match Site map ids).
+
 ## Related
 
 - `docs/VISION.md` — mission and four-layer architecture

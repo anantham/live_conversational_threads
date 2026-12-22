@@ -108,6 +108,23 @@ export function normalizeTalkMapBridgeUrl(value, trustedSuffix = TRUSTED_BRIDGE_
   }
 }
 
+// The owner's LCT backend (Asus) for owner-only review pages (ADR-013 amendment 2026-12-22).
+// Fixed at build time and accepted only as https://<machine>.<trusted tailnet>.ts.net[:port]
+// with no path, so no setting or link can aim the owner's backend token anywhere else.
+const OWNER_LCT_BACKEND_URL = 'https://asus-strix-scar.tail4741ad.ts.net';
+export function normalizeLctBackendOrigin(value, trustedSuffix = TRUSTED_BRIDGE_SUFFIX) {
+  if (typeof value !== 'string' || !value.trim() || !trustedSuffix) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') return null;
+    const ok = parsed.protocol === 'https:' && tailnetSuffixOf(parsed.href) === trustedSuffix;
+    return ok && parsed.origin.length <= MAX_TAILNET_URL_LENGTH ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+export const LCT_BACKEND_ORIGIN = normalizeLctBackendOrigin(import.meta.env?.VITE_LCT_BACKEND_URL || OWNER_LCT_BACKEND_URL);
+
 export function isAllowedTalkMapBridgeUrl(value, trustedSuffix = TRUSTED_BRIDGE_SUFFIX) {
   return normalizeTalkMapBridgeUrl(value, trustedSuffix) !== null;
 }

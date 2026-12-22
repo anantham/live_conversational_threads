@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
 import { SpeechDefaultContext } from './SpeechDefaultContext';
-import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, m5CredentialOrigin, normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint';
-import { M5_SPEECH_CREDENTIAL_ID, TALKMAP_BRIDGE_CREDENTIAL_ID, PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, LCT_BACKEND_ORIGIN, m5CredentialOrigin, normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint';
+import { LCT_BACKEND_CREDENTIAL_ID, M5_SPEECH_CREDENTIAL_ID, TALKMAP_BRIDGE_CREDENTIAL_ID, PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
 import { tailnetHealthUrl, tailnetReach } from '../services/cloud/tailnetReach';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
 import { DEFAULT_M5_TAILNET_URL } from '../services/cloud/m5TailnetFileSession';
@@ -59,6 +59,8 @@ export default function SitesRuntimeProvider({ children }) {
 
   const refreshProvider = useCallback(async (id, revision) => {
     if (id === TALKMAP_BRIDGE_CREDENTIAL_ID) throw new Error('Check the bridge directly in Settings.');
+    // The owner's backend token never goes to the Site Worker's provider check.
+    if (id === LCT_BACKEND_CREDENTIAL_ID) throw new Error('The backend token is checked by the review page itself.');
     const { entries } = await readSavedProviderCredentials();
     const entry = entries[id];
     if (!entry || entry.revision !== revision) throw new Error('The saved key changed. Refresh models for the current key.');
@@ -97,7 +99,9 @@ export default function SitesRuntimeProvider({ children }) {
   // An M5 speech key goes only to the address it was saved for, like the bridge token. Changing
   // the address hides it until it is saved again; a key saved before binding is hidden too.
   const m5Origin = m5CredentialOrigin(preferences.m5TailnetUrl || DEFAULT_M5_TAILNET_URL);
-  const boundOrigin = useCallback(id => (id === TALKMAP_BRIDGE_CREDENTIAL_ID ? bridgeOrigin : id === M5_SPEECH_CREDENTIAL_ID ? m5Origin : null), [bridgeOrigin, m5Origin]);
+  // The owner's backend token is bound to the fixed backend origin; a build without one stores none.
+  const boundOrigin = useCallback(id => (id === TALKMAP_BRIDGE_CREDENTIAL_ID ? bridgeOrigin : id === M5_SPEECH_CREDENTIAL_ID ? m5Origin
+    : id === LCT_BACKEND_CREDENTIAL_ID ? LCT_BACKEND_ORIGIN || '' : null), [bridgeOrigin, m5Origin]);
   const runtime = useMemo(() => ({
     preferences,
     keys: Object.fromEntries(Object.entries(entries)
@@ -109,6 +113,7 @@ export default function SitesRuntimeProvider({ children }) {
       if (!entry) return '';
       if (id === M5_SPEECH_CREDENTIAL_ID) return entry.origin && entry.origin === m5CredentialOrigin(url) ? entry.key : '';
       if (id === TALKMAP_BRIDGE_CREDENTIAL_ID) return entry.origin && entry.origin === normalizeTalkMapBridgeUrl(url) ? entry.key : '';
+      if (id === LCT_BACKEND_CREDENTIAL_ID) return entry.origin && entry.origin === LCT_BACKEND_ORIGIN ? entry.key : '';
       return entry.key;
     },
     catalogs: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.models])),

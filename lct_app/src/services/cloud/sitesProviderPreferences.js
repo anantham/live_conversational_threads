@@ -5,6 +5,8 @@ export const CLOUD_MAP_PROVIDER_IDS = ['openrouter', 'gemini', 'anthropic'];
 export const MAP_PROVIDER_IDS = [...CLOUD_MAP_PROVIDER_IDS, 'm5_ollama'];
 export const TALKMAP_BRIDGE_CREDENTIAL_ID = 'talkmap_bridge';
 export const M5_SPEECH_CREDENTIAL_ID = 'm5_tailnet';
+// The owner's LCT backend token, sent only to the fixed backend origin (ADR-013 amendment 2026-12-22).
+export const LCT_BACKEND_CREDENTIAL_ID = 'lct_backend';
 export const MAX_MAP_ROUTES = 6;
 // The one model OpenRouter Audio sends recordings to, and who runs it. OpenRouter is a router: it passes the audio
 // on to that host. The import consent, Settings and the Privacy page are all written from these three values, so

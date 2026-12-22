@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { readSiteOwner } from "../../services/intentSignalsReview";
 import PageHeader from "../../components/PageHeader";
 
 // The Landscape's pill control, shared with the Graph's level tabs (critique 2026-11-25 issue 5).
@@ -22,6 +24,14 @@ export default function SettingsLayout() {
     if (canGoBack) navigate(-1); else navigate("/");
   };
   const sites = import.meta.env.VITE_SITES_MODE === "true";
+  // Owner-only pages are linked only for the owner (the pages also check for themselves).
+  const [owner, setOwner] = useState(false);
+  useEffect(() => {
+    if (!sites) return undefined;
+    let live = true;
+    readSiteOwner().then((value) => { if (live) setOwner(value); });
+    return () => { live = false; };
+  }, [sites]);
 
   return (
     <div className="min-h-screen bg-[linear-gradient(180deg,#fdfdfb_0%,#f4f2ee_100%)] px-4 pb-24 pt-8 font-sans text-slate-800 sm:px-8">
@@ -40,6 +50,11 @@ export default function SettingsLayout() {
               {sites && (
                 <NavLink to="/privacy" className={navLinkClassName}>
                   Privacy
+                </NavLink>
+              )}
+              {sites && owner && (
+                <NavLink to="/intent-signals" className={navLinkClassName}>
+                  Intent signals
                 </NavLink>
               )}
             </nav>} />

@@ -1,3 +1,14 @@
+## 2026-12-22 · Intent signals review panel on the Site (owner decision 5A)
+
+High risk (owner-scoped data access and auth) → independent review required before merge.
+Backend: `lct_python_backend/intent_signals_review_api.py` (owner-only list + ready/abandoned
+review, token required in-handler, 503 without a configured token), registered in `backend.py`,
+prefix added to `auth_policy.ADMIN_PATH_PREFIXES`. Worker: `sites/siteOwner.js`
+(`GET /api/cloud/owner`). Site: `src/pages/SitesIntentSignals.jsx`, `src/services/intentSignalsReview.js`,
+origin-bound `lct_backend` credential slot (store, runtime provider, `tailnetEndpoint.js`),
+owner-only Settings link. Decision recorded as the 2026-12-22 amendment to ADR-013. Activation
+needs backend deploy, `CORS_ALLOW_ORIGINS` for the Site origin, and a Site publish (none done).
+
 ## 2026-12-22 · Early text for live voice requests
 
 High risk, shared service deployment. Test intent is to observe the first

@@ -117,3 +117,16 @@ it('binds an M5 speech key to its origin and loads a legacy key unbound', async 
   expect(legacy.key).toBe(KEY_B);
   expect(legacy.origin).toBeUndefined();
 });
+
+// Test intent (ADR-013 amendment 2026-12-22): the owner's backend token is bound to the one fixed
+// backend origin; it cannot be saved for, or moved to, any other address.
+it('binds the owner backend token to the fixed backend origin only', async () => {
+  const origin = 'https://asus-strix-scar.tail4741ad.ts.net';
+  for (const other of [undefined, '', 'https://other.tail4741ad.ts.net', `${origin}/api`]) {
+    await expect(writeSavedProviderKey('lct_backend', KEY_A, other)).rejects.toThrow();
+  }
+  await writeSavedProviderKey('lct_backend', KEY_A, origin);
+  expect((await readSavedProviderCredentials()).entries.lct_backend).toMatchObject({ key: KEY_A, origin });
+  fakeDb.rows.set('lct_backend', { ...fakeDb.rows.get('lct_backend'), origin: 'https://other.tail4741ad.ts.net' });
+  expect(await readSavedProviderCredentials()).toEqual({ entries: {}, unreadable: true });
+});

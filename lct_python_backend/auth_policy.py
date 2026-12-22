@@ -44,6 +44,8 @@ ADMIN_PATH_PREFIXES: Tuple[str, ...] = (
     "/api/prompts",
     "/api/graph",
     "/api/backend-catalog",
+    # Owner-only intent signal review (ADR-013 amendment 2026-12-22); the routes also check in-handler.
+    "/api/intent-signals",
 )
 ADMIN_PATH_EXACT: Set[str] = {
     "/conversations",
