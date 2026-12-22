@@ -63,6 +63,7 @@ export default function SitesIntentSignals() {
   const [signals, setSignals] = useState(null);
   const [error, setError] = useState(""); // the latest action's or check's message
   const [listError, setListError] = useState(""); // why the current list could not be read
+  const [notice, setNotice] = useState(""); // a review interrupted by a pause, shown after re-checking
   const [notes, setNotes] = useState(() => new Map());
   const [busy, setBusy] = useState(() => new Set());
   const [refresh, setRefresh] = useState(0);
@@ -92,7 +93,7 @@ export default function SitesIntentSignals() {
         if (result === "owner") { setAccess("owner"); return result; }
         // Anything but "owner" ends the epoch. A confirmed "not owner" also drops the token and
         // unsent notes; an "unknown" keeps them unrendered for a successful retry.
-        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); }
+        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setNotice(""); }
         endEpoch(result);
         return result;
       });
@@ -114,11 +115,14 @@ export default function SitesIntentSignals() {
   useEffect(() => {
     void authorize();
     const onVisibility = () => { if (document.visibilityState === "hidden") endEpoch(); else startEpoch(); };
-    const onLeave = () => { endEpoch(); setToken(""); setDraft(""); setNotes(new Map()); };
+    const onLeave = () => { endEpoch(); setToken(""); setDraft(""); setNotes(new Map()); setNotice(""); };
     const onReturn = (event) => { if (event.persisted) startEpoch(); };
     // Returning to a visible window (another window may have changed the Site account) re-checks.
+    // Losing focus hides private content too (an account can change in another visible window).
     const onFocus = () => { if (document.visibilityState === "visible") startEpoch(); };
+    const onBlur = () => endEpoch();
     window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onLeave);
     window.addEventListener("pageshow", onReturn);
@@ -128,6 +132,7 @@ export default function SitesIntentSignals() {
       window.removeEventListener("pagehide", onLeave);
       window.removeEventListener("pageshow", onReturn);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
       epochRef.current.controller.abort();
       epochRef.current = { id: epochRef.current.id + 1, controller: new AbortController(), check: null };
     };
@@ -161,18 +166,25 @@ export default function SitesIntentSignals() {
   const review = async (signal, status) => {
     const current = epoch.current;
     const note = notes.get(signal.id) || "";
-    setBusy((ids) => new Set(ids).add(signal.id)); setError("");
+    setBusy((ids) => new Set(ids).add(signal.id)); setError(""); setNotice("");
+    let sent = false;
+    // A pause (hide, blur, re-check) ends the epoch; the reader is told what happened, never left
+    // guessing, and nothing is replayed automatically.
+    const interrupted = () => setNotice(sent
+      ? "A review was interrupted after it was sent; the list below shows what was saved."
+      : "A review was paused before it was sent and was not saved. Choose Keep or Let go again.");
     try {
-      if ((await authorize(true)) !== "owner" || epoch.current !== current) return;
+      if ((await authorize(true)) !== "owner" || epoch.current !== current) { if (epoch.current !== current) interrupted(); return; }
+      sent = true;
       const updated = await reviewIntentSignal({ token, id: signal.id, status, note, signal: current.controller.signal });
-      if (epoch.current !== current) return;
+      if (epoch.current !== current) { interrupted(); return; }
       // Applied at once from the validated reply against the filter shown now, then re-read.
       setSignals((rows) => rows && (inFilter(filterRef.current, updated.status)
         ? rows.map((row) => (row.id === updated.id ? updated : row)) : rows.filter((row) => row.id !== updated.id)));
       setNotes((all) => { if ((all.get(signal.id) || "") !== note) return all; const next = new Map(all); next.delete(signal.id); return next; });
       setRefresh((n) => n + 1);
     } catch (cause) {
-      if (epoch.current !== current || cause.code === "aborted") return;
+      if (epoch.current !== current || cause.code === "aborted") { interrupted(); return; }
       if (cause.code === "token") { rejectToken(current, cause.message); return; }
       setError(cause.message);
       // A vanished or formalized signal leaves the list at once; the list is then re-read.
@@ -192,7 +204,7 @@ export default function SitesIntentSignals() {
     setDraft(""); setError(""); setToken(value);
   };
 
-  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); startEpoch(); };
+  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setNotice(""); startEpoch(); };
   const setNote = (id, value) => setNotes((all) => new Map(all).set(id, value));
 
   let body;
@@ -218,6 +230,7 @@ export default function SitesIntentSignals() {
       </div>
       <button type="button" onClick={forget} className="text-xs text-slate-500 underline-offset-4 hover:underline">Close and forget token</button>
     </div>
+    {notice && <p role="status" className="mt-4 text-sm text-amber-800">{notice}</p>}
     {listError && <div role="alert" className="mt-4 space-y-1 text-sm text-red-700"><p>{listError}</p>
       <button type="button" onClick={() => { setListError(""); setRefresh((n) => n + 1); }} className="text-sm text-slate-700 underline underline-offset-4">Try again</button></div>}
     {signals === null && !listError && <p className="mt-4 text-sm text-slate-500">Loading…</p>}

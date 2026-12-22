@@ -390,7 +390,7 @@ immutable evidence) and decides where the panel runs now.
   nor used for ordering (newest first instead). A review locks the signal and its conversation
   together and builds its reply before committing.
 
-- Page lifecycle: one rule, an *epoch*. Hiding the tab, regaining focus, leaving the page
+- Page lifecycle: one rule, an *epoch*. Hiding the tab, losing or regaining window focus, leaving the page
   (`pagehide`, including the back-forward cache), forgetting the token, a rejected token or any
   owner check that does not say "owner" ends the epoch: every request of it is aborted (owner checks included) and loaded signals are dropped;
   nothing from an ended epoch may change state or send a request. A new epoch starts with one
@@ -399,6 +399,9 @@ immutable evidence) and decides where the panel runs now.
   for a successful retry. A saved review is applied at once from its validated reply and the current
   filter is then re-read; a vanished or formalized signal leaves the list at once. A failed
   identity check in the Worker answers 503, shown as "could not be checked", never "not owner".
+  A review stopped by a pause is reported (not sent, or sent with the saved state shown after
+  re-reading); nothing is replayed automatically. A review that asked to save a note succeeds only
+  if the reply carries that note.
 - A review rolls back explicitly on any failure before its commit. Failures are logged by error
   class only: database and validation errors can carry quotes or notes.
 
@@ -408,7 +411,9 @@ use) and ten more findings. Round 2: two blockers in the page lifecycle (a revie
 sent after forgetting the token; content stayed visible during re-checks) and five more. Round 3:
 two blockers (a check started before hiding could reopen content; the back-forward cache kept the
 session) and eight more, which led to the epoch rule above. Round 4: one blocker (an account
-change in another visible window was not noticed: focus now re-checks) and seven smaller ones. All were fixed with regression tests,
+change in another visible window was not noticed: focus now re-checks) and seven smaller ones.
+Round 5: no blocker; two majors (content stayed up in an unfocused window; a review stopped by a
+pause vanished silently) and three minors. All were fixed with regression tests,
 or are recorded here.
 
 **Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page

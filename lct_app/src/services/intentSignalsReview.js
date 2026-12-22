@@ -21,15 +21,16 @@ export class IntentSignalsError extends Error {
  * check itself failed (network, server error, unreadable reply). Only 'owner' opens the page.
  */
 export async function readSiteOwner(fetchImpl = fetch, signal) {
+  const request = requestSignal(signal);
   try {
     const response = await fetchImpl('/api/cloud/owner', { credentials: 'same-origin', redirect: 'error',
-      cache: 'no-store', signal: requestSignal(signal) });
+      cache: 'no-store', signal: request.signal });
     if (!response.ok) return 'unknown';
     const owner = (await response.json())?.owner;
     return owner === true ? 'owner' : owner === false ? 'not-owner' : 'unknown';
   } catch {
     return 'unknown';
-  }
+  } finally { request.done(); }
 }
 
 const text = (value) => typeof value === 'string';
@@ -44,26 +45,33 @@ function validSignal(item) {
     && Array.isArray(item.sightings) && item.sightings.every((s) => s && text(s.conversation_id));
 }
 
-// A timeout plus the caller's cancel, without AbortSignal.any (missing in older Safari).
-function requestSignal(signal) {
-  if (!signal) return AbortSignal.timeout(TIMEOUT_MS);
+// A timeout plus the caller's cancel, without AbortSignal.any (missing in older Safari). `done`
+// releases the timer and the listener on the caller's signal once the request has finished.
+function requestSignal(parent) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   const stop = () => { clearTimeout(timer); controller.abort(); };
-  if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
-  return controller.signal;
+  if (parent?.aborted) stop(); else parent?.addEventListener('abort', stop, { once: true });
+  return { signal: controller.signal, done: () => { clearTimeout(timer); parent?.removeEventListener('abort', stop); } };
 }
 
 async function call(path, token, init, fetchImpl, signal) {
   const origin = LCT_BACKEND_ORIGIN;
   if (!origin) throw new IntentSignalsError('unavailable', 'This Site build has no owner backend address.');
   if (!text(token) || !token) throw new IntentSignalsError('token', 'Enter the backend token to load intent signals.');
+  const request = requestSignal(signal);
+  try {
+    return await send(origin, path, token, init, fetchImpl, signal, request.signal);
+  } finally { request.done(); }
+}
+
+async function send(origin, path, token, init, fetchImpl, parent, signal) {
   let response;
   try {
     response = await fetchImpl(`${origin}${path}`, { ...init, mode: 'cors', credentials: 'omit', redirect: 'error',
-      cache: 'no-store', signal: requestSignal(signal), headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` } });
+      cache: 'no-store', signal, headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` } });
   } catch (cause) {
-    if (signal?.aborted) throw new IntentSignalsError('aborted', 'Superseded.');
+    if (parent?.aborted) throw new IntentSignalsError('aborted', 'Superseded.');
     throw new IntentSignalsError('unreachable', `The owner backend could not be reached (${cause?.name || 'network error'}). It is only available on the tailnet.`);
   }
   if (response.status === 401) throw new IntentSignalsError('token', 'The backend refused this token.');
@@ -89,12 +97,13 @@ export async function listIntentSignals({ token, filter = 'open', fetchImpl = fe
 export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch, signal } = {}) {
   if (!['ready', 'abandoned'].includes(status)) throw new IntentSignalsError('status', 'Choose keep or let go.');
   if (!text(id) || !UUID.test(id)) throw new IntentSignalsError('missing', 'That intent signal is no longer available.');
-  const trimmed = text(note) ? note.trim().slice(0, MAX_NOTE) : '';
+  const trimmed = text(note) ? note.trim().slice(0, MAX_NOTE).trim() : '';
   const body = await call(`/api/intent-signals/${id}`, token, { method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status, ...(trimmed ? { human_review_note: trimmed } : {}) }) }, fetchImpl, signal);
   // The reply must be the review we asked for, applied; anything else is reported, never shown.
-  if (!validSignal(body) || body.id.toLowerCase() !== id.toLowerCase() || body.status !== status || body.human_reviewed !== true) {
+  if (!validSignal(body) || body.id.toLowerCase() !== id.toLowerCase() || body.status !== status || body.human_reviewed !== true
+    || (trimmed && body.human_review_note !== trimmed)) {
     throw new IntentSignalsError('malformed', 'The backend returned an unexpected review result. Reload to see the saved state.');
   }
   return body;

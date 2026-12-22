@@ -181,6 +181,7 @@ it.each([[404, "no longer available"], [409, "cannot be changed"]])("removes a s
   await enterToken();
   await act(async () => button("Keep").click());
   await flush();
+  expect(reads).toBe(2); // the re-read has started and is still pending
   expect(host.textContent).not.toContain("Could we keep this open?");
   expect(host.textContent).toContain(reason);
 });
@@ -252,4 +253,83 @@ it("shows a saved review even when re-reading the list then fails", async () => 
   await flush();
   expect(host.textContent).toContain("kept");
   expect(host.textContent).toContain("HTTP 500");
+});
+
+it("hides private content when the window loses focus, even while still visible", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  await act(async () => window.dispatchEvent(new Event("blur")));
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(host.textContent).toContain("Could we keep this open?");
+});
+
+it("locks the note while its review runs, and says so when a pause stops the review before it is sent", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  const input = host.querySelector(`#note-${ID}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "worth it");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  holdOwnerChecks(true);
+  await act(async () => button("Keep").click());
+  expect(host.querySelector(`#note-${ID}`).disabled).toBe(true);
+  await act(async () => window.dispatchEvent(new Event("blur")));
+  owner = true;
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await releaseChecks();
+  expect(patches()).toEqual([]);
+  expect(host.textContent).toContain("paused before it was sent");
+  expect(host.querySelector(`#note-${ID}`).value).toBe("worth it");
+});
+
+it("applies a review against the filter shown when its reply arrives", async () => {
+  let release, abandoned = false;
+  mockFetch(true, { onPatch: (init) => new Promise((resolve) => { release = () => { abandoned = true; resolve(json({ ...signal, ...JSON.parse(init.body), human_reviewed: true })); }; }),
+    // Open never answers after the review, so only the immediate application can remove the card.
+    list: (url) => (url.includes("status=all") || (url.includes("status=active") && !abandoned) ? json({ count: 1, items: [signal] }) : new Promise(() => {})) });
+  await render();
+  await enterToken();
+  await act(async () => button("All").click());
+  await flush();
+  const letGo = [...host.querySelectorAll("li button")].find((b) => b.textContent === "Let go");
+  await act(async () => letGo.click());
+  await flush();
+  await act(async () => button("Open").click());
+  await flush();
+  expect(host.textContent).toContain("Could we keep this open?");
+  await act(async () => release());
+  await flush();
+  // The abandoned signal no longer belongs to Open, which is the filter now shown.
+  expect(host.textContent).not.toContain("Could we keep this open?");
+});
+
+it("ignores a token refusal that arrives after its epoch ended", async () => {
+  let refuse;
+  mockFetch(true, { list: () => new Promise((resolve) => { refuse = () => resolve(json({}, 401)); }) });
+  await render();
+  await enterToken();
+  const stale = refuse;
+  await act(async () => window.dispatchEvent(new Event("blur")));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  await act(async () => stale());
+  await flush();
+  expect(host.textContent).not.toContain("refused this token");
+  expect(host.querySelector("#lct-backend-token")).toBeNull();
+});
+
+it("checks ownership afresh before every list read", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  const ownerChecks = () => calls.filter((c) => c.url === "/api/cloud/owner").length;
+  const before = ownerChecks();
+  await act(async () => button("Ready").click());
+  await flush();
+  expect(ownerChecks()).toBe(before + 1);
 });

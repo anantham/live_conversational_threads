@@ -84,8 +84,11 @@ describe('backend client', () => {
     }
   });
   it('reviews with only status and a trimmed note, and accepts only the review it asked for', async () => {
-    const fetchImpl = vi.fn(async () => json(signal({ status: 'ready', human_reviewed: true })));
+    const fetchImpl = vi.fn(async () => json(signal({ status: 'ready', human_reviewed: true, human_review_note: 'worth keeping' })));
     await reviewIntentSignal({ token: 'tok', id: ID, status: 'ready', note: '  worth keeping ', fetchImpl });
+    // A reply that did not save the note is not success: the reader's draft must survive.
+    await expect(reviewIntentSignal({ token: 'tok', id: ID, status: 'ready', note: 'worth keeping',
+      fetchImpl: async () => json(signal({ status: 'ready', human_reviewed: true })) })).rejects.toMatchObject({ code: 'malformed' });
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe(`${origin}/api/intent-signals/${ID}`);
     expect(init.method).toBe('PATCH');
