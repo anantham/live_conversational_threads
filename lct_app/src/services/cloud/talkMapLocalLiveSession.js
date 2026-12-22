@@ -267,6 +267,12 @@ const readReceipt = (res, progress) => {
   discard(res);
   return Promise.resolve({ res, data: null });
 };
+// A small JSON reply (an operation lookup) must arrive whole within one request deadline: progress
+// does not extend it, and anything but a JSON 200 is dropped at once.
+const readSmallJson = res => {
+  if (res.status !== 200 || !isJson(res)) { discard(res); return Promise.resolve({ res, data: null }); }
+  return bodyJson(res).then(data => ({ res, data }));
+};
 const readPollReply = readReceipt;
 const readStopReply = readReceipt; // a refused token is read from the status alone
 // A body nobody reads is cancelled, so a refused reply that stalls never holds a connection.
@@ -1064,13 +1070,22 @@ export class TalkMapLocalLiveSession {
 
   // Media is used only when it names its capture and is one whole WAV file.
   async _readCaptureMedia(captureId, path, timeoutMs, signal, { streamed = false } = {}) {
+    // Status and capture header are checked before the body is read, so a reply that is not this
+    // capture's media (a proxy page that keeps arriving) is dropped at once instead of downloaded.
+    const read = (res, progress) => {
+      if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) {
+        discard(res);
+        return Promise.resolve({ res, blob: null });
+      }
+      return streamed ? readBlobWithProgress(res, progress) : readBlob(res);
+    };
     const { res, blob } = await fetchWithTimeout(this.fetchImpl, this._capturePath(captureId, path), {
       method: 'GET',
       headers: bridgeHeaders(this.token),
-    }, { timeoutMs, signal, read: streamed ? readBlobWithProgress : readBlob });
+    }, { timeoutMs, signal, read });
     // The archive's refusal is what its warning explains; a slice reply says nothing about it.
     if (path === 'audio') this._noteRefusal(res);
-    if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) return null;
+    if (!blob) return null;
     // Cancel does not wait for the header read either; its late result is ignored.
     const info = await untilAborted(wholeWavInfo(blob), signal, REQUEST_TIMEOUT_MS);
     return info ? { blob, durationMs: info.durationMs } : null;
@@ -1488,7 +1503,7 @@ export class TalkMapLocalLiveSession {
       ({ res, data: op } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/operations/${encodeURIComponent(operationId)}`, {
         method: 'GET',
         headers: bridgeHeaders(this.token),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson }));
+      }, { timeoutMs: REQUEST_TIMEOUT_MS, maxMs: REQUEST_TIMEOUT_MS, read: readSmallJson }));
       this._noteRefusal(res, generation);
     } catch {
       op = null;

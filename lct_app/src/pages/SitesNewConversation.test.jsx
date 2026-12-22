@@ -1935,6 +1935,39 @@ describe('TalkMap recording consent integration', () => {
     };
   }
 
+  // Live capture is gated on TalkMap's capture_id_v1 (owner decision 2026-12-22): it is off until
+  // the person opts in, and a TalkMap that does not list the protocol is sent no capture command.
+  it('leaves the TalkMap helper off by default and sends no capture command to a TalkMap without capture_id_v1', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'frozen-bridge-token';
+    const capable = capableMac();
+    const old = (url, init) => (url === `${bridge}/health`
+      ? jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['mic', 'shared_library_rw'] })
+      : capable(url, init));
+    const prior = fetch.getMockImplementation();
+    const calls = [];
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (!String(url).startsWith(bridge)) return prior(url, init);
+      calls.push([String(url), init]);
+      return old(String(url), init);
+    });
+    await mountSites(runtime);
+    await click('More options'); await click('Settings');
+    await click('Connect TalkMap Mac helper');
+    const helper = [...container.querySelectorAll('label')].find(label => label.textContent.includes('Use TalkMap Mac helper'));
+    expect(helper.querySelector('input').checked).toBe(false);
+    await act(async () => helper.querySelector('input').click());
+    await click('Close tools');
+    await click('Start session');
+    await consent();
+    await click('Start transcription');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(calls.filter(([url]) => url.includes('/api/v2/capture/'))).toEqual([]);
+    expect(container.textContent).toContain('Update TalkMap');
+  });
+
   it('names authenticated TalkMap bridge and M5 diarizer in consent, sends nothing on cancel, and starts with the connected token', async () => {
     transcribe = true;
     const runtime = sitesRuntime(['soniox'], m5First);

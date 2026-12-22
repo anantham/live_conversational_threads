@@ -1,3 +1,17 @@
+## 2026-12-22 · #344 round 31: the two round-30 majors fixed; merge with live capture gated
+
+Owner decision (2026-12-22, option A): fix the two round-30 majors, keep live capture gated behind
+TalkMap capture_id_v1, track the open minors as issues, merge, and re-review the live path in full
+when TalkMap ships capture_id_v1.
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 540545c38383544e3f0fead5ce8622f471397d8a + working-tree diff (inlined in packet) · packet sha256 5916f827c49b73a0e74c391843cf6e73912ac10361293cba7c9fd946ca17373c · verdict FINDINGS (both majors fixed; 2 gated minors) · 2026-12-22
+Fixes: the operation lookup after a lost Start reads only a JSON 200, whole within one request
+deadline (`readSmallJson`, `maxMs`); the archive and slice GETs check status and the capture
+header before reading the body and cancel anything else at once. Gate: a page test shows the
+TalkMap helper starts unchecked and a TalkMap without capture_id_v1 gets no capture command.
+4 new tests: the 3 for the fixes fail on 540545c3; the gate test fails when the capability check is
+removed. Review minors: the archive test now asserts every rejected body is cancelled (fails when
+`discard` is removed); `/json/i` accepting non-JSON types goes to the polling issue.
+
 ## 2026-12-22 · #344 round 30: stopped per the two-round rule (not merged)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 540545c38383544e3f0fead5ce8622f471397d8a · packet sha256 b626a0d6cf588e85b1563cf7dacb0c3c81fc3632581fe8441ad4209a93bdc352 · verdict FINDINGS · 2026-12-22

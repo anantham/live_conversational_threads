@@ -2974,4 +2974,64 @@ describe('TalkMap live capture protocol', () => {
     expect(session.m5Url).toBe('');
     expect(session.m5Token).toBe('');
   });
+
+  // Round 31 (fixes for round 30's two majors).
+  const steadily = (status, type, { onCancel } = {}) => {
+    let n = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (n++ > 150) { controller.close(); return; }
+        controller.enqueue(new TextEncoder().encode(' '));
+      },
+      cancel() { onCancel?.(); },
+    }), { status, headers: { 'Content-Type': type } });
+  };
+
+  it.each(['text/html', 'application/json'])('a lost Start whose operation lookup keeps arriving (%s) is still stopped within the request deadline', async type => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session } = makeSession(mac);
+      mac.lose.add(`POST ${START}`); // the Mac starts recording; its reply is lost
+      const real = mac.fetch;
+      session.fetchImpl = async (url, init = {}) => (new URL(url).pathname.startsWith(`${BASE}/operations/`) && (init.method || 'GET') === 'GET'
+        ? steadily(200, type) : real(url, init));
+      const starting = session.start().catch(() => {});
+      await vi.advanceTimersByTimeAsync(25_000);
+      // The lookup gave up, so reconciliation stopped the operation instead of waiting on the page.
+      expect(mac.sent(STOP).length).toBeGreaterThan(0);
+      expect(mac.active?.recording).toBe(false);
+      await vi.advanceTimersByTimeAsync(400_000);
+      await starting;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an archive reply without this capture\'s header is dropped at once, so a confirmed Stop finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session, last } = makeSession(mac);
+      await session.start();
+      const real = mac.fetch;
+      let pages = 0, cancelled = 0;
+      session.fetchImpl = async (url, init = {}) => {
+        if (!new URL(url).pathname.endsWith('/audio')) return real(url, init);
+        pages += 1;
+        return steadily(200, 'text/html', { onCancel: () => { cancelled += 1; } });
+      };
+      const stopping = session.stop();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(last()).toBe('stopped');
+      // Every such reply was cancelled, not left open on the connection.
+      expect(pages).toBeGreaterThan(0);
+      expect(cancelled).toBe(pages);
+      await stopping;
+      await vi.advanceTimersByTimeAsync(400_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
