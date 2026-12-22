@@ -313,7 +313,7 @@ describe('TalkMap live capture protocol', () => {
     mac.media.clear();
     await session.stop();
     expect(audios).toHaveLength(0);
-    expect(warnings.at(-1)).toMatch(/did not return the audio/);
+    expect(warnings.at(-1)).toMatch(/no longer has part|did not return the audio/);
   });
 
   it.each(['pause', 'stop'])('does not report %s when the Mac\'s reply is lost, and a retry confirms it', async action => {
@@ -535,7 +535,7 @@ describe('TalkMap live capture protocol', () => {
       await session.stop();
       expect(mac.m5).not.toHaveBeenCalled();
       expect(audios).toHaveLength(0);
-      expect(warnings.at(-1)).toMatch(/did not return the audio/);
+      expect(warnings.at(-1)).toMatch(/no longer has part|did not return the audio/);
       expect(last()).toBe('stopped');
     }
   });
@@ -1162,7 +1162,7 @@ describe('TalkMap live capture protocol', () => {
     await session.start();
     await session.stop();
     expect(audios.at(-1)?.complete).not.toBe(true);
-    expect(warnings.at(-1)).toMatch(/did not return the audio/);
+    expect(warnings.at(-1)).toMatch(/no longer has part|did not return the audio/);
   });
 
   // Round 6.
@@ -1299,7 +1299,7 @@ describe('TalkMap live capture protocol', () => {
     const { session, warnings } = makeSession(mac);
     await session.start();
     await session.stop();
-    expect(warnings.at(-1)).toMatch(/did not return the audio/);
+    expect(warnings.at(-1)).toMatch(/no longer has part|did not return the audio/);
   });
 
   // Round 7.
@@ -1676,6 +1676,55 @@ describe('TalkMap live capture protocol', () => {
     else expect(words.map(t => t.text.trim())).toEqual(['them', 'I', 'didn\'t', 'agree']);
     expect(mac.m5).toHaveBeenCalled();
     await session.stop();
+  });
+
+  // Round 28.
+  it('a Stop answered by a trickling proxy error is reported as unconfirmed within the deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session, warnings } = makeSession(mac);
+      await session.start();
+      const real = mac.fetch;
+      session.fetchImpl = async (url, init = {}) => {
+        if (new URL(url).pathname !== STOP) return real(url, init);
+        let n = 0;
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            if (n++ > 100) { controller.close(); return; }
+            controller.enqueue(new TextEncoder().encode(' '));
+          },
+        }), { status: 502 });
+      };
+      const stopping = session.stop();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warnings.some(w => /may still be recording/.test(w))).toBe(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a Stop receipt naming an automatic ending says so', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    replyFor(mac, (m, path) => m === 'POST' && path === STOP, real => real.json().then(body => json({ ...body, endedReason: 'archive_full' }, real.status)));
+    await session.stop();
+    expect(warnings.some(w => /size limit/.test(w))).toBe(true);
+    expect(session.state).toBe('stopped');
+  });
+
+  it('a capture TalkMap ended for a device reason is not blamed on another Stop', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    mac.stopActiveLocally();
+    replyFor(mac, (m, path) => path.endsWith('/snapshot'), real => real.json().then(body => json({ ...body, endedReason: 'device_disconnected' }, real.status)));
+    await session._pollOnce();
+    expect(warnings.at(-1)).toMatch(/on its own \(device_disconnected\)/);
   });
 
   // Round 27.

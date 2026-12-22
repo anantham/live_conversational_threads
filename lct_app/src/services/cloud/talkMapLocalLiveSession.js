@@ -54,6 +54,14 @@ const EARLIER_START_MESSAGE = 'TalkMap may still be recording from an earlier st
 const POLL_STALE_MESSAGE = 'TalkMap has not answered for 30 seconds, so this page cannot confirm the conversation is still recording. It keeps trying; press Stop to save what was captured.';
 const ARCHIVE_FULL_MESSAGE = 'TalkMap\'s recording reached its size limit, so it stopped recording on its own. Press Stop to save what was captured.';
 const CAPTURE_GONE_MESSAGE = 'TalkMap no longer has this conversation: it stopped recording and the Mac has since removed it. Only what this page already holds can be saved.';
+// Why TalkMap stopped on its own, when it says; otherwise it was stopped on the Mac or elsewhere.
+const endedMessage = reason => {
+  if (reason === 'archive_full') return ARCHIVE_FULL_MESSAGE;
+  if (typeof reason === 'string' && reason && reason !== 'stopped_on_mac') {
+    return `TalkMap stopped recording on its own (${reason.slice(0, 80)}). Press Stop to save what was captured.`;
+  }
+  return ENDED_ELSEWHERE_MESSAGE;
+};
 const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
 // Live capture routes (capture_id_v1). They are new paths on purpose: a TalkMap that predates the
 // protocol answers 404 instead of running an unscoped start or stop.
@@ -241,7 +249,14 @@ const readAnyJson = async (res, progress) => {
   return { res, data: await bodyJson(res, progress) };
 };
 // A refused token needs no body: the status alone says so, even if the body never arrives.
-const readPollReply = readAnyJson; // a refused token is read from the status alone
+const readPollReply = readAnyJson;
+// Only a 200 or a 410 can confirm a Stop; any other reply is dropped at once, so a trickling
+// proxy error never keeps the deadline alive while the Mac may still be recording.
+const readStopReply = (res, progress) => {
+  if (res.status === 200 || res.status === 410) return readAnyJson(res, progress);
+  discard(res);
+  return Promise.resolve({ res, data: null });
+}; // a refused token is read from the status alone
 // A body nobody reads is cancelled, so a refused reply that stalls never holds a connection.
 const discard = res => { try { res.body?.cancel?.()?.catch?.(() => {}); } catch { /* already closed */ } };
 const readBlob = async res => {
@@ -1021,8 +1036,9 @@ export class TalkMapLocalLiveSession {
     if (!res) return;
     // Only an accepted request clears a refusal (a proxy error says nothing about the token), and
     // only one sent in the current attempt: an older reply may predate the refusal.
+    if (generation !== this.generation) return; // an earlier attempt's reply says nothing now
     if (res.status === 401 || res.status === 403) this.tokenRefused = true;
-    else if (res.ok && generation === this.generation) this.tokenRefused = false;
+    else if (res.ok) this.tokenRefused = false;
   }
 
   _uncertain(message) {
@@ -1146,8 +1162,10 @@ export class TalkMapLocalLiveSession {
         this.onFailure?.({
           recoverable: true,
           message: this.tokenRefused
-            ? `TalkMap refused this page's bridge token, so the audio for part ${part} could not be downloaded. The Mac still has it: pair again in Settings and open it from the TalkMap library.`
-            : `TalkMap did not return the audio for part ${part}. The recording on this page is incomplete; the Mac may still have it.`,
+            ? `TalkMap refused this page's bridge token, so the audio for part ${part} could not be downloaded. The Mac may still have it: pair again in Settings and look for it in the TalkMap library.`
+            : this.captureGone === captureId
+              ? `TalkMap no longer has part ${part}, so its audio could not be saved. The recording on this page is incomplete.`
+              : `TalkMap did not return the audio for part ${part}. The recording on this page is incomplete; the Mac may still have it.`,
         });
       } else {
         const mimeType = 'audio/wav';
@@ -1209,7 +1227,7 @@ export class TalkMapLocalLiveSession {
       if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) { this._pollMissed(); return; }
       // The snapshot describes the Mac when it was asked, not when the reply finished arriving.
       this.lastGoodPollAt = Math.max(this.lastGoodPollAt || 0, askedAt);
-      this.pollStaleWarned = false;
+      if (Date.now() - askedAt < POLL_STALE_MS) this.pollStaleWarned = false; // only a fresh answer
       // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
       // Once the Mac sends revisions (from the accepted Start on), every snapshot must carry one.
       // A matching terminal reply retires audio work even when its words cannot be shown.
@@ -1223,7 +1241,7 @@ export class TalkMapLocalLiveSession {
         this.confirmedOff.add(captureId); // a stopped or unknown capture never records again
         this._suspendJobs();
         this._clearPoll();
-        const reason = gone ? CAPTURE_GONE_MESSAGE : snap.endedReason === 'archive_full' ? ARCHIVE_FULL_MESSAGE : ENDED_ELSEWHERE_MESSAGE;
+        const reason = gone ? CAPTURE_GONE_MESSAGE : endedMessage(snap.endedReason);
         this.onFailure?.({ recoverable: true, message: reason });
         if (!gone && this._fresh(snap)) this._applySnapshot(snap, { schedule: false });
         return;
@@ -1508,7 +1526,7 @@ export class TalkMapLocalLiveSession {
   async _cancelOperation(operationId) {
     let outcome = { off: false };
     try {
-      const { res, data } = await this._post('stop', { operationId });
+      const { res, data } = await this._post('stop', { operationId }, readStopReply);
       outcome = TalkMapLocalLiveSession._operationOff(res, data, operationId);
     } catch {
       return outcome;
@@ -1584,7 +1602,7 @@ export class TalkMapLocalLiveSession {
       let off = false;
       let started;
       try {
-        const { res, data } = await this._post('stop', pending);
+        const { res, data } = await this._post('stop', pending, readStopReply);
         if (pending.sessionId) {
           off = TalkMapLocalLiveSession._sessionOff(res, data, pending.sessionId);
         } else {
@@ -1616,7 +1634,7 @@ export class TalkMapLocalLiveSession {
     let res = null;
     let data = null;
     try {
-      ({ res, data } = await this._post('stop', { sessionId: captureId }));
+      ({ res, data } = await this._post('stop', { sessionId: captureId }, readStopReply));
     } catch {
       res = null;
     }
@@ -1648,6 +1666,11 @@ export class TalkMapLocalLiveSession {
     // after a retry) must not replace the last transcript with nothing.
     // Either way, slices not yet labelled (for example after a capture ended elsewhere) are queued.
     // Words that cannot be shown never stop the recording from being saved.
+    // An ending the person did not choose is said once, before the archive is saved.
+    if (res.status === 200 && typeof data.endedReason === 'string' && data.endedReason && data.endedReason !== 'stopped_on_mac' && !this.endedElsewhere) {
+      this.onFailure?.({ recoverable: true, message: endedMessage(data.endedReason).replace(/ Press Stop to save what was captured\.$/, ' What was captured is being saved.') });
+    }
+    if (res.status === 410) this.captureGone = captureId;
     const final = res.status === 200 && (Array.isArray(data.finalTokens) || Array.isArray(data.utterances)) && this._fresh(data);
     try {
       if (final) this._applySnapshot(data);

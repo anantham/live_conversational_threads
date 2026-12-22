@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 660c9a3e (round 28)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 660c9a3e529032fc0c1767f7d46707a754a477e9 · packet sha256 7d99bd225844ab85303c3502158715eaedf315cc7ceaf56a580b5ec6388b48a7 · verdict FINDINGS · 2026-12-22
+Packet scope: TalkMap-only findings out of scope (live capture gated on capture_id_v1).
+Fixes: Stop replies other than 200/410 are dropped at once (a trickling proxy error can no
+longer hold the deadline); refusal notes from an earlier attempt are ignored both ways; only a
+fresh snapshot clears the stale warning; an ending reason in a poll or Stop receipt is named
+(archive full, device lost) instead of blaming another Stop; a 410 at Stop says TalkMap no
+longer has the part; the refused-archive advice no longer promises the library has it.
+3 new tests, each failing on 660c9a3e.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 26169ccb (round 27)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head 26169ccbc15307e9be23fe84d42137a80c122c8d · packet sha256 ac4205d1f8418ef2de992faf06a7a0b843d8a73e99ed544469826675e0fe1feb · verdict FINDINGS · 2026-12-22
