@@ -8,6 +8,13 @@ candidate in TECH_DEBT applies to the model and upload lifecycle. Normal
 clients keep their protocol. Roll back by restoring the prior service file
 while idle, with callers continuing to accept single JSON responses.
 
+Independent review found that response headers ended the recycle quiet
+window accounting too early. A stalled speaker test reproduced zero open
+requests while a model slot was still in use. Count the whole ASGI request
+through response cleanup. The regression checks exactly one recycle after
+the quiet window, including when speaker work exceeds that window. Local
+speech tests passed 405 cases, one private fixture skipped.
+
 ## 2026-12-18 00:10 IST · Proposed ADR: mlx-stt long recordings in bounded windows
 
 Low risk, documentation only. No code or service changed. Claude (agent) wrote

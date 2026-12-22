@@ -289,3 +289,35 @@ async def test_the_off_switch(recycler, monkeypatch):
         await client.get("/no-such-route")
         await _settle()
     assert r.exits == []
+
+
+@pytest.mark.anyio
+async def test_idle_window_begins_after_streamed_speaker_cleanup(recycler, monkeypatch):
+    """A text frame must not start the quiet timer or consume its only check."""
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_speakers(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return [], [], None
+
+    _fake_model(monkeypatch)
+    monkeypatch.setattr(server, "_get_diarizer", lambda: object())
+    monkeypatch.setattr(server, "_diarize", slow_speakers)
+    r = recycler(quiet_seconds=0.05)
+    async with _client() as client:
+        job = asyncio.create_task(client.post(
+            "/v1/audio/transcriptions", files={"file": ("a.wav", _wav_bytes(), "audio/wav")},
+            data={"diarize": "true", "response_format": "voice_frames_v1"}))
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            await _settle()
+            assert r.open_requests == 1 and r.requests_served == 0 and not r.exits
+        finally:
+            released_at = time.monotonic()
+            release.set()
+            response = await job
+        assert response.status_code == 200 and len(response.content.splitlines()) == 2
+        await _settle()
+    assert r.open_requests == 0 and r.requests_served == 1
+    assert len(r.exits) == 1 and r.exits[0] >= released_at + r.quiet_seconds

@@ -195,8 +195,22 @@ recycler = IdleRecycler.from_env(
 )
 
 
-@app.middleware("http")
-async def _access_log(request: Request, call_next):
+class RequestAccounting:
+    """Count through the ASGI app's return, including streamed body and cleanup."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        await _access_log(Request(scope), self.app, receive, send)
+
+
+app.add_middleware(RequestAccounting)
+
+
+async def _access_log(request: Request, inner, receive, send):
     # Keep normal request traces, but suppress successful fast watchdog noise.
     rid = uuid.uuid4().hex[:8]
     request.state.rid = rid  # for the upload guard's log lines
@@ -212,8 +226,16 @@ async def _access_log(request: Request, call_next):
         log.info("[%s] --> %s %s from %s", rid, request.method, request.url.path, client)
         memory_counters.reset_mlx_peak()
         mem_before = memory_counters.snapshot()
+    status = 500
+
+    async def observe_status(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+        await send(message)
+
     try:
-        response = await call_next(request)
+        await inner(request.scope, receive, observe_status)
     except Exception:
         log.exception("[%s] !! unhandled error on %s %s", rid, request.method, request.url.path)
         raise
@@ -221,15 +243,16 @@ async def _access_log(request: Request, call_next):
         if mem_before is not None:
             # After the handler's own cleanup (mx.clear_cache / mps.empty_cache), so
             # a "before->after" that keeps growing is a leak, not cache.
-            log.info("[%s] mem %s %s", rid, request.url.path,
-                     memory_counters.format_request_line(mem_before, memory_counters.snapshot()))
-            recycler.request_finished()
+            try:
+                log.info("[%s] mem %s %s", rid, request.url.path,
+                         memory_counters.format_request_line(mem_before, memory_counters.snapshot()))
+            finally:
+                recycler.request_finished()
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    if not health_probe or response.status_code >= 400 or elapsed_ms >= HEALTH_SLOW_LOG_MS:
-        level = logging.WARNING if health_probe and response.status_code >= 400 else logging.INFO
+    if not health_probe or status >= 400 or elapsed_ms >= HEALTH_SLOW_LOG_MS:
+        level = logging.WARNING if health_probe and status >= 400 else logging.INFO
         log.log(level, "[%s] <-- %s %s %d (%.0fms)", rid, request.method, request.url.path,
-                response.status_code, elapsed_ms)
-    return response
+                status, elapsed_ms)
 
 
 @app.get("/health")
