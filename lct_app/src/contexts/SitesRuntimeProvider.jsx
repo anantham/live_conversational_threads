@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import PropTypes from 'prop-types';
 import { SitesRuntimeContext } from './SitesRuntimeContext';
 import { SpeechDefaultContext } from './SpeechDefaultContext';
-import { PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
+import { DEFAULT_TALKMAP_TAILNET_BRIDGE_URL, m5CredentialOrigin, normalizeTalkMapBridgeUrl } from '../services/tailnetEndpoint';
+import { M5_SPEECH_CREDENTIAL_ID, TALKMAP_BRIDGE_CREDENTIAL_ID, PROVIDER_PREFERENCES_KEY, normalizeProviderPreferences, readProviderPreferences, resolveSpeechOrder, saveProviderPreferences } from '../services/cloud/sitesProviderPreferences';
 import { tailnetHealthUrl, tailnetReach } from '../services/cloud/tailnetReach';
 import { deleteSavedProviderKey, readSavedProviderCredentials, writeSavedProviderKey, writeSavedProviderModels } from '../services/cloud/sitesProviderCredentialStore';
+import { DEFAULT_M5_TAILNET_URL } from '../services/cloud/m5TailnetFileSession';
 
 export default function SitesRuntimeProvider({ children }) {
   // What is saved. `preferences` below is what is in force: the same, with the default order resolved.
@@ -56,6 +58,7 @@ export default function SitesRuntimeProvider({ children }) {
   }, []);
 
   const refreshProvider = useCallback(async (id, revision) => {
+    if (id === TALKMAP_BRIDGE_CREDENTIAL_ID) throw new Error('Check the bridge directly in Settings.');
     const { entries } = await readSavedProviderCredentials();
     const entry = entries[id];
     if (!entry || entry.revision !== revision) throw new Error('The saved key changed. Refresh models for the current key.');
@@ -90,9 +93,24 @@ export default function SitesRuntimeProvider({ children }) {
   const automatic = !stored.speechChosen;
   const speechDefault = useMemo(() => ({ automatic, state, blocked, watch, check, checkForStart }), [automatic, state, blocked, watch, check, checkForStart]);
 
+  const bridgeOrigin = normalizeTalkMapBridgeUrl(preferences.talkMapBridgeUrl || DEFAULT_TALKMAP_TAILNET_BRIDGE_URL);
+  // An M5 speech key goes only to the address it was saved for, like the bridge token. Changing
+  // the address hides it until it is saved again; a key saved before binding is hidden too.
+  const m5Origin = m5CredentialOrigin(preferences.m5TailnetUrl || DEFAULT_M5_TAILNET_URL);
+  const boundOrigin = useCallback(id => (id === TALKMAP_BRIDGE_CREDENTIAL_ID ? bridgeOrigin : id === M5_SPEECH_CREDENTIAL_ID ? m5Origin : null), [bridgeOrigin, m5Origin]);
   const runtime = useMemo(() => ({
     preferences,
-    keys: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.key])),
+    keys: Object.fromEntries(Object.entries(entries)
+      .filter(([id, entry]) => boundOrigin(id) === null || (boundOrigin(id) && entry.origin === boundOrigin(id)))
+      .map(([id, entry]) => [id, entry.key])),
+    // The saved key for `id` only if it is bound to `url`'s origin (for checking an address before it is saved).
+    keyFor(id, url) {
+      const entry = entries[id];
+      if (!entry) return '';
+      if (id === M5_SPEECH_CREDENTIAL_ID) return entry.origin && entry.origin === m5CredentialOrigin(url) ? entry.key : '';
+      if (id === TALKMAP_BRIDGE_CREDENTIAL_ID) return entry.origin && entry.origin === normalizeTalkMapBridgeUrl(url) ? entry.key : '';
+      return entry.key;
+    },
     catalogs: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, entry.models])),
     catalogRecords: Object.fromEntries(Object.entries(entries).map(([id, entry]) => [id, { revision: entry.revision, fetchedAt: entry.modelsFetchedAt }])),
     credentialsReady,
@@ -107,13 +125,14 @@ export default function SitesRuntimeProvider({ children }) {
       setStored(next);
     },
     async setKey(id, key) {
-      if (key) await writeSavedProviderKey(id, key);
+      if (key && boundOrigin(id) !== null) await writeSavedProviderKey(id, key, boundOrigin(id));
+      else if (key) await writeSavedProviderKey(id, key);
       else await deleteSavedProviderKey(id);
       channel.current?.postMessage(null);
       await reloadCredentials();
     },
     refreshProvider,
-  }), [preferences, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
+  }), [preferences, boundOrigin, stored, entries, credentialsReady, storageError, credentialError, reloadCredentials, refreshProvider]);
 
   return <SitesRuntimeContext.Provider value={runtime}><SpeechDefaultContext.Provider value={speechDefault}>{children}</SpeechDefaultContext.Provider></SitesRuntimeContext.Provider>;
 }

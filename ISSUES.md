@@ -1,8 +1,115 @@
+## 2026-12-22 · #344 live capture: merged gated; open until TalkMap ships capture_id_v1
+
+Issues are disabled on this GitHub repository, so these are tracked here (anchors #lc-1 … #lc-7).
+
+### <a id="lc-1"></a>lc-1 · Re-review live capture in full when TalkMap ships capture_id_v1 (OPEN, release gate)
+
+Owner decision, 2026-12-22: PR #344 is merged with Site-side live capture **gated**. The Site starts a TalkMap live capture only when the person opts in (the "Use TalkMap Mac helper" checkbox starts unchecked) and only against a TalkMap whose `/health` lists `capture_id_v1` with a valid `captureEpoch`. No shipped TalkMap does yet, so today every capture is refused before any capture command is sent, with "Update TalkMap". Tests: `talkMapCaptureProtocol.test.js` ("refuses live capture on a TalkMap without capture IDs, before any command") and `SitesNewConversation.test.jsx` ("leaves the TalkMap helper off by default and sends no capture command to a TalkMap without capture_id_v1").
+
+**When TalkMap ships `capture_id_v1`, before turning live capture on for real use:**
+1. Run a full independent review of the live-capture path: `lct_app/src/services/cloud/talkMapLocalLiveSession.js` and the contract in `docs/TALKMAP_BRIDGE_API.md`, together with the TalkMap implementation. Thirty-one Codex rounds reviewed the Site side alone; each of rounds 28–30 still found a new major, mostly replies that stall or keep trickling in.
+2. Close or re-judge the open minors linked below.
+3. Resolve the items that need TalkMap and the Site together:
+   - the emergency-Stop vs pending-Start race;
+   - a page that disappears after TalkMap accepted Start can leave an untracked recording (the contract proposes a renewable recording lease).
+4. Test against the real TalkMap build, not only the fake Mac in the tests.
+
+Related items: lc-2 to lc-7 below.
+
+### <a id="lc-2"></a>lc-2 · A JSON-typed poll reply that keeps arriving can block polling (OPEN, minor, gated)
+
+From the round-30 Codex review of PR #344 (head `540545c3`). Minor; in the live-capture path, which stays gated behind TalkMap `capture_id_v1`.
+
+**What happens:** a proxy answers a snapshot poll with HTTP 200 and `Content-Type: application/json`, then keeps sending whitespace while its upstream is unavailable. Each chunk restarts the stall deadline, and `_pollOnce()` has no total cap, so every later poll sees `pollInFlight` and returns at once. The 30 s stale warning still appears, but it says the page keeps trying, and polling never recovers even after the bridge is healthy again. Separately, `isJson` matches `/json/i`, which also accepts streaming types such as `application/x-ndjson`.
+
+**Where:** `lct_app/src/services/cloud/talkMapLocalLiveSession.js`: `readReceipt`, `isJson`, `_pollOnce()`.
+
+**Suggested fix:** give each poll a total cap (`maxMs`) and match `application/json` exactly, allowing parameters such as `charset=utf-8`. Add a test with a JSON-typed reply that keeps arriving.
+
+Round 31 (Codex) added: `readSmallJson` uses the same `isJson`, so `text/html; profile="json"` also passes. Its whole-reply deadline still bounds it. Match the media type before its parameters.
+
+### <a id="lc-3"></a>lc-3 · An archive-only 410 still suggests the Mac may have the audio (OPEN, minor, gated)
+
+From the round-30 Codex review of PR #344 (head `540545c3`). Minor; live-capture path (gated behind TalkMap `capture_id_v1`).
+
+**Sequence:** a capture ended on the Mac nearly an hour ago and another has started. The page gets a valid repeated Stop receipt (200) while the old capture is still kept. The retention period runs out before the archive request reaches the Mac, and TalkMap answers `/audio` with 410, as the contract allows.
+
+**Problem:** `_readCaptureMedia` turns that 410 into `null` like any other download failure. `captureGone` was never set, because Stop returned 200, so the warning says "the Mac may still have it", which is wrong for deleted audio.
+
+**Where:** `_readCaptureMedia()` and `_fetchAndEmitSessionAudio()` in `lct_app/src/services/cloud/talkMapLocalLiveSession.js`.
+
+**Suggested fix:** keep the archive endpoint's 410 apart from generic download failures and use the "no longer has it" wording for it.
+
+### <a id="lc-4"></a>lc-4 · A late Cancel refusal can mark a newer recording's token as refused (OPEN, minor, gated)
+
+From the round-30 Codex review of PR #344 (head `540545c3`). Minor; live-capture path (gated behind TalkMap `capture_id_v1`).
+
+**Sequence:**
+1. Capture A's original Stop succeeds, but its receipt is delayed.
+2. Cancel sends another scoped Stop, which gets a 401 that is also delayed.
+3. The original receipt arrives and `_confirmOff()` clears A's unresolved identity.
+4. Capture B starts with accepted credentials.
+5. A's late 401 arrives. `_post()` correctly ignores the old generation for refusal tracking, but the unconditional `this.tokenRefused = true` in `_settleUnresolved()` sets the flag anyway.
+6. B's Stop then hits an ordinary network failure, and the page tells the person to pair again.
+
+**Suggested fix:** apply the cross-generation refusal override only while `same(this.unresolved)` still holds. That keeps the round-29 fix for a Start that shares the pending Cancel.
+
+### <a id="lc-5"></a>lc-5 · An unknown endedReason first seen at Stop is not shown (OPEN, minor, gated)
+
+From the round-30 Codex review of PR #344 (head `540545c3`). Minor; live-capture path (gated behind TalkMap `capture_id_v1`).
+
+**Sequence:** TalkMap ends a recording with `endedReason: "device_disconnected"`, and the person presses Stop before the next poll. TalkMap returns a valid terminal snapshot that names the reason.
+
+**Problem:** `_stopBridge()` reports only reasons in `AUTOMATIC_ENDINGS`, so this one is silently dropped, although the contract (`docs/TALKMAP_BRIDGE_API.md`) promises that other values are shown as reported. The same reason arriving through a poll is shown correctly.
+
+**Suggested fix:** suppress only the known person-initiated endings and use the neutral `endedMessage()` fallback for any other non-empty reason.
+
+### <a id="lc-6"></a>lc-6 · Earlier open minors: library recovery wording, Stop after 410, repeated stale warnings (OPEN, minor, gated)
+
+Left open from the Codex review rounds of PR #344 (round 27 and later). Minor; live-capture path (gated behind TalkMap `capture_id_v1`).
+
+- **Library recovery is not guaranteed by the contract.** When an archive download is refused or fails, the warning points the person to the TalkMap library, but `docs/TALKMAP_BRIDGE_API.md` does not promise that the library keeps the audio. Either state that guarantee in the contract or soften the wording.
+- **Stop after a 410 may still retry.** Once Stop has answered 410 `capture_unknown`, a further Stop for the same capture should not be sent. Check `_stopBridge` and the retry path.
+- **Repeated stale warnings under continuously slow polls.** If every poll is slow but succeeds now and then, the 30 s stale warning can fire again after each good snapshot resets it. Consider warning once per stretch of trouble.
+
+### <a id="lc-7"></a>lc-7 · Capture tests: STOP_MAX_MS and two poll tests no longer exercise their conditions (OPEN, tests only)
+
+From the round-30 Codex review of PR #344. These are test-only gaps: the code is believed to be correct, but these tests no longer prove it.
+
+- The trickling-200 Stop test (round 29) uses only an HTML reply, so it would still pass if `STOP_MAX_MS` were removed. Add a JSON-typed reply that keeps arriving for more than 180 s and assert that Stop becomes retryable.
+- The round-26 stalled-poll test and the round-19 retired-poll test build HTTP 200 replies without a JSON content type. Since round 29, `readReceipt` drops those bodies at once, so the tests no longer reach the in-flight conditions they were written for. Give them `Content-Type: application/json`.
+
+File: `lct_app/src/services/cloud/talkMapCaptureProtocol.test.js`.
+
 ## 2026-12-18 · Left open by the mlx-stt idle recycle (branch `feat/mlx-stt-memory-recycle`)
 
 - **A stalled upload holds the recycle off forever (FIXED 2026-12-18, same branch: `upload_guard.py`, 408 after 120 s without bytes or 2 h in total).** Was: The drain counts a request from header arrival until its response, so an upload that stops sending keeps the process "busy" and it never recycles. Safe direction (no cut uploads), but the leak is then unbounded again. Next: an upload idle timeout like SraVaani's `SRAVAANI_UPLOAD_IDLE_SECONDS` (ADR-105 §3.1 item 3), with the bounded-windows work (LCT ADR PR #346).
 - **TemporalCoordination's M5 upload waits up to 4 h per write (OPEN, TC change).** `transcribe_with_m5` (`grimoire/IndrasNet/core/transcription_service.py`) posts with `httpx.Timeout(14400, connect=30)`, so write and pool also wait 4 h, and nothing retries on the new 408. Next, in TC: a write timeout of about 120 s (separate from the long read timeout), treat 408 as retryable, and TCP keepalive on the client socket.
 - **`server.py` is ~900 lines (OPEN, older).** The new code went into `memory_counters.py` and `idle_recycle.py`; the split in `docs/TECH_DEBT.md` still applies.
+
+## 2026-12-17 · Draft #344 release checks and Calendar request
+
+- **TalkMap change needed (2026-12-22).** The Site now requires TalkMap `capture_id_v1`
+  (`docs/TALKMAP_BRIDGE_API.md`, "Live capture") and refuses live capture through the Mac until a
+  TalkMap build lists it. Also expose `X-TalkMap-Session-Id` in CORS. Library, export, maps and
+  speech are unaffected.
+- **Review before release.** Mixed M5/cloud map orders in
+  `openRouterClient.js` advance on a non-abort failure even after an uncertain
+  response. Exercise a lost reply with synthetic text, verify destinations
+  and reconcile this with the cloud-only stopping rule before release.
+- **Review before release.** The saved-pause plan in `SitesNewConversation.jsx`
+  rebuilds the ordinary M5 endpoint without the Malayalam selection. Test
+  reload and resume with synthetic speech and reconfirm the recipient.
+- **Review before release.** A saved token can accompany a changed allowed
+  address. Verify intended host binding and rotation. TalkMap’s HTTP reader
+  also has a 64 MiB completion threshold. Test larger synthetic audio on an
+  isolated receiver and verify complete playback or clear refusal.
+- **Feature request, separate from #344.** Offer an opt-in Calendar title when
+  a scheduled event overlaps web recording, including starts before the event.
+  Compare start-time matches with full recording overlap. Prefer a minimal
+  authorized title and time lookup, require selection for collisions, preserve
+  manual names and keep attendees, descriptions and model context separate.
+  No account linking or new disclosure is authorized by this note.
 
 ## 2026-12-18 · mlx-stt uploads that end in 400 after minutes to hours (FIXED by `upload_guard.py` on M5; Asus client follow-up OPEN above)
 
@@ -3818,3 +3925,27 @@ Both reported by a fresh reviewer through the coordinating session and reproduce
 - **What:** `SitesNewConversation.test.jsx` "confirms replacement after transcript-only failure…" presses Start before the conversation has been saved in this browser, and expects the question about unsaved audio. Under load the save wins and nothing is asked. It failed once in three full runs; on `main` `5adb8b65` it fails every time with a pause of 1.5 s before the press.
 - **Impact:** a red unit job that says nothing about the change under test.
 - **Next step:** hold the save open in that test (`fixture.write`), as its neighbours do.
+
+## 2026-12-16 · Linked worktree push and test environment
+
+A release fixture running from pre-push inherited the linked worktree's Git directory. Its synthetic commit moved the feature branch. The original tip was restored and verified. The regression test checks the child repository and remote tip without committing through a leaked directory.
+
+The Mac and Windows checkouts also had OpenAI 1.54.0 with HTTPX 0.28.1. Client construction fails before the egress test reaches its assertion. For an isolated check, use the version in lct_python_backend/requirements.txt (2.16.0). Keep shared runtime upgrades separate. The original dependency mismatch remains a blocker for checks in those unrefreshed environments.
+
+## 2026-12-18 · #344 release checks and #339 overlap
+
+The previously open destination, mixed order and paused language checks
+failed in seven synthetic tests on ff002c99. The local repair adds origin
+binding, refusal-only fallback, language persistence and a size guard.
+Device pairing, playback and reconnect still require acceptance.
+The #339 desktop capture branch contains remote-slice diarization, voice
+samples, pause and resume, and local mixed WAV retrieval absent from the
+#344 capture stub. Preserve #339 separately. Integrate that work only with
+the new authenticated transport and explicit recording consent intact.
+
+## 2026-12-18 · Device check blocked by unavailable TalkMap listener
+
+The M5 Serve route for port 5449 was configured for local port 8789.
+Loopback refused connections and health and preflights returned HTTP 502.
+Recheck the running TalkMap build and Local Pull Bridge before attempting
+pairing. Do not infer CORS or credential behavior from a gateway failure.

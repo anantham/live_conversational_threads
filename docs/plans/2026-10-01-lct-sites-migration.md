@@ -1,3 +1,17 @@
+## 17 December 2026 · PR #344 bridge documentation
+
+Root owns documentation integration in `/private/tmp/lct-344-docs-5c898856`
+on `docs/344-bridge-guides`, based on draft head `5c898856`. A tablet user should
+be able to identify the destination, distinguish processing from sharing and
+recover from an interrupted export. Check the guides against both clients,
+cover every decision in the index, test the rendered privacy page and compare
+the published draft with the reviewed changes. High risk for consent wording.
+Original estimate was 15–30 minutes plus independent review and hosted CI.
+At 10:26 IST the source comparison, index and local tests are complete.
+Review findings are addressed in the draft. Next checkpoint is the pushed
+head and its GitHub checks, with queue time unknown. Full bridge review, physical iPad
+acceptance and authorized Site publication remain separate release gates.
+
 ## Current request — 27 October: 20-minute stability replay prepared
 
 Root/same authoritative checkout. Outcome: sustained live transcription/maps/canvas/local reload from actual20minute user audio. Actual1200second input is ready privately. FreshSite63/env73 and complete19model/17STT ledgers retained. Existing300second config/900second schema-client maximum, six-map auto cap and one remaining normal map slot decisively prevent a full run. No paid dispatch or limit mutation. Proposed separate default-off existing-owner test, one1260second temporary key/28bounded model calls, old public budgets/data preserved with separate schema-only trial receipts. Needs one new finite allowance before installing/activating this proposal; original short replay remains delivered. Plan docs/plans/2026-10-27-twenty-minute-replay.md. Next checkpoint: exact reviewed envelope/ruling, then code/review/deployment and real20minute evidence. Forecast30–60active engineering minutes after ruling plus20minute replay/5–10postflight, external waits/new defects unknown.

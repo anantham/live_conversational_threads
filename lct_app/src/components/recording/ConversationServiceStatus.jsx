@@ -53,10 +53,17 @@ function formatBytes(bytes) {
 
 function TelemetryRows({ service, metrics }) {
   if (!metrics) return null;
-  const isVoice = service === 'soniox' || service === 'm5_tailnet';
+  const isVoice = service === 'soniox' || service === 'm5_tailnet' || service === 'talkmap_mac';
   const rows = [];
   if (isVoice) {
-    if (metrics.provider) rows.push(['Provider', metrics.provider === 'm5_tailnet' ? 'M5 Tailnet' : 'Soniox']);
+    if (metrics.provider) {
+      const providerLabel = metrics.provider === 'm5_tailnet'
+        ? 'M5 Tailnet'
+        : metrics.provider === 'talkmap_mac'
+          ? 'TalkMap Mac'
+          : 'Soniox';
+      rows.push(['Provider', providerLabel]);
+    }
     if (Number.isFinite(metrics.ttftMs)) rows.push(['TTFT', formatDuration(metrics.ttftMs)]);
     if (Number.isFinite(metrics.lastLatencyMs)) rows.push(['Chunk latency', formatDuration(metrics.lastLatencyMs)]);
     if (metrics.words > 0) rows.push(['Words', `${metrics.words.toLocaleString()}${metrics.speakers ? ` · ${metrics.speakers} spk` : ''}`]);
@@ -158,7 +165,7 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   const [micSilent, setMicSilent] = useState(false);
   const reportMicSilent = useCallback(value => { setMicSilent(value); onMicSilentChange?.(value); }, [onMicSilentChange]);
   const micLabel = micStream?.getAudioTracks?.()[0]?.label || '';
-  const isLocalM5 = service === 'm5_tailnet';
+  const isLocalM5 = service === 'm5_tailnet' || service === 'm5_ollama' || service === 'talkmap_mac';
   const { check, now } = useServiceCheck(service, { skip: Boolean(personal) || isLocalM5, revision, ownKeyRoutes });
   const current = check?.service === service ? check : null;
   const result = evidence?.service === service && Date.now() - evidence.at < 120_000 ? evidence : null;
@@ -181,9 +188,9 @@ function ServiceIndicator({ service, label, Icon, evidence, personal, metrics, m
   // even while the headline still describes that failure. A newer successful attempt (ready) does outrank it.
   const reported = !verified && current?.enabled && limited ? 'limited' : !verified && current?.enabled && paused ? 'paused' : state;
   useEffect(() => { onState?.(reported); }, [reported, onState]);
-  const headline = failed ? 'Last attempt failed' : isLocalM5 && !verified ? 'M5 Tailnet selected' : personal && !verified ? 'Personal key set' : state === 'uncertain' ? (busy ? 'Busy' : 'Check is out of date') : headlines[state];
+  const headline = failed ? 'Last attempt failed' : isLocalM5 && !verified ? (service === 'm5_ollama' ? 'M5 Ollama selected' : service === 'talkmap_mac' ? 'TalkMap Mac selected' : 'M5 Tailnet selected') : personal && !verified ? 'Personal key set' : state === 'uncertain' ? (busy ? 'Busy' : 'Check is out of date') : headlines[state];
   const copy = plain[service === 'soniox' || isLocalM5 ? 'soniox' : 'map'];
-  const summary = failed || verified ? result.detail || (failed ? 'The last attempt did not finish.' : 'Working this session.') : isLocalM5 ? 'Live transcription in 6-second parts on your M5 server ($0.00). It is checked when you start; if it cannot be reached, nothing is sent to it.' : personal ? 'Check this key from Providers in Settings.' : copy[state === 'uncertain' ? (busy ? 'busy' : 'stale') : state === 'ownKey' && paused ? 'ownKeyPaused' : state];
+  const summary = failed || verified ? result.detail || (failed ? 'The last attempt did not finish.' : 'Working this session.') : isLocalM5 ? (service === 'm5_ollama' ? 'Local map generation on your M5 Mac over Tailscale ($0.00). Configure the M5 Bridge URL and token in Settings.' : service === 'talkmap_mac' ? 'On-device audio capture and live transcription via TalkMap Mac helper ($0.00).' : 'Live transcription in 6-second parts on your M5 server ($0.00). It is checked when you start; if it cannot be reached, nothing is sent to it.') : personal ? 'Check this key from Providers in Settings.' : copy[state === 'uncertain' ? (busy ? 'busy' : 'stale') : state === 'ownKey' && paused ? 'ownKeyPaused' : state];
   return <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onFocus={() => setOpen(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }}>
     <button type="button" aria-label={`${label}: ${headline}${micSilent ? '. No sound is reaching the microphone' : ''}`} aria-expanded={open} aria-controls={`status-${service}`} onClick={() => setOpen(true)} className="flex h-11 w-8 flex-col items-center justify-center gap-1 rounded-lg text-slate-500 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-slate-700"><Icon size={15} aria-hidden="true" /><MicLevelMeter stream={micStream || null} onSilentChange={reportMicSilent} /><span aria-hidden="true" className={`h-2 w-2 rounded-full ${colors[state]}`} /></button>
     {open && <div id={`status-${service}`} className="absolute bottom-full left-0 z-[70] w-64 max-w-[calc(100vw-3rem)] rounded-xl border border-slate-200 bg-white p-4 text-xs leading-5 text-slate-600 shadow-lg">

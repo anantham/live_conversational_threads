@@ -28,3 +28,9 @@ Written 2026-11-29 for the owner's request to shorten the dialog and show it onc
   and when it lifts, so the fallback it names and the provider it uses follow without a reload.
 - The status indicator describes the provider transcribing a recording while it runs or is paused, and
   the provider the next Start would use once it has ended or failed to start.
+
+## Shared M5 Library export (2026-12-16)
+
+- With a saved bridge token, Stop, reopening a local copy, late map updates and changing credentials send no recording data in either retention mode.
+- Only an explicit Files & export action after Stop sends this recording to the displayed, validated origin. No redirect, alternate host, later revision or automatic retry inherits that choice.
+- Upload all complete WebM parts in order or refuse the transfer before posting metadata. Require matching session and audio byte receipts. Say when a remote copy may be incomplete.

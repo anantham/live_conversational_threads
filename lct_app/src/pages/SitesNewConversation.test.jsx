@@ -1814,3 +1814,231 @@ describe('Sites recording page: browser Back and Forward', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Shared M5 Library export', () => {
+  const bridge = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
+  async function startLocal(retention) {
+    localStorage.setItem('lct.conversation_retention.v1', retention);
+    const runtime = sitesRuntime([]);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'synthetic-bridge';
+    const prior = fetch.getMockImplementation();
+    const calls = [];
+    let id;
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (!String(url).startsWith(bridge)) return prior(url, init);
+      calls.push([url, init]);
+      if (init.method === 'POST') id = JSON.parse(init.body).id.toUpperCase();
+      return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, id, bytes: init.body?.size });
+    });
+    await mountSites(runtime);
+    await chooseTranscription(false); await click('Start session');
+    expect(destination()).toContain('Audio stays in this browser.');
+    await consent(); await click('Start recording');
+    return calls;
+  }
+
+  it.each(['local', 'ephemeral'])('keeps %s audio here until a separate send to the named destination', async retention => {
+    const calls = await startLocal(retention);
+    await click('Stop recording');
+    await click('More options'); await click('Files & export');
+    expect(calls).toEqual([]);
+    await click(`Send audio and recording details to the shared M5 Library at ${bridge}`);
+    const id = JSON.parse(calls[1][1].body).id;
+    expect(calls.map(([url, init]) => [url, init.method])).toEqual([
+      [`${bridge}/health`, 'GET'],
+      [`${bridge}/api/v1/sessions`, 'POST'],
+      [`${bridge}/api/v1/sessions/${id.toUpperCase()}/audio`, 'PUT'],
+    ]);
+    expect(await readFile(calls[2][1].body)).toBe('synthetic audio');
+    expect(container.textContent).toContain('Sent to the shared M5 Library');
+  });
+
+  it('never sends just the last stretch after Resume if the parts cannot be joined', async () => {
+    const calls = await startLocal('local');
+    await click('Pause recording'); await click('Resume recording'); await click('Stop recording');
+    await click('More options'); await click('Files & export');
+    await click(`Send audio and recording details to the shared M5 Library at ${bridge}`);
+    expect(container.textContent).toContain('Nothing was sent');
+    expect(calls).toEqual([]);
+  });
+});
+
+// Test intent: TalkMap live capture stays opt-in (no unsolicited probes), rejects unauthenticated
+// bridges, names every destination in consent (never Soniox), sends nothing on cancel, and freezes
+// the consented bridge URL/token across settings changes.
+describe('TalkMap recording consent integration', () => {
+  const bridge = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
+  const m5First = 'https://first-mac.tail4741ad.ts.net:5443/v1/audio/transcriptions';
+  const m5Second = 'https://second-mac.tail4741ad.ts.net:5443/v1/audio/transcriptions';
+
+  it('contacts no helper on mount or general service refresh; token_required and offline refuse opt-in', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox']);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    const prior = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: false });
+      return prior(url, init);
+    });
+    await mountSites(runtime);
+    await click('More options'); await click('Settings');
+    await click('Check connections');
+    expect(fetch.mock.calls.some(([url]) => String(url).startsWith(bridge) || String(url).startsWith('http://127.0.0.1:8789'))).toBe(false);
+    await click('Connect TalkMap Mac helper');
+    expect(fetch.mock.calls.filter(([url]) => url === `${bridge}/health`)).toHaveLength(1);
+    expect(container.textContent).toContain('TalkMap bridge requires a token');
+    expect(container.textContent).not.toContain('Use TalkMap Mac helper (Mic + System Audio)');
+    expect(fetch.mock.calls.filter(([url, opts]) => String(url).startsWith(bridge) && opts?.method === 'POST')).toHaveLength(0);
+  });
+
+  async function connectHelper(runtime, handler) {
+    const prior = fetch.getMockImplementation();
+    const bridgeCalls = [];
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (!String(url).startsWith(bridge)) return prior(url, init);
+      bridgeCalls.push([url, init]);
+      return handler(String(url), init);
+    });
+    await mountSites(runtime);
+    await click('More options'); await click('Settings');
+    await click('Connect TalkMap Mac helper');
+    const helper = [...container.querySelectorAll('label')].find(label => label.textContent.includes('Use TalkMap Mac helper'));
+    expect(helper).toBeTruthy();
+    await act(async () => helper.querySelector('input').click());
+    await click('Close tools');
+    return bridgeCalls;
+  }
+
+  function capableMac() {
+    let capture = null;
+    return (url, init) => {
+      if (url === `${bridge}/health`) return jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['capture_id_v1'], captureEpoch: 'e1' });
+      const body = init.body ? JSON.parse(init.body) : {};
+      if (url === `${bridge}/api/v2/capture/operations`) return jsonResponse({ ok: true, operationId: 'op-1', expiresInMs: 60000 });
+      if (url === `${bridge}/api/v2/capture/start`) {
+        capture = { sessionId: 'cap-1', operationId: body.operationId };
+        return jsonResponse({ ...capture, isRecording: true, finalTokens: [], partialTokens: [] });
+      }
+      if (url === `${bridge}/api/v2/capture/stop`) return jsonResponse({ sessionId: body.sessionId, isRecording: false, finalTokens: [], partialTokens: [] });
+      if (url.endsWith('/audio')) {
+        // A whole 16 kHz mono PCM WAV with 4 samples.
+        const bytes = new Uint8Array(52);
+        const view = new DataView(bytes.buffer);
+        const put = (at, text) => [...text].forEach((c, i) => { bytes[at + i] = c.charCodeAt(0); });
+        put(0, 'RIFF'); view.setUint32(4, 44, true); put(8, 'WAVE'); put(12, 'fmt '); view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 16000, true); view.setUint32(28, 32000, true);
+        view.setUint16(32, 2, true); view.setUint16(34, 16, true); put(36, 'data'); view.setUint32(40, 8, true);
+        return new Response(bytes, { status: 200, headers: { 'X-TalkMap-Session-Id': 'cap-1' } });
+      }
+      return jsonResponse({ sessionId: capture?.sessionId, isRecording: true, finalTokens: [], partialTokens: [] });
+    };
+  }
+
+  // Live capture is gated on TalkMap's capture_id_v1 (owner decision 2026-12-22): it is off until
+  // the person opts in, and a TalkMap that does not list the protocol is sent no capture command.
+  it('leaves the TalkMap helper off by default and sends no capture command to a TalkMap without capture_id_v1', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'frozen-bridge-token';
+    const capable = capableMac();
+    const old = (url, init) => (url === `${bridge}/health`
+      ? jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['mic', 'shared_library_rw'] })
+      : capable(url, init));
+    const prior = fetch.getMockImplementation();
+    const calls = [];
+    fetch.mockImplementation(async (url, init = {}) => {
+      if (!String(url).startsWith(bridge)) return prior(url, init);
+      calls.push([String(url), init]);
+      return old(String(url), init);
+    });
+    await mountSites(runtime);
+    await click('More options'); await click('Settings');
+    await click('Connect TalkMap Mac helper');
+    const helper = [...container.querySelectorAll('label')].find(label => label.textContent.includes('Use TalkMap Mac helper'));
+    expect(helper.querySelector('input').checked).toBe(false);
+    await act(async () => helper.querySelector('input').click());
+    await click('Close tools');
+    await click('Start session');
+    await consent();
+    await click('Start transcription');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(calls.filter(([url]) => url.includes('/api/v2/capture/'))).toEqual([]);
+    expect(container.textContent).toContain('Update TalkMap');
+  });
+
+  it('names authenticated TalkMap bridge and M5 diarizer in consent, sends nothing on cancel, and starts with the connected token', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'frozen-bridge-token';
+    const calls = await connectHelper(runtime, capableMac());
+    const commands = () => calls.filter(([url]) => url.includes('/api/v2/capture/'));
+
+    await click('Start session');
+    expect(destination()).toContain(bridge);
+    expect(destination()).toContain('https://first-mac.tail4741ad.ts.net:5443');
+    expect(destination()).not.toContain('Soniox');
+    await click('Cancel');
+    expect(commands()).toEqual([]);
+
+    await click('Start session');
+    runtime.preferences.m5TailnetUrl = m5Second;
+    await consent();
+    await click('Start transcription');
+    const start = commands().find(([url]) => url === `${bridge}/api/v2/capture/start`);
+    expect(start[1].headers.Authorization).toBe('Bearer frozen-bridge-token');
+    expect(start[1].redirect).toBe('error');
+    await click('Stop recording');
+    const stop = commands().find(([url]) => url === `${bridge}/api/v2/capture/stop`);
+    expect(JSON.parse(stop[1].body)).toEqual({ sessionId: 'cap-1' });
+    expect(container.textContent).not.toContain('may still be recording');
+  });
+
+  // The old pairing must not start a capture after the token or address changed.
+  it('drops the connection when the bridge token changes, so a new capture cannot use the old token', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'old-token';
+    const calls = await connectHelper(runtime, capableMac());
+    runtime.keys = { ...runtime.keys, talkmap_bridge: 'new-token' };
+    await mountSites(runtime);
+    await click('More options'); await click('Settings');
+    expect(container.textContent).not.toContain('Use TalkMap Mac helper (Mic + System Audio)');
+    expect(calls.some(([url]) => url.includes('/capture/start'))).toBe(false);
+  });
+
+  it.each([
+    ['the token is replaced', runtime => ({ ...runtime, keys: { ...runtime.keys, talkmap_bridge: 'new-token' } })],
+    ['the token is removed', runtime => ({ ...runtime, keys: {} })],
+    ['the address changes', runtime => ({ ...runtime, preferences: { ...runtime.preferences, talkMapBridgeUrl: 'https://other-mac.tail4741ad.ts.net:5449' } })],
+  ])('closes an open consent dialog that named the Mac when %s, and starts nothing', async (label, change) => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'old-token';
+    const calls = await connectHelper(runtime, capableMac());
+    await click('Start session');
+    expect(destination()).toContain(bridge);
+    await mountSites(change(runtime));
+    expect(container.querySelector('#recording-consent-destination')).toBeNull();
+    expect(calls.some(([url]) => url.includes('/session/start') || url.includes('/capture/start'))).toBe(false);
+  });
+
+  it('refuses live capture through a TalkMap that cannot scope Stop to one recording', async () => {
+    transcribe = true;
+    const runtime = sitesRuntime(['soniox'], m5First);
+    runtime.preferences.talkMapBridgeUrl = bridge;
+    runtime.keys.talkmap_bridge = 'token';
+    const calls = await connectHelper(runtime, url => (url === `${bridge}/health`
+      ? jsonResponse({ ok: true, service: 'TalkMap', authRequired: true, authenticated: true, capabilities: ['mic'] })
+      : jsonResponse({ ok: true })));
+    await click('Start session');
+    await consent();
+    await click('Start transcription');
+    expect(calls.some(([url]) => url.includes('/capture/start'))).toBe(false);
+    expect(container.textContent).toContain('Update TalkMap');
+  });
+});

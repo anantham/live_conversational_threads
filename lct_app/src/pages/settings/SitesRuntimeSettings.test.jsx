@@ -14,7 +14,7 @@ import { readProviderPreferences } from '../../services/cloud/sitesProviderPrefe
 const saved = vi.hoisted(() => ({ entries: {}, sequence: 0 }));
 vi.mock('../../services/cloud/sitesProviderCredentialStore', () => ({
   async readSavedProviderCredentials() { return { entries: { ...saved.entries }, unreadable: false }; },
-  async writeSavedProviderKey(id, key) { saved.entries[id] = { key, revision: String(++saved.sequence), models: [], modelsFetchedAt: 0 }; },
+  async writeSavedProviderKey(id, key, origin) { saved.entries[id] = { key, origin, revision: String(++saved.sequence), models: [], modelsFetchedAt: 0 }; },
   async deleteSavedProviderKey(id) { delete saved.entries[id]; },
   async writeSavedProviderModels(id, revision, models) {
     if (saved.entries[id]?.revision !== revision) return false;
@@ -508,4 +508,77 @@ it('drops an M5 endpoint test result when another tab saves a different address,
   await act(async () => window.dispatchEvent(new StorageEvent('storage', { key: 'lct.sites.provider-preferences.v1', newValue: changed, storageArea: localStorage })));
   expect(field('Tailnet endpoint').value).toBe(other);
   expect(result()).toBeNull();
+});
+
+it('validates M5 Bridge URL, stores Bearer token encrypted outside localStorage, tests M5 status, and populates M5 Ollama models', async () => {
+  await mount();
+  const urlInput = field('M5 Bridge URL');
+  expect(urlInput).not.toBeUndefined();
+  const blur = async () => act(async () => { urlInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+
+  // Untrusted Funnel host rejected out loud
+  await type(urlInput, 'https://attacker-box.tailEVIL.ts.net:5449');
+  await blur();
+  expect(container.querySelector('#m5-bridge-url-error')?.textContent).toMatch(/Not saved/);
+  expect(readProviderPreferences().talkMapBridgeUrl).toBe('');
+
+  // Trusted tailnet host accepted
+  const bridge = 'https://adityas-macbook-pro.tail4741ad.ts.net:5449';
+  await type(urlInput, ` ${bridge}/ `);
+  await blur();
+  expect(container.querySelector('#m5-bridge-url-error')).toBeNull();
+  expect(readProviderPreferences().talkMapBridgeUrl).toBe(bridge);
+
+  // Test without token -> Token Required
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, service: 'TalkMap', version: '0.4.0', authRequired: true, authenticated: false,
+  }));
+  await click(button('Test M5 connection'));
+  expect(container.textContent).toContain('Token Required');
+
+  // Save Bearer token into credential store (never localStorage)
+  const tokenInput = field('M5 Bridge token');
+  await type(tokenInput, 'm5-secret-bridge-token');
+  await click(button('Save token'));
+  expect(saved.entries.talkmap_bridge?.key).toBe('m5-secret-bridge-token');
+  expect(JSON.stringify(localStorage)).not.toContain('m5-secret-bridge-token');
+
+  // Test with token -> M5 Connected + Ollama models + SraVaani status
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, service: 'TalkMap', version: '0.4.0', authRequired: true, authenticated: true, defaultModel: 'qwen3:14b',
+  }));
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, defaultModel: 'qwen3:14b', models: ['qwen3:14b', 'llama3.3:70b'],
+  }));
+  fetch.mockResolvedValueOnce(Response.json({
+    ok: true, engines: { fluidaudio: { ready: true }, sravaani: { ready: true, languages: ['ml', 'manglish'] } },
+  }));
+  await click(button('Test M5 connection'));
+  expect(container.textContent).toContain('M5 Connected');
+  expect(container.textContent).toContain('SraVaani (ml/manglish) ready');
+
+  // Select m5_ollama in Intelligence fallback order and see discovered models
+  await choose(providerSelect('First choice'), 'm5_ollama');
+  expect(options(modelSelect('First choice'))).toContain('qwen3:14b');
+  expect(options(modelSelect('First choice'))).toContain('llama3.3:70b');
+});
+
+it('never forwards the previous token to a different valid bridge, including a draft address', async () => {
+  const first = 'https://one.tail4741ad.ts.net:5449';
+  const next = 'https://two.tail4741ad.ts.net:5449';
+  await mount();
+  const url = field('M5 Bridge URL');
+  await type(url, first);
+  await act(async () => url.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  await type(field('M5 Bridge token'), 'synthetic-fixture');
+  await click(button('Save token'));
+  expect(saved.entries.talkmap_bridge.key).toBe('synthetic-fixture');
+  fetch.mockResolvedValue(Response.json({ ok: true, service: 'TalkMap', authRequired: true, authenticated: false }));
+  await click(button('Test M5 connection'));
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBe('Bearer synthetic-fixture');
+  await type(url, next);
+  await click(button('Test M5 connection'));
+  expect(fetch.mock.calls.at(-1)[0]).toBe(next + '/health');
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBeUndefined();
+  expect(container.textContent).not.toContain('Saved in this browser');
 });
