@@ -805,3 +805,62 @@ def test_runtime_logging_writes_a_rotating_file(tmp_path, monkeypatch, restore_l
     logging.getLogger("uvicorn.error").error("probe-marker")
     handlers[0].flush()
     assert "probe-marker" in log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_voice_frames_precede_speaker_work_and_release_capacity(served, monkeypatch, disconnect):
+    """Early text is observable before the model runs. Even a failed send releases the upload and slot."""
+    import json
+
+    seen = []
+    started = []
+    get_diarizer = server._get_diarizer
+
+    def begin():
+        started.append(len(seen))
+        return get_diarizer()
+
+    monkeypatch.setattr(server, "_get_diarizer", begin)
+    response = await server.transcribe(
+        UploadFile(filename="voice.wav", file=BytesIO(_wav_bytes())),
+        model=None, language=None, response_format="voice_frames_v1",
+        diarize="true", include_embeddings="true", word_timestamps=None, timestamp_granularities=None,
+    )
+
+    async def send(event):
+        if event["type"] == "http.response.body":
+            seen.append(json.loads(event["body"]))
+            if disconnect:
+                raise OSError("disconnected")
+
+    if disconnect:
+        with pytest.raises(OSError):
+            await response({}, None, send)
+        assert not started
+    else:
+        await response({}, None, send)
+        assert started == [1]
+        assert seen[1]["segments"][0]["speaker"] == "SPEAKER_00"
+        assert len(seen[1]["segments"][0]["embedding"]) == 192
+        assert seen[0]["text"] == seen[1]["text"]
+    assert seen[0]["text"] == "the model ran"
+    assert "speaker" not in seen[0]["segments"][0]
+    assert server._inflight["n"] == 0 and not server._slots.locked()
+    assert not list(served.uploads.iterdir())
+
+
+def test_voice_frames_http_contract_and_default_compatibility(served):
+    import json
+
+    streamed = served.post(_wav_bytes(), response_format="voice_frames_v1", **EVERYTHING)
+    assert streamed.headers["content-type"] == "application/x-ndjson"
+    assert streamed.headers["cache-control"] == "no-store"
+    assert "content-length" not in streamed.headers
+    text, enriched = map(json.loads, streamed.content.splitlines())
+    ordinary = served.post(_wav_bytes(), **EVERYTHING)
+    assert ordinary.headers["content-type"] == "application/json"
+    assert text["text"] == enriched["text"] == ordinary.json()["text"]
+    assert enriched["segments"] == ordinary.json()["segments"]
+    assert len(served.model.given) == 2
+    assert server._inflight["n"] == 0
