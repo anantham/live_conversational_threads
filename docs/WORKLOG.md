@@ -1,3 +1,12 @@
+## 2026-12-22 · #344 fixes for the Codex review of afc46976 (round 23)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head afc4697631b9e54588a7d174bc403b20a50c0ee1 · packet sha256 819e7fa10fa0b29c6deeffb063b9ad59f8c6e9b1bed008d3c95521277ad0dc8b · verdict FINDINGS · 2026-12-22
+Fixes: Stop-during-Resume holds the same finalizing mark; a late confirming receipt releases a
+waiting retry in the error state as well as after Cancel; a refused token anywhere in recovery
+(operation lookup, operation or session Stop) adds "pair again" to every "may still be
+recording" warning, and refusal replies are read from the status alone; an end-only word sits
+0.001 ms before its end (fractional times). 4 new tests, each failing on afc46976.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 2fa2c4f6 (round 22)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 2fa2c4f619852072c0699f9ee88513c51125c8fa · packet sha256 5bd1092e8e23412c3a2b231b6cae2c1217597a55ac9681b4fd4b863871829220 · verdict FINDINGS · 2026-12-22

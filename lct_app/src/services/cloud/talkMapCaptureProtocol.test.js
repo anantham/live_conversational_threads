@@ -1678,6 +1678,81 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 23.
+  it('a Stop retry from an error state stops blocking Start once a late receipt confirms the capture off', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    const releasePause = mac.delayReply(`POST ${STOP}`);
+    const pausing = session.pause();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    mac.drop.add(`POST ${STOP}`);
+    session.cancel(); // Cancel's Stop is lost
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2));
+    await session.start().catch(() => {}); // shares Cancel's lost Stop -> error
+    expect(session.state).toBe('error');
+    const releaseRetry = mac.delayReply(`POST ${STOP}`);
+    const retry = session.stop(); // the person retries; its reply is slow
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(3));
+    releasePause(); // the Pause's receipt confirms the capture off
+    await pausing;
+    await flush(); await flush();
+    expect(session.unresolved).toBeNull();
+    const started = await session.start();
+    expect(started).not.toMatchObject({ skipped: true });
+    expect(session.state).toBe('recording');
+    releaseRetry();
+    await retry;
+    expect(session.state).toBe('recording');
+    await session.stop();
+  });
+
+  it('Cancel during Stop-during-Resume, then a late receipt: the next Start is not blocked', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`), () => json({ ok: false, error: 'busy' }, 503));
+    const releaseReconcile = mac.delayReply(`POST ${STOP}`);
+    const resuming = session.resume().catch(() => {});
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2));
+    const releaseFinish = mac.delayReply(`POST ${STOP}`);
+    await session.stop(); // Stop during Resume: its own operation Stop is slow
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(3));
+    session.cancel();
+    releaseReconcile();
+    await resuming;
+    await flush(); await flush();
+    expect(session.unresolved).toBeNull();
+    const started = await session.start();
+    expect(started).not.toMatchObject({ skipped: true });
+    expect(session.state).toBe('recording');
+    releaseFinish();
+    await flush(); await flush();
+    expect(session.state).toBe('recording');
+    await session.stop();
+  });
+
+  it('a token refused during Start reconciliation says to pair again', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    mac.lose.add(`POST ${START}`);
+    replyFor(mac, (m, path) => path.startsWith(`${BASE}/operations/`) || (m === 'POST' && path === STOP), () => json({ ok: false, error: 'unauthorized' }, 401));
+    await expect(session.start()).rejects.toMatchObject({ code: 'start_uncertain', message: expect.stringMatching(/pair again/) });
+  });
+
+  it('an end-only word with a fractional time just past a slice boundary belongs to the later slice', async () => {
+    const out = await diarizeWith([
+      [{ text: 'hi', speaker: 'S', start: 1.0, end: 1.5 }],
+      [{ text: 'go', speaker: 'S', start: 0.0, end: 0.0005 }],
+    ], [
+      { text: 'hi', speaker: 'Remote', startMs: 1000, endMs: 1500 },
+      { text: ' go', speaker: 'Remote', startMs: null, endMs: 6000.5 },
+    ]);
+    expect(out.finalText.match(/go/g)).toHaveLength(1);
+  });
+
   // Round 22.
   it('a Stop retry still waiting does not block Start once a late receipt confirms the Cancel', async () => {
     const mac = new FakeMac();

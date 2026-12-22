@@ -29,6 +29,9 @@ const MAX_SLICE_ATTEMPTS = 2;
 const REPLACE_SLACK_MS = 250;
 // How far a TalkMap word may stick out of the M5 span that covers it.
 const COVER_SLACK_MS = 100;
+// An end-only word is placed this far before its end: inside the slice that end closes, even
+// for fractional times, and after any word that ended earlier.
+const END_ONLY_BEFORE_MS = 0.001;
 // One word in a script that separates words with spaces; any other token must be fully covered.
 const ONE_WORD = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]+(?:['’][\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}]+)*$/u;
 // A batch of slice jobs: aborting it stops them; `running` holds slices whose attempt is counted.
@@ -228,13 +231,12 @@ const readJson = async (res, progress) => {
   return { res, data: await bodyJson(res, progress) };
 };
 // Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
-const readAnyJson = async (res, progress) => ({ res, data: await bodyJson(res, progress) });
-// A refused token needs no body: the status alone says so, even if the body never arrives.
-const readPollReply = (res, progress) => {
-  if (res.status !== 401 && res.status !== 403) return readAnyJson(res, progress);
-  discard(res); // nothing in it is needed
-  return Promise.resolve({ res, data: null });
+const readAnyJson = async (res, progress) => {
+  if (res.status === 401 || res.status === 403) { discard(res); return { res, data: null }; }
+  return { res, data: await bodyJson(res, progress) };
 };
+// A refused token needs no body: the status alone says so, even if the body never arrives.
+const readPollReply = readAnyJson; // a refused token is read from the status alone
 // A body nobody reads is cancelled, so a refused reply that stalls never holds a connection.
 const discard = res => { try { res.body?.cancel?.()?.catch?.(() => {}); } catch { /* already closed */ } };
 const readBlob = async res => {
@@ -819,7 +821,7 @@ export class TalkMapLocalLiveSession {
     const holdSlices = (from, to) => { for (const slice of touching(from, to)) slice.ok = false; };
     // A word with one known time is placed at that time; with none, after the word before it.
     // An end-only word's speech lies before its end, so it belongs to the slice that end closes.
-    const anchorOf = (start, end, key) => (Number.isFinite(start) ? start : Number.isFinite(end) ? end - 1 : key);
+    const anchorOf = (start, end, key) => (Number.isFinite(start) ? start : Number.isFinite(end) ? end - END_ONLY_BEFORE_MS : key);
     // Each TalkMap word: a place in time that never decreases along TalkMap's order (its start,
     // or for an untimed word the end of the word before it).
     let lastKey = offset;
@@ -988,12 +990,25 @@ export class TalkMapLocalLiveSession {
     }
   }
 
-  _post(path, body, read = readAnyJson) {
-    return fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/${path}`, {
+  async _post(path, body, read = readAnyJson) {
+    const reply = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/${path}`, {
       method: 'POST',
       headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     }, { timeoutMs: REQUEST_TIMEOUT_MS, read });
+    this._noteRefusal(reply.res);
+    return reply;
+  }
+
+  // Remembers whether TalkMap last refused this page's token, so an "it may still be recording"
+  // warning also says what to do about it.
+  _noteRefusal(res) {
+    if (!res) return;
+    this.tokenRefused = res.status === 401 || res.status === 403;
+  }
+
+  _uncertain(message) {
+    return this.tokenRefused ? `${message} ${STOP_REFUSED_NOTE}` : message;
   }
 
   // Path for a request about one capture only; the Mac refuses it for any other capture.
@@ -1294,7 +1309,7 @@ export class TalkMapLocalLiveSession {
     if (this.unresolved) {
       const off = await this._settleUnresolved();
       if (this.generation !== generation) { done(); return { ok: false, cancelled: true }; }
-      if (!off && this.unresolved) { done(); return this._fail(EARLIER_START_MESSAGE, 'start_uncertain', true); }
+      if (!off && this.unresolved) { done(); return this._fail(this._uncertain(EARLIER_START_MESSAGE), 'start_uncertain', true); }
     }
     // A Stop that was waiting for this confirmation finishes its conversation first; the new
     // capture then starts a new one.
@@ -1395,10 +1410,12 @@ export class TalkMapLocalLiveSession {
     this._emitStage('connecting', UNCERTAIN_START_MESSAGE);
     let op = null;
     try {
-      ({ data: op } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/operations/${encodeURIComponent(operationId)}`, {
+      let res;
+      ({ res, data: op } = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/operations/${encodeURIComponent(operationId)}`, {
         method: 'GET',
         headers: bridgeHeaders(this.token),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson }));
+      this._noteRefusal(res);
     } catch {
       op = null;
     }
@@ -1415,7 +1432,7 @@ export class TalkMapLocalLiveSession {
         ? this._fail(notStarted, 'not_started')
         : this._fail('TalkMap confirmed that start is no longer recording. It may have recorded briefly first; nothing from it was saved on this page.', 'stopped_after_uncertain_start');
     }
-    return this._fail('TalkMap may be recording on the Mac, but did not confirm it. Press Stop, or stop capture on the Mac.', 'start_uncertain', true);
+    return this._fail(this._uncertain('TalkMap may be recording on the Mac, but did not confirm it. Press Stop, or stop capture on the Mac.'), 'start_uncertain', true);
   }
 
   // A stop receipt for one capture: 200 says it is off (with its final snapshot); 410
@@ -1476,7 +1493,7 @@ export class TalkMapLocalLiveSession {
   _settledLate() {
     if (this.unresolved) return;
     // Nothing is left to stop: a Stop retry still waiting for its own reply no longer blocks Start.
-    if (this.state === 'cancelled' && this.finalizing) this._releaseFinalizing(this.finalizing);
+    if ((this.state === 'cancelled' || this.state === 'error') && this.finalizing) this._releaseFinalizing(this.finalizing);
     if (this.state === 'cancelled' && this.announcedCancel !== this.generation) {
       this.announcedCancel = this.generation;
       this._emitStage('cancelled', 'TalkMap capture cancelled. TalkMap confirmed this conversation is no longer recording.');
@@ -1573,8 +1590,7 @@ export class TalkMapLocalLiveSession {
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId)) {
       this.stopUnconfirmed = true;
       this.unresolved = { sessionId: captureId };
-      const refused = res?.status === 401 || res?.status === 403;
-      const message = refused ? `${STOP_UNCONFIRMED_MESSAGE} ${STOP_REFUSED_NOTE}` : STOP_UNCONFIRMED_MESSAGE;
+      const message = this._uncertain(STOP_UNCONFIRMED_MESSAGE);
       this._emitStage('recording', message);
       this.onFailure?.({ recoverable: true, message });
       return false;
@@ -1682,7 +1698,7 @@ export class TalkMapLocalLiveSession {
       if (!off && this.unresolved) {
         // The person ended this conversation: a later confirming receipt (or Start) finishes it.
         if (from === 'error' && this.conversationOpen) this.finishWhenSettled = true;
-        this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
+        this.onFailure?.({ recoverable: true, message: this._uncertain(STOP_UNCONFIRMED_MESSAGE) });
         return;
       }
       this.finishWhenSettled = false;
@@ -1733,18 +1749,18 @@ export class TalkMapLocalLiveSession {
     this._emitStage('finalizing', 'Stopping…');
     if (pending) {
       this.unresolved = pending;
-      this.stopPending = true; // a second Stop waits for this one
+      const finalizing = this._holdFinalizing(); // a second Stop waits for this one
       let off = false;
       try {
         off = await this._settleUnresolved();
       } finally {
-        this.stopPending = false;
+        this._releaseFinalizing(finalizing);
       }
       if (this.generation !== generation) return;
       if (!off && this.unresolved) {
         this.finishWhenSettled = true; // a late confirming receipt finishes it
-        this._emitStage('error', STOP_UNCONFIRMED_MESSAGE);
-        this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
+        this._emitStage('error', this._uncertain(STOP_UNCONFIRMED_MESSAGE));
+        this.onFailure?.({ recoverable: true, message: this._uncertain(STOP_UNCONFIRMED_MESSAGE) });
         return;
       }
     }
@@ -1787,7 +1803,7 @@ export class TalkMapLocalLiveSession {
       // reported this capture itself.
       if (this.generation !== generation || this.state !== 'cancelled') return;
       if (!off && this.unresolved) {
-        this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
+        this.onFailure?.({ recoverable: true, message: this._uncertain(STOP_UNCONFIRMED_MESSAGE) });
         return;
       }
       this._settledLate();
