@@ -1,3 +1,12 @@
+## 2026-12-22 · #344 fixes for the Codex review of 2fa2c4f6 (round 22)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 2fa2c4f619852072c0699f9ee88513c51125c8fa · packet sha256 5bd1092e8e23412c3a2b231b6cae2c1217597a55ac9681b4fd4b863871829220 · verdict FINDINGS · 2026-12-22
+Fixes: a Stop retry holds the same finalizing mark, and a confirming late receipt for a cancelled
+capture releases it (Start no longer skipped); an end-only word is placed just before its end
+for both slice choice and ordering; every reader cancels a body it does not read; 401/403 on
+operation issuance asks the person to pair again, and on Stop adds that note to the warning.
+4 new tests, each failing on 2fa2c4f6.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 5fcd0343 (round 21)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (two accounts, same packet) · head 5fcd0343aef5783a923cb28b346dc7135492edca · packet sha256 0726145abc6e1268cffc834afabb66ced7a0a41e7d6d70b1c2c8c56fab698783 · verdict FINDINGS · 2026-12-22

@@ -43,6 +43,7 @@ export const OUTDATED_TALKMAP_MESSAGE = 'This TalkMap version cannot tie Stop to
 const UNCERTAIN_START_MESSAGE = 'TalkMap did not confirm the start. Checking what the Mac is doing…';
 const STOP_UNCONFIRMED_MESSAGE = 'TalkMap may still be recording. Check the Mac and stop capture there if needed.';
 const CANCEL_PENDING_MESSAGE = 'Cancelled here. Waiting for the Mac to confirm capture is off; check the Mac if this does not clear.';
+const STOP_REFUSED_NOTE = 'TalkMap refused this page\'s bridge token: pair again in Settings, then press Stop.';
 const POLL_REFUSED_MESSAGE = 'TalkMap refused this page\'s access token, so it can no longer check whether this conversation is still recording. Reconnect TalkMap, then press Stop to save it.';
 const EARLIER_START_MESSAGE = 'TalkMap may still be recording from an earlier start on this page. Stop capture on the Mac, then try again.';
 const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
@@ -222,21 +223,29 @@ const bodyJson = (res, progress) => (res.body?.getReader
   ? readText(res, progress).then(parseJson, () => null)
   : Promise.resolve().then(() => res.json()).catch(() => null));
 // Reads JSON within the stall deadline. `data` is null for a non-2xx status or an unreadable body.
-const readJson = async (res, progress) => ({ res, data: res.ok ? await bodyJson(res, progress) : null });
+const readJson = async (res, progress) => {
+  if (!res.ok) { discard(res); return { res, data: null }; }
+  return { res, data: await bodyJson(res, progress) };
+};
 // Reads the JSON body whatever the status, for replies whose refusal body matters (409 capture_mismatch).
 const readAnyJson = async (res, progress) => ({ res, data: await bodyJson(res, progress) });
 // A refused token needs no body: the status alone says so, even if the body never arrives.
 const readPollReply = (res, progress) => {
   if (res.status !== 401 && res.status !== 403) return readAnyJson(res, progress);
-  res.body?.cancel?.().catch?.(() => {}); // nothing in it is needed
+  discard(res); // nothing in it is needed
   return Promise.resolve({ res, data: null });
 };
-const readBlob = async res => ({ res, blob: res.ok ? await res.blob() : null });
+// A body nobody reads is cancelled, so a refused reply that stalls never holds a connection.
+const discard = res => { try { res.body?.cancel?.()?.catch?.(() => {}); } catch { /* already closed */ } };
+const readBlob = async res => {
+  if (!res.ok) { discard(res); return { res, blob: null }; }
+  return { res, blob: await res.blob() };
+};
 // Reads a body chunk by chunk, reporting progress so a long download keeps its deadline alive.
 // The browser keeps the body (it may spill to disk); chunks pass through a counter on their way,
 // one stream, so the download never runs ahead of the browser storing it.
 const readBlobWithProgress = async (res, progress) => {
-  if (!res.ok) return { res, blob: null };
+  if (!res.ok) { discard(res); return { res, blob: null }; }
   if (typeof res.body?.pipeThrough !== 'function' || typeof TransformStream !== 'function') return { res, blob: await res.blob() };
   const counted = res.body.pipeThrough(new TransformStream({
     transform(chunk, controller) { progress?.(); controller.enqueue(chunk); },
@@ -809,7 +818,8 @@ export class TalkMapLocalLiveSession {
     };
     const holdSlices = (from, to) => { for (const slice of touching(from, to)) slice.ok = false; };
     // A word with one known time is placed at that time; with none, after the word before it.
-    const anchorOf = (start, end, key) => (Number.isFinite(start) ? start : Number.isFinite(end) ? end : key);
+    // An end-only word's speech lies before its end, so it belongs to the slice that end closes.
+    const anchorOf = (start, end, key) => (Number.isFinite(start) ? start : Number.isFinite(end) ? end - 1 : key);
     // Each TalkMap word: a place in time that never decreases along TalkMap's order (its start,
     // or for an untimed word the end of the word before it).
     let lastKey = offset;
@@ -818,7 +828,7 @@ export class TalkMapLocalLiveSession {
       const start = shiftTime(t.startMs, offset);
       const end = shiftTime(t.endMs, offset);
       const timed = Number.isFinite(start) && Number.isFinite(end) && end >= start;
-      const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
+      const key = Math.max(lastKey, anchorOf(start, end, lastEnd));
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
       const slice = t.speaker === 'Me' ? null : sliceAt(timed ? (start + end) / 2 : anchorOf(start, end, key));
@@ -838,7 +848,7 @@ export class TalkMapLocalLiveSession {
     for (const t of rawPartial) {
       const start = shiftTime(t.startMs, offset);
       const end = shiftTime(t.endMs, offset);
-      const key = Math.max(lastKey, Number.isFinite(start) ? start : lastEnd);
+      const key = Math.max(lastKey, anchorOf(start, end, lastEnd));
       lastKey = key;
       lastEnd = Math.max(key, Number.isFinite(end) ? end : key);
       if (t.speaker === 'Me') continue;
@@ -1309,6 +1319,9 @@ export class TalkMapLocalLiveSession {
         body: JSON.stringify({ mode: this.mode, captureEpoch }),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readJson });
       if (res.status === 404) throw Object.assign(new Error(OUTDATED_TALKMAP_MESSAGE), { code: 'not_started' });
+      if (res.status === 401 || res.status === 403) {
+        throw Object.assign(new Error('TalkMap on the Mac did not accept this page\'s bridge token. Pair again in Settings; nothing was started.'), { code: 'unauthorized' });
+      }
       if (res.status !== 200 || !isObject(data) || data.ok === false || !validId(data.operationId)) {
         throw Object.assign(new Error('TalkMap did not issue a start ID. Nothing was started.'), { code: 'not_started' });
       }
@@ -1462,6 +1475,8 @@ export class TalkMapLocalLiveSession {
   // and finish a Stop-during-Resume that was waiting for exactly this.
   _settledLate() {
     if (this.unresolved) return;
+    // Nothing is left to stop: a Stop retry still waiting for its own reply no longer blocks Start.
+    if (this.state === 'cancelled' && this.finalizing) this._releaseFinalizing(this.finalizing);
     if (this.state === 'cancelled' && this.announcedCancel !== this.generation) {
       this.announcedCancel = this.generation;
       this._emitStage('cancelled', 'TalkMap capture cancelled. TalkMap confirmed this conversation is no longer recording.');
@@ -1558,8 +1573,10 @@ export class TalkMapLocalLiveSession {
     if (!TalkMapLocalLiveSession._sessionOff(res, data, captureId)) {
       this.stopUnconfirmed = true;
       this.unresolved = { sessionId: captureId };
-      this._emitStage('recording', STOP_UNCONFIRMED_MESSAGE);
-      this.onFailure?.({ recoverable: true, message: STOP_UNCONFIRMED_MESSAGE });
+      const refused = res?.status === 401 || res?.status === 403;
+      const message = refused ? `${STOP_UNCONFIRMED_MESSAGE} ${STOP_REFUSED_NOTE}` : STOP_UNCONFIRMED_MESSAGE;
+      this._emitStage('recording', message);
+      this.onFailure?.({ recoverable: true, message });
       return false;
     }
     this.stopUnconfirmed = false;
@@ -1653,13 +1670,13 @@ export class TalkMapLocalLiveSession {
       // nothing until the Mac confirms, and let a newer start win.
       const generation = this.generation;
       const from = this.state;
-      const owned = !this.stopPending; // an earlier Stop may still be waiting; this retries beside it
-      this.stopPending = true;
+      // An earlier Stop may still be waiting; this retries beside it.
+      const finalizing = this.stopPending ? null : this._holdFinalizing();
       let off = false;
       try {
         off = await this._settleUnresolved();
       } finally {
-        if (owned) this.stopPending = false;
+        if (finalizing) this._releaseFinalizing(finalizing);
       }
       if (this.generation !== generation || this.state !== from) return;
       if (!off && this.unresolved) {

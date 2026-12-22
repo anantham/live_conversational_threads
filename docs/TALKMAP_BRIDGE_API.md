@@ -210,8 +210,8 @@ discards the media. Errors keep the `{"ok":false,"error":…}` shape.
   Resume places the next part after the recorded audio's length. A resumed part that may have
   recorded but was not saved is listed as missing.
 - Diarization replaces whole slices, never single words: a slice's TalkMap Remote words give way to
-  the M5's segments for that slice only when every one of them (placed by its middle; a word with one
-  known time at that time; a word with none at the end of the word before it) is timed, has its middle inside one span the M5 heard,
+  the M5's segments for that slice only when every one of them (placed by its middle; a word with only a start at
+  it; a word with only an end just before it, so in the slice that end closes; a word with none at the end of the word before it) is timed, has its middle inside one span the M5 heard,
   and lies within that span (give or take 100 ms for a token that is one plain word in a
   space-separated script, apostrophes allowed; any other token must lie fully inside it). Any
   non-`"Me"` word not replaced (final or partial) keeps every slice it touches TalkMap's, whether

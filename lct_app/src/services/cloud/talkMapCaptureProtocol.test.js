@@ -1678,6 +1678,68 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 22.
+  it('a Stop retry still waiting does not block Start once a late receipt confirms the Cancel', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    await session.start();
+    const releasePause = mac.delayReply(`POST ${STOP}`);
+    const pausing = session.pause();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(1));
+    const releaseCancel = mac.delayReply(`POST ${STOP}`);
+    session.cancel();
+    await vi.waitFor(() => expect(mac.sent(STOP)).toHaveLength(2));
+    const retry = session.stop(); // retries the Cancel, sharing its request
+    await flush();
+    releasePause(); // the Pause's receipt confirms the capture off
+    await pausing;
+    await flush(); await flush();
+    expect(session.unresolved).toBeNull();
+    const started = await session.start();
+    expect(started).not.toMatchObject({ skipped: true });
+    expect(session.state).toBe('recording');
+    releaseCancel();
+    await retry;
+    expect(session.state).toBe('recording');
+    await session.stop();
+  });
+
+  it('an end-only Remote word is ordered by its end and holds the slice that end closes', async () => {
+    const out = await diarizeWith([
+      [{ text: 'earlier', speaker: 'S', start: 1.0, end: 1.5 }, { text: 'go', speaker: 'S', start: 5.8, end: 6.0 }],
+    ], [
+      { text: 'earlier', speaker: 'Remote', startMs: 1000, endMs: 1500 },
+      { text: ' go', speaker: 'Remote', startMs: null, endMs: 6000 },
+    ]);
+    expect(out.finalText.match(/go/g)).toHaveLength(1);
+    expect(out.finalText.indexOf('earlier')).toBeLessThan(out.finalText.indexOf('go'));
+  });
+
+  it('a token refused while issuing the start ID asks the person to pair again', async () => {
+    const mac = new FakeMac();
+    const { session } = makeSession(mac);
+    replyFor(mac, (m, path) => m === 'POST' && path === `${BASE}/operations`, () => json({ ok: false, error: 'unauthorized' }, 401));
+    await expect(session.start()).rejects.toMatchObject({ code: 'unauthorized' });
+  });
+
+  it('a refused reply whose body never arrives is cancelled, not left open', async () => {
+    const mac = new FakeMac();
+    let cancelled = 0;
+    mac.m5 = vi.fn(async () => json({ segments: [] }));
+    const { session } = makeSession(mac, { m5Url: M5_STT });
+    await session.start();
+    const media = mac.media.get(session.captureId);
+    media.slices.push(wav('s0', 6000));
+    const real = mac.fetch;
+    session.fetchImpl = async (url, init = {}) => (url.includes('/remote-slices/')
+      ? new Response(new ReadableStream({ pull: () => new Promise(() => {}), cancel: () => { cancelled += 1; } }), { status: 401 })
+      : real(url, init));
+    await session._pollOnce();
+    await session.diarizeQueue;
+    await vi.waitFor(() => expect(cancelled).toBeGreaterThan(0));
+    await session.stop();
+  });
+
   // Round 21.
   it('an old Stop whose reply lands while the next Start is resolving never finishes the new capture', async () => {
     const mac = new FakeMac();
