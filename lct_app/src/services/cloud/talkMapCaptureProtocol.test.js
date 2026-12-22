@@ -1678,6 +1678,77 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 29.
+  const trickle = status => {
+    let n = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (n++ > 100) { controller.close(); return; }
+        controller.enqueue(new TextEncoder().encode(' '));
+      },
+    }), { status, headers: { 'Content-Type': 'text/html' } });
+  };
+
+  it('a Stop answered by a trickling 200 page that is not a receipt is reported as unconfirmed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session, warnings } = makeSession(mac);
+      await session.start();
+      const real = mac.fetch;
+      session.fetchImpl = async (url, init = {}) => (new URL(url).pathname === STOP ? trickle(200) : real(url, init));
+      const stopping = session.stop();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warnings.some(w => /may still be recording/.test(w))).toBe(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a trickling proxy error on a poll does not stop the next poll', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session } = makeSession(mac);
+      await session.start();
+      const real = mac.fetch;
+      let first = true;
+      session.fetchImpl = async (url, init = {}) => {
+        if (new URL(url).pathname.endsWith('/snapshot') && first) { first = false; return trickle(502); }
+        return real(url, init);
+      };
+      await session._pollOnce();
+      const before = mac.log.filter(e => e.path.endsWith('/snapshot')).length;
+      await session._pollOnce();
+      expect(mac.log.filter(e => e.path.endsWith('/snapshot')).length).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an ordinary Stop that names the person as the cause warns of nothing', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    replyFor(mac, (m, path) => m === 'POST' && path === STOP, real => real.json().then(body => json({ ...body, endedReason: 'stopped_by_client' }, real.status)));
+    await session.stop();
+    expect(warnings).toHaveLength(0);
+    expect(session.state).toBe('stopped');
+  });
+
+  it('after a 410 at Stop, a refused archive request does not say the Mac may have it', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    replyFor(mac, (m, path) => m === 'POST' && path === STOP, () => json({ ok: false, error: 'capture_unknown', isRecording: false }, 410));
+    replyFor(mac, (m, path) => m === 'GET' && path.endsWith('/audio'), () => json({ ok: false, error: 'unauthorized' }, 401));
+    await session.stop();
+    expect(warnings.at(-1)).toMatch(/no longer has part/);
+  });
+
   // Round 28.
   it('a Stop answered by a trickling proxy error is reported as unconfirmed within the deadline', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1724,7 +1795,8 @@ describe('TalkMap live capture protocol', () => {
     mac.stopActiveLocally();
     replyFor(mac, (m, path) => path.endsWith('/snapshot'), real => real.json().then(body => json({ ...body, endedReason: 'device_disconnected' }, real.status)));
     await session._pollOnce();
-    expect(warnings.at(-1)).toMatch(/on its own \(device_disconnected\)/);
+    expect(warnings.at(-1)).toMatch(/it reports: device_disconnected/);
+    expect(warnings.at(-1)).not.toMatch(/another page/);
   });
 
   // Round 27.

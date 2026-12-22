@@ -1,3 +1,13 @@
+## 2026-12-22 · #344 fixes for the Codex review of 5ad77c9d (round 29)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 5ad77c9d682a083752f91f99b0dbce92c3b0cb08 · packet sha256 1f883f59959b219132d5f15b47d95f8c93eb4009bb46785b575426afdadbff5c · verdict FINDINGS · 2026-12-22
+Fixes: a snapshot or Stop receipt must be a JSON 200/410 (any other reply is dropped at once) and
+a Stop may take 180 s in all before it counts as unanswered; polls drop non-receipts too, so a
+trickling proxy error cannot block polling; endedReason values are listed in the contract and
+only automatic ones (archive_full, device_lost) are announced at Stop, unknown ones neutrally; a
+410 outranks a later refusal in the archive warning; a refusal on the shared recovery Stop is kept
+whichever attempt sent it (by inspection, no test). 4 new tests, each failing on 5ad77c9d.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 660c9a3e (round 28)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 1) · head 660c9a3e529032fc0c1767f7d46707a754a477e9 · packet sha256 7d99bd225844ab85303c3502158715eaedf315cc7ceaf56a580b5ec6388b48a7 · verdict FINDINGS · 2026-12-22

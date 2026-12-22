@@ -26,6 +26,9 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_MS = 750;
 // Without one good snapshot for this long, the page says it can no longer confirm recording.
 const POLL_STALE_MS = 30_000;
+// A Stop receipt (a long conversation's final snapshot) may take this long in all, then it counts
+// as unanswered and the person is told the Mac may still be recording.
+const STOP_MAX_MS = 180_000;
 const AUDIO_TIMEOUT_MS = 60_000;
 const MAX_SLICE_ATTEMPTS = 2;
 const REPLACE_SLACK_MS = 250;
@@ -55,13 +58,17 @@ const POLL_STALE_MESSAGE = 'TalkMap has not answered for 30 seconds, so this pag
 const ARCHIVE_FULL_MESSAGE = 'TalkMap\'s recording reached its size limit, so it stopped recording on its own. Press Stop to save what was captured.';
 const CAPTURE_GONE_MESSAGE = 'TalkMap no longer has this conversation: it stopped recording and the Mac has since removed it. Only what this page already holds can be saved.';
 // Why TalkMap stopped on its own, when it says; otherwise it was stopped on the Mac or elsewhere.
+const PERSON_ENDINGS = new Set(['stopped_by_client', 'stopped_on_mac']);
 const endedMessage = reason => {
   if (reason === 'archive_full') return ARCHIVE_FULL_MESSAGE;
-  if (typeof reason === 'string' && reason && reason !== 'stopped_on_mac') {
-    return `TalkMap stopped recording on its own (${reason.slice(0, 80)}). Press Stop to save what was captured.`;
+  if (reason === 'device_lost') return 'TalkMap stopped recording because an audio device went away. Press Stop to save what was captured.';
+  if (typeof reason === 'string' && reason && !PERSON_ENDINGS.has(reason)) {
+    return `TalkMap is no longer recording this conversation (it reports: ${reason.slice(0, 80)}). Press Stop to save what was captured.`;
   }
   return ENDED_ELSEWHERE_MESSAGE;
 };
+// Endings the person did not choose, said once at Stop.
+const AUTOMATIC_ENDINGS = new Set(['archive_full', 'device_lost']);
 const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
 // Live capture routes (capture_id_v1). They are new paths on purpose: a TalkMap that predates the
 // protocol answers 404 instead of running an unscoped start or stop.
@@ -190,7 +197,7 @@ function requireBridgeOrigin(url, options) {
  * `read(res)` to consume it inside the guard. Without `read`, only the headers are guarded,
  * so callers that read a body must pass it. A stalled body rejects with code 'aborted'.
  */
-async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIMEOUT_MS, signal, read } = {}) {
+async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIMEOUT_MS, maxMs = Infinity, signal, read } = {}) {
   const controller = new AbortController();
   let rejectAborted;
   const aborted = new Promise((_, reject) => { rejectAborted = reject; });
@@ -206,6 +213,8 @@ async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIME
   let timer;
   const arm = () => { globalThis.clearTimeout(timer); timer = globalThis.setTimeout(abort, timeoutMs); };
   arm();
+  // However steadily a reply arrives, it never takes longer than maxMs in all.
+  const cap = Number.isFinite(maxMs) ? globalThis.setTimeout(abort, maxMs) : null;
   try {
     const res = await Promise.race([fetchImpl(url, {
       cache: 'no-store',
@@ -216,6 +225,7 @@ async function fetchWithTimeout(fetchImpl, url, init, { timeoutMs = REQUEST_TIME
     return read ? await Promise.race([read(res, arm), aborted]) : res;
   } finally {
     globalThis.clearTimeout(timer);
+    if (cap !== null) globalThis.clearTimeout(cap);
     signal?.removeEventListener?.('abort', abort);
   }
 }
@@ -249,14 +259,16 @@ const readAnyJson = async (res, progress) => {
   return { res, data: await bodyJson(res, progress) };
 };
 // A refused token needs no body: the status alone says so, even if the body never arrives.
-const readPollReply = readAnyJson;
-// Only a 200 or a 410 can confirm a Stop; any other reply is dropped at once, so a trickling
-// proxy error never keeps the deadline alive while the Mac may still be recording.
-const readStopReply = (res, progress) => {
-  if (res.status === 200 || res.status === 410) return readAnyJson(res, progress);
+// Only a JSON 200 or 410 can be a snapshot or a Stop receipt; any other reply (a proxy's error or
+// login page) is dropped at once, so it never keeps a deadline alive while the Mac records.
+const isJson = res => /json/i.test(res.headers?.get?.('content-type') || '');
+const readReceipt = (res, progress) => {
+  if ((res.status === 200 || res.status === 410) && isJson(res)) return readAnyJson(res, progress);
   discard(res);
   return Promise.resolve({ res, data: null });
-}; // a refused token is read from the status alone
+};
+const readPollReply = readReceipt;
+const readStopReply = readReceipt; // a refused token is read from the status alone
 // A body nobody reads is cancelled, so a refused reply that stalls never holds a connection.
 const discard = res => { try { res.body?.cancel?.()?.catch?.(() => {}); } catch { /* already closed */ } };
 const readBlob = async res => {
@@ -1025,7 +1037,7 @@ export class TalkMapLocalLiveSession {
       method: 'POST',
       headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
-    }, { timeoutMs: REQUEST_TIMEOUT_MS, read });
+    }, { timeoutMs: REQUEST_TIMEOUT_MS, maxMs: path === 'stop' ? STOP_MAX_MS : Infinity, read });
     this._noteRefusal(reply.res, generation);
     return reply;
   }
@@ -1161,7 +1173,7 @@ export class TalkMapLocalLiveSession {
         this.missingAudioParts.push(part);
         this.onFailure?.({
           recoverable: true,
-          message: this.tokenRefused
+          message: this.captureGone !== captureId && this.tokenRefused
             ? `TalkMap refused this page's bridge token, so the audio for part ${part} could not be downloaded. The Mac may still have it: pair again in Settings and look for it in the TalkMap library.`
             : this.captureGone === captureId
               ? `TalkMap no longer has part ${part}, so its audio could not be saved. The recording on this page is incomplete.`
@@ -1603,6 +1615,8 @@ export class TalkMapLocalLiveSession {
       let started;
       try {
         const { res, data } = await this._post('stop', pending, readStopReply);
+        // This request speaks for the capture still unresolved here, whichever attempt sent it.
+        if (res?.status === 401 || res?.status === 403) this.tokenRefused = true;
         if (pending.sessionId) {
           off = TalkMapLocalLiveSession._sessionOff(res, data, pending.sessionId);
         } else {
@@ -1667,7 +1681,7 @@ export class TalkMapLocalLiveSession {
     // Either way, slices not yet labelled (for example after a capture ended elsewhere) are queued.
     // Words that cannot be shown never stop the recording from being saved.
     // An ending the person did not choose is said once, before the archive is saved.
-    if (res.status === 200 && typeof data.endedReason === 'string' && data.endedReason && data.endedReason !== 'stopped_on_mac' && !this.endedElsewhere) {
+    if (res.status === 200 && AUTOMATIC_ENDINGS.has(data.endedReason) && !this.endedElsewhere) {
       this.onFailure?.({ recoverable: true, message: endedMessage(data.endedReason).replace(/ Press Stop to save what was captured\.$/, ' What was captured is being saved.') });
     }
     if (res.status === 410) this.captureGone = captureId;
