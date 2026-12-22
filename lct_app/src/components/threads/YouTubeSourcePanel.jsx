@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import PanelResizeHandle from "../PanelResizeHandle";
 import SourceSpeakerEditor from "./SourceSpeakerEditor";
+import CitedBy, { useOpenCitations } from "./CitedBy";
 import { readingCopy } from "../../services/mapSpeakers";
 import { mediaOffsetLabel } from "../../services/mediaSeek";
 import { recordSourceLoadTiming } from "../../services/sourceLoadTiming";
@@ -36,7 +37,8 @@ function loadPlayerApi(signal) {
   });
 }
 
-export default function YouTubeSourcePanel({ bundle, node, nodes, compact = false, onRenameSpeaker, namesStayInView = false, seekRequest, onSeekHandled, onNavigatePassage, recordTimings = true, onClose }) {
+export default function YouTubeSourcePanel({ bundle, node, nodes, compact = false, onRenameSpeaker, namesStayInView = false, seekRequest, onSeekHandled, onNavigatePassage, recordTimings = true, onClose, citations = null, onSelectCitation }) {
+  const [openCitations, toggleCitations] = useOpenCitations();
   const media = selectYouTubeRef(bundle);
   const videoId = media?.video_id;
   const videoLabel = media?.label || "Conversation recording";
@@ -249,10 +251,12 @@ export default function YouTubeSourcePanel({ bundle, node, nodes, compact = fals
       {!passages.length && <p className="mt-2 text-xs text-slate-500">No timestamped transcript is available.</p>}
       {passages.length > 0 && (
         <div ref={passageList} data-viewer-scroll="source-passages" aria-label="Source passages" tabIndex={0} onWheel={()=>{followPlayback.current=false;}} onTouchMove={()=>{followPlayback.current=false;}} onKeyDown={e=>{if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(e.key))followPlayback.current=false;}} className={`mt-1 space-y-1 overflow-y-auto ${compact ? "max-h-[35dvh]" : "max-h-[48dvh]"}`}>
-          {passages.map((u) => <button key={u.id} type="button" data-node-source={selectedPassageIds.has(u.id) ? "true" : undefined} aria-current={playbackPassage?.id === u.id ? "true" : undefined} onClick={() => seek(u.timestamp_start)} className={`block w-full rounded border-l-2 px-2 py-2 text-left text-xs leading-5 ${selectedPassageIds.has(u.id) ? "border-amber-400" : "border-transparent"} ${playbackPassage?.id === u.id ? "bg-amber-50" : "hover:bg-stone-50"}`}>
+          {passages.map((u) => <div key={u.id}><button type="button" data-node-source={selectedPassageIds.has(u.id) ? "true" : undefined} aria-current={playbackPassage?.id === u.id ? "true" : undefined} onClick={() => seek(u.timestamp_start)} className={`block w-full rounded border-l-2 px-2 py-2 text-left text-xs leading-5 ${selectedPassageIds.has(u.id) ? "border-amber-400" : "border-transparent"} ${playbackPassage?.id === u.id ? "bg-amber-50" : "hover:bg-stone-50"}`}>
             <span className="text-amber-700">{mediaOffsetLabel(u.timestamp_start)}</span>{" · "}
             {people.get(u) && <><span className="font-medium">{people.get(u)}</span>{" "}</>}{u.text}
-          </button>)}
+          </button>
+          {citations?.get(String(u.id)) && <div className="pl-2"><CitedBy cited={citations.get(String(u.id))} open={openCitations.has(String(u.id))}
+            onToggle={() => toggleCitations(String(u.id))} onSelect={onSelectCitation} /></div>}</div>)}
         </div>
       )}
       </details>
@@ -263,4 +267,4 @@ export default function YouTubeSourcePanel({ bundle, node, nodes, compact = fals
   );
 }
 
-YouTubeSourcePanel.propTypes = { bundle: PropTypes.object.isRequired, node: PropTypes.object, nodes: PropTypes.array.isRequired, compact: PropTypes.bool, onRenameSpeaker: PropTypes.func, namesStayInView: PropTypes.bool, seekRequest: PropTypes.object, onSeekHandled: PropTypes.func, onNavigatePassage: PropTypes.func, recordTimings: PropTypes.bool, onClose: PropTypes.func };
+YouTubeSourcePanel.propTypes = { bundle: PropTypes.object.isRequired, node: PropTypes.object, nodes: PropTypes.array.isRequired, compact: PropTypes.bool, onRenameSpeaker: PropTypes.func, namesStayInView: PropTypes.bool, seekRequest: PropTypes.object, onSeekHandled: PropTypes.func, onNavigatePassage: PropTypes.func, recordTimings: PropTypes.bool, onClose: PropTypes.func, citations: PropTypes.instanceOf(Map), onSelectCitation: PropTypes.func };

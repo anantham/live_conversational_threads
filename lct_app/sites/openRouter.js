@@ -81,6 +81,16 @@ export function logEvidenceMismatch(artifact, backend = 'openrouter') {
   } catch { /* Diagnostics must not change the generation result. */ }
 }
 
+// Always logged when non-zero (ADR-077): links dropped because no quote from both endpoints supported them.
+export function logUnquotedLinks(artifact, backend = 'openrouter') {
+  try {
+    const dropped = artifact?.link_evidence?.dropped;
+    if (!Number.isSafeInteger(dropped) || dropped <= 0) return;
+    console.warn(`[${backend}] dropped generated links without quotes from both endpoints`,
+      { code: 'unquoted_links', dropped, kept: artifact.link_evidence.kept });
+  } catch { /* Diagnostics must not change the generation result. */ }
+}
+
 async function logProviderRefusal(env, response, signal, backend) {
   if (env.LCT_OPENROUTER_DEBUG !== 'true') return;
   let providerStatus = 'unknown';
@@ -528,9 +538,11 @@ function extractResponseUsage(completion, anthropic) {
             ...(anthropic && anthropicRequestId(response) ? { requestId: anthropicRequestId(response) } : {}) });
           return { factCheck: parsed.factCheck, backend: policy.backend, model: body.model, usage: extractResponseUsage(completion, anthropic) };
         }
-        const { bundle, referenceRepair, coverage, boundaryNotes, stubTopicIds, glossary } = parsed;
+        const { bundle, referenceRepair, coverage, boundaryNotes, stubTopicIds, glossary, linkEvidence } = parsed;
         logProviderCall(env, { ...call, outcome: 'accepted', durationMs: Date.now() - callStarted, ...usageOf(completion, anthropic),
           nodes: bundle.graph_data.length, coveredTurns: bundle.coverage?.covered_turns, totalTurns: bundle.coverage?.total_turns,
+          // ADR-077: links the model wrote without quotes from both endpoints were dropped (counts only).
+          ...(linkEvidence ? { linksKept: linkEvidence.kept, linksDroppedUnquoted: linkEvidence.dropped } : {}),
           ...(coverage ? { chunks: coverage.chunks, uncoveredTurns: coverage.uncoveredTurns, gapRuns: coverage.gapRuns,
             overlapTurns: coverage.overlapTurns } : {}),
           ...(anthropic && anthropicRequestId(response) ? { requestId: anthropicRequestId(response) } : {}) });
@@ -593,6 +605,7 @@ function extractResponseUsage(completion, anthropic) {
     }
     logReferenceRepair(repair, backend);
     logEvidenceMismatch(artifact, backend);
+    logUnquotedLinks(artifact, backend);
     return { request_id: id, artifact, model, attempts: attempts.map(publicAttempt), ...(ordered ? { backend } : {}), ...(repair ? { reference_repair: repair } : {}),
       ...(usage ? { usage } : {}),
       ...(context?.task ? { task: context.task } : {}),

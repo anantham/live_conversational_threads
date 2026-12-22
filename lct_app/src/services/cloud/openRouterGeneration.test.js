@@ -35,7 +35,9 @@ const generatedGraph = () => ({
     node('arc', 5, ['theme'], []),
   ],
   edges: [{ id: 'edge-1', from_node_id: 'moment-a', to_node_id: 'moment-b',
-    relation_type: 'responds_to', edge_kind: 'semantic', explanation: 'A reply.', relation_text: '' }],
+    relation_type: 'responds_to', edge_kind: 'semantic', explanation: 'A reply.', relation_text: '',
+    evidence: [{ endpoint: 'from', utterance_id: 'utterance-0001', quote: 'careful idea' },
+      { endpoint: 'to', utterance_id: 'utterance-0002', quote: 'A response.' }] }],
   conversation_threads: [{ id: 'path-1', title: 'Idea and response',
     steps: [
       { moment_id: 'moment-a', evidence_utterance_ids: ['utterance-0001'] },
@@ -205,7 +207,10 @@ describe('pure OpenRouter recording generation contract', () => {
     expect(opened).toEqual(bundle);
     expect(JSON.parse(json)).toEqual(bundle);
     expect(opened.graph_data.map((item) => item.semantic_level)).toEqual([1, 1, 2, 3, 4, 5]);
-    expect(opened.edges).toEqual(graph.edges);
+    // The wire evidence ({endpoint, utterance_id, quote}) is stored in its resolved form.
+    expect(opened.edges).toEqual([{ ...graph.edges[0], evidence: [
+      { node_id: 'moment-a', utterance_id: 'utterance-0001', quote: 'careful idea', start: 2, end: 14 },
+      { node_id: 'moment-b', utterance_id: 'utterance-0002', quote: 'A response.', start: 1, end: 12 }] }]);
     expect(opened.conversation_threads).toEqual(graph.conversation_threads);
     expect(opened.full_transcript).toBe('A careful idea. A response.');
     expect(opened.argument_topology.status).toBe('not_run');
