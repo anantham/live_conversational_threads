@@ -1040,7 +1040,8 @@ export class TalkMapLocalLiveSession {
       method: 'GET',
       headers: bridgeHeaders(this.token),
     }, { timeoutMs, signal, read: streamed ? readBlobWithProgress : readBlob });
-    this._noteRefusal(res);
+    // The archive's refusal is what its warning explains; a slice reply says nothing about it.
+    if (path === 'audio') this._noteRefusal(res);
     if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) return null;
     // Cancel does not wait for the header read either; its late result is ignored.
     const info = await untilAborted(wholeWavInfo(blob), signal, REQUEST_TIMEOUT_MS);
@@ -1395,7 +1396,9 @@ export class TalkMapLocalLiveSession {
         method: 'POST',
         headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ mode: this.mode, operationId }),
-      }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readAnyJson }));
+        // A Start reply is small: its whole body must arrive within the deadline (progress does not
+        // extend it), so an uncertain Start is reconciled and reported in bounded time.
+      }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: res => readAnyJson(res) }));
       this._noteRefusal(res, generation);
     } catch {
       res = null;

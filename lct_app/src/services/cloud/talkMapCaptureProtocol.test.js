@@ -1678,6 +1678,35 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 27.
+  it('a Start reply that keeps trickling in is still reconciled within the request deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mac = new FakeMac();
+      const { session, stages } = makeSession(mac);
+      const real = mac.fetch;
+      session.fetchImpl = async (url, init = {}) => {
+        const res = await real(url, init);
+        if (new URL(url).pathname !== START) return res;
+        let n = 0;
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            if (n++ > 50) { controller.close(); return; }
+            controller.enqueue(new TextEncoder().encode(' '));
+          },
+        }), { status: 502 });
+      };
+      const starting = session.start().catch(() => {});
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(stages.some(st => /did not confirm|making sure|uncertain|may be recording/i.test(st.message || '')) || session.state !== 'connecting').toBe(true);
+      await vi.advanceTimersByTimeAsync(200_000);
+      await starting;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Round 26.
   it('a poll still downloading after 30 s does not hide that recording cannot be confirmed', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

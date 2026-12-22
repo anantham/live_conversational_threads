@@ -1,3 +1,12 @@
+## 2026-12-22 · #344 fixes for the Codex review of 26169ccb (round 27)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head 26169ccbc15307e9be23fe84d42137a80c122c8d · packet sha256 ac4205d1f8418ef2de992faf06a7a0b843d8a73e99ed544469826675e0fe1feb · verdict FINDINGS · 2026-12-22
+Fixes: the /start reply must arrive whole within the request deadline (a trickling proxy error
+no longer delays reconciliation indefinitely); only the archive download records an archive
+refusal. 1 new test, failing on 26169ccb. Left open (minor): library recovery not guaranteed by
+the contract; Stop after a 410 still retries; device loss blamed on another Stop; repeated stale
+warnings under continuously slow polls.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 0ad0b552 (round 26)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head 0ad0b5529fece8a31b850e718a65b65b6c984cca · packet sha256 06fbe559c76ddad54bd78d032a6bd8a5df3bb88fc765b514f1d908fd8fcd4831 · verdict FINDINGS · 2026-12-22
