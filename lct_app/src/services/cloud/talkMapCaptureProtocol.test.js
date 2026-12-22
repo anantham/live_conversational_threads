@@ -1678,6 +1678,41 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 25.
+  it('polls that keep failing for 30 s warn once that recording cannot be confirmed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const mac = new FakeMac();
+      const { session, warnings } = makeSession(mac);
+      await session.start();
+      replyFor(mac, (m, path) => m === 'GET' && path.endsWith('/snapshot'), () => json({ ok: false, error: 'busy' }, 503));
+      await session._pollOnce();
+      expect(warnings.some(w => /cannot confirm/.test(w))).toBe(false);
+      vi.setSystemTime(Date.now() + 31_000);
+      await session._pollOnce();
+      await session._pollOnce();
+      expect(warnings.filter(w => /cannot confirm/.test(w))).toHaveLength(1);
+      expect(session.captureId).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a capture TalkMap ended because the archive filled is explained, and Stop saves it', async () => {
+    const mac = new FakeMac();
+    const { session, warnings, audios } = makeSession(mac);
+    await session.start();
+    mac.stopActiveLocally();
+    replyFor(mac, (m, path) => path.endsWith('/snapshot') || (m === 'POST' && path === STOP), real => {
+      return real.json().then(body => json({ ...body, ok: true, endedReason: 'archive_full' }, real.status));
+    });
+    await session._pollOnce();
+    expect(warnings.at(-1)).toMatch(/size limit/);
+    await session.stop();
+    expect(session.state).toBe('stopped');
+    expect(audios.at(-1)?.complete).toBe(true);
+  });
+
   // Round 24.
   it('a Stop refused after a terminal poll says to pair again, and still that capture is off', async () => {
     const mac = new FakeMac();

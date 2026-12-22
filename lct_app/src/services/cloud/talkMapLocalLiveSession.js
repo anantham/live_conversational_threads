@@ -24,6 +24,8 @@ export { LOCAL_TALKMAP_BRIDGE_URL };
 const PROBE_TIMEOUT_MS = 2500;
 const REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_MS = 750;
+// Without one good snapshot for this long, the page says it can no longer confirm recording.
+const POLL_STALE_MS = 30_000;
 const AUDIO_TIMEOUT_MS = 60_000;
 const MAX_SLICE_ATTEMPTS = 2;
 const REPLACE_SLACK_MS = 250;
@@ -49,6 +51,8 @@ const CANCEL_PENDING_MESSAGE = 'Cancelled here. Waiting for the Mac to confirm c
 const STOP_REFUSED_NOTE = 'TalkMap refused this page\'s bridge token: pair again in Settings, then press Stop.';
 const POLL_REFUSED_MESSAGE = 'TalkMap refused this page\'s access token, so it can no longer check whether this conversation is still recording. Reconnect TalkMap, then press Stop to save it.';
 const EARLIER_START_MESSAGE = 'TalkMap may still be recording from an earlier start on this page. Stop capture on the Mac, then try again.';
+const POLL_STALE_MESSAGE = 'TalkMap has not answered for 30 seconds, so this page cannot confirm the conversation is still recording. It keeps trying; press Stop to save what was captured.';
+const ARCHIVE_FULL_MESSAGE = 'TalkMap\'s recording reached its size limit, so it stopped recording on its own. Press Stop to save what was captured.';
 const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
 // Live capture routes (capture_id_v1). They are new paths on purpose: a TalkMap that predates the
 // protocol answers 404 instead of running an unscoped start or stop.
@@ -1000,22 +1004,24 @@ export class TalkMapLocalLiveSession {
   }
 
   async _post(path, body, read = readAnyJson) {
+    const generation = this.generation;
     const reply = await fetchWithTimeout(this.fetchImpl, `${this.url}${CAPTURE_BASE}/${path}`, {
       method: 'POST',
       headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     }, { timeoutMs: REQUEST_TIMEOUT_MS, read });
-    this._noteRefusal(reply.res);
+    this._noteRefusal(reply.res, generation);
     return reply;
   }
 
   // Remembers whether TalkMap last refused this page's token, so an "it may still be recording"
   // warning also says what to do about it.
-  _noteRefusal(res) {
+  _noteRefusal(res, generation = this.generation) {
     if (!res) return;
-    // Only an accepted request clears a refusal; a proxy error says nothing about the token.
+    // Only an accepted request clears a refusal (a proxy error says nothing about the token), and
+    // only one sent in the current attempt: an older reply may predate the refusal.
     if (res.status === 401 || res.status === 403) this.tokenRefused = true;
-    else if (res.ok) this.tokenRefused = false;
+    else if (res.ok && generation === this.generation) this.tokenRefused = false;
   }
 
   _uncertain(message) {
@@ -1193,7 +1199,9 @@ export class TalkMapLocalLiveSession {
         return;
       }
       this.pollRefused = false;
-      if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) return;
+      if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) { this._pollMissed(); return; }
+      this.lastGoodPollAt = Date.now();
+      this.pollStaleWarned = false;
       // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
       // Once the Mac sends revisions (from the accepted Start on), every snapshot must carry one.
       // A matching terminal reply retires audio work even when its words cannot be shown.
@@ -1207,7 +1215,8 @@ export class TalkMapLocalLiveSession {
         this.confirmedOff.add(captureId); // a stopped or unknown capture never records again
         this._suspendJobs();
         this._clearPoll();
-        this.onFailure?.({ recoverable: true, message: ENDED_ELSEWHERE_MESSAGE });
+        const reason = !gone && snap.endedReason === 'archive_full' ? ARCHIVE_FULL_MESSAGE : ENDED_ELSEWHERE_MESSAGE;
+        this.onFailure?.({ recoverable: true, message: reason });
         if (!gone && this._fresh(snap)) this._applySnapshot(snap, { schedule: false });
         return;
       }
@@ -1215,9 +1224,18 @@ export class TalkMapLocalLiveSession {
       if (snap.error) this.onFailure?.({ recoverable: true, message: `TalkMap: ${snap.error}` });
     } catch {
       // Transient poll error; keep session alive until Stop or next poll.
+      if (epoch === this.pollEpoch && this.captureId === captureId) this._pollMissed();
     } finally {
       if (this.pollInFlight === poll) this.pollInFlight = null;
     }
+  }
+
+  // A poll that brought no usable snapshot. Brief gaps are normal; a long one is reported once.
+  _pollMissed() {
+    if (this.state !== 'recording' || this.pollStaleWarned) return;
+    if (Date.now() - (this.lastGoodPollAt || 0) < POLL_STALE_MS) return;
+    this.pollStaleWarned = true;
+    this.onFailure?.({ recoverable: true, message: POLL_STALE_MESSAGE });
   }
 
   // Live capture needs a TalkMap that scopes every command to one capture (capture_id_v1), and
@@ -1246,6 +1264,8 @@ export class TalkMapLocalLiveSession {
   // one that was never recorded, or whose last part was stopped or cancelled.
   _resetForStart(newConversation) {
     this.pollRefused = false;
+    this.pollStaleWarned = false;
+    this.lastGoodPollAt = Date.now();
     if (newConversation) {
       Object.assign(this, {
         baseFinalTokens: [], lastFinalTokens: [], lastSignature: '', ttftMs: null, elapsedOffsetMs: 0,

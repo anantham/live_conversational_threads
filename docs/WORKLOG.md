@@ -1,3 +1,13 @@
+## 2026-12-22 · #344 fixes for the Codex review of f51213cb (round 25)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head f51213cbfc5f514586d962980ae4fc6d0bd38cd1 · packet sha256 e2ffe27294f62acae9a9e7585f1f0ec38f0fad2c363716b7ab60f0b290b46044 · verdict FINDINGS · 2026-12-22
+Fixes: archive exhaustion is a normal ending in the contract (`ok: true`, `endedReason:
+"archive_full"`) and the Site explains it instead of blaming another Stop; 30 s without a good
+snapshot warns once that recording cannot be confirmed (keeps polling, keeps the capture ID); a
+late success from an earlier attempt no longer clears a newer token refusal (fixed by
+inspection, no regression test: the sequence needs five interleaved replies). 2 new tests, each
+failing on f51213cb.
+
 ## 2026-12-22 · #344 fixes for the Codex review of 560c67c0 (round 24)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2 only; account 1 hit its usage limit) · head 560c67c007da48d488f2107c5196227660b67738 · packet sha256 ef17c1f6f8fb19aad7b49334842782bd2c79bf97098ade37f3937f9f0a8f634b · verdict FINDINGS · 2026-12-22
