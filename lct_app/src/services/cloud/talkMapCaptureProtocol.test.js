@@ -1678,6 +1678,55 @@ describe('TalkMap live capture protocol', () => {
     await session.stop();
   });
 
+  // Round 26.
+  it('a poll still downloading after 30 s does not hide that recording cannot be confirmed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const mac = new FakeMac();
+      const { session, warnings } = makeSession(mac);
+      await session.start();
+      const real = mac.fetch;
+      session.fetchImpl = async (url, init = {}) => (new URL(url).pathname.endsWith('/snapshot')
+        ? new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { status: 200 })
+        : real(url, init));
+      void session._pollOnce(); // never finishes
+      await flush();
+      vi.setSystemTime(Date.now() + 31_000);
+      await session._pollOnce(); // skipped: one is in flight
+      expect(warnings.filter(w => /cannot confirm/.test(w))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a capture TalkMap no longer has (410) is not blamed on another Stop', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    mac.media.delete(session.captureId);
+    mac.active = null;
+    await session._pollOnce();
+    expect(warnings.at(-1)).toMatch(/no longer has this conversation/);
+  });
+
+  it('a Pause the Mac confirmed says so while its part downloads', async () => {
+    const mac = new FakeMac();
+    const { session, stages } = makeSession(mac);
+    await session.start();
+    await session.pause();
+    expect(stages.some(st => st.stage === 'finalizing' && /stopped recording/.test(st.message || ''))).toBe(true);
+    expect(session.state).toBe('paused');
+  });
+
+  it('a refused archive download says how to recover the recording', async () => {
+    const mac = new FakeMac();
+    const { session, warnings } = makeSession(mac);
+    await session.start();
+    replyFor(mac, (m, path) => m === 'GET' && path.endsWith('/audio'), () => json({ ok: false, error: 'unauthorized' }, 401));
+    await session.stop();
+    expect(warnings.some(w => /pair again/.test(w) && /library/.test(w))).toBe(true);
+  });
+
   // Round 25.
   it('polls that keep failing for 30 s warn once that recording cannot be confirmed', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

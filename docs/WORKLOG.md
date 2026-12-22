@@ -1,3 +1,14 @@
+## 2026-12-22 · #344 fixes for the Codex review of 0ad0b552 (round 26)
+
+Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head 0ad0b5529fece8a31b850e718a65b65b6c984cca · packet sha256 06fbe559c76ddad54bd78d032a6bd8a5df3bb88fc765b514f1d908fd8fcd4831 · verdict FINDINGS · 2026-12-22
+Fixes: the stale-poll check also runs while a poll is still downloading, a snapshot counts from
+when it was asked, and the clock starts when the Mac accepts the capture; refusal notes carry
+the generation that sent the request; Pause says "stopped recording, saving this part" while it
+downloads; a refused archive download says to pair again and open it from the TalkMap library;
+a 410 says the Mac no longer has the conversation. Contract: every kept capture that ended for
+any reason answers ok:true with endedReason; ok:false only for a refused or failed request.
+4 new tests, each failing on 0ad0b552.
+
 ## 2026-12-22 · #344 fixes for the Codex review of f51213cb (round 25)
 
 Review: openai/gpt-6.3-astra via codex-cli 0.178.0 (account 2; account 1 at its usage limit) · head f51213cbfc5f514586d962980ae4fc6d0bd38cd1 · packet sha256 e2ffe27294f62acae9a9e7585f1f0ec38f0fad2c363716b7ab60f0b290b46044 · verdict FINDINGS · 2026-12-22

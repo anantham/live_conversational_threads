@@ -53,6 +53,7 @@ const POLL_REFUSED_MESSAGE = 'TalkMap refused this page\'s access token, so it c
 const EARLIER_START_MESSAGE = 'TalkMap may still be recording from an earlier start on this page. Stop capture on the Mac, then try again.';
 const POLL_STALE_MESSAGE = 'TalkMap has not answered for 30 seconds, so this page cannot confirm the conversation is still recording. It keeps trying; press Stop to save what was captured.';
 const ARCHIVE_FULL_MESSAGE = 'TalkMap\'s recording reached its size limit, so it stopped recording on its own. Press Stop to save what was captured.';
+const CAPTURE_GONE_MESSAGE = 'TalkMap no longer has this conversation: it stopped recording and the Mac has since removed it. Only what this page already holds can be saved.';
 const ENDED_ELSEWHERE_MESSAGE = 'TalkMap is no longer recording this conversation (it was stopped on the Mac or by another page). Press Stop to save what was captured.';
 // Live capture routes (capture_id_v1). They are new paths on purpose: a TalkMap that predates the
 // protocol answers 404 instead of running an unscoped start or stop.
@@ -1039,6 +1040,7 @@ export class TalkMapLocalLiveSession {
       method: 'GET',
       headers: bridgeHeaders(this.token),
     }, { timeoutMs, signal, read: streamed ? readBlobWithProgress : readBlob });
+    this._noteRefusal(res);
     if (res.status !== 200 || res.headers?.get?.(CAPTURE_HEADER) !== captureId) return null;
     // Cancel does not wait for the header read either; its late result is ignored.
     const info = await untilAborted(wholeWavInfo(blob), signal, REQUEST_TIMEOUT_MS);
@@ -1142,7 +1144,9 @@ export class TalkMapLocalLiveSession {
         this.missingAudioParts.push(part);
         this.onFailure?.({
           recoverable: true,
-          message: `TalkMap did not return the audio for part ${part}. The recording on this page is incomplete; the Mac may still have it.`,
+          message: this.tokenRefused
+            ? `TalkMap refused this page's bridge token, so the audio for part ${part} could not be downloaded. The Mac still has it: pair again in Settings and open it from the TalkMap library.`
+            : `TalkMap did not return the audio for part ${part}. The recording on this page is incomplete; the Mac may still have it.`,
         });
       } else {
         const mimeType = 'audio/wav';
@@ -1177,10 +1181,12 @@ export class TalkMapLocalLiveSession {
 
   async _pollOnce() {
     // One poll at a time, so replies arrive in the order the Mac produced them.
-    if (this.pollInFlight || this.state !== 'recording' || !this.url || !this.captureId || this.stopPending || this.stopUnconfirmed || this.endedElsewhere) return;
+    if (this.pollInFlight) { this._pollMissed(); return; } // a poll still downloading proves nothing
+    if (this.state !== 'recording' || !this.url || !this.captureId || this.stopPending || this.stopUnconfirmed || this.endedElsewhere) return;
     const captureId = this.captureId;
     const epoch = this.pollEpoch;
     const seq = ++this.pollSeq;
+    const askedAt = Date.now();
     const poll = new AbortController();
     this.pollInFlight = poll;
     try {
@@ -1200,7 +1206,8 @@ export class TalkMapLocalLiveSession {
       }
       this.pollRefused = false;
       if (!gone && (!res.ok || !isObject(snap) || snap.sessionId !== captureId)) { this._pollMissed(); return; }
-      this.lastGoodPollAt = Date.now();
+      // The snapshot describes the Mac when it was asked, not when the reply finished arriving.
+      this.lastGoodPollAt = Math.max(this.lastGoodPollAt || 0, askedAt);
       this.pollStaleWarned = false;
       // A snapshot older than one already shown (by the Mac's revision, when it sends one) is skipped.
       // Once the Mac sends revisions (from the accepted Start on), every snapshot must carry one.
@@ -1215,7 +1222,7 @@ export class TalkMapLocalLiveSession {
         this.confirmedOff.add(captureId); // a stopped or unknown capture never records again
         this._suspendJobs();
         this._clearPoll();
-        const reason = !gone && snap.endedReason === 'archive_full' ? ARCHIVE_FULL_MESSAGE : ENDED_ELSEWHERE_MESSAGE;
+        const reason = gone ? CAPTURE_GONE_MESSAGE : snap.endedReason === 'archive_full' ? ARCHIVE_FULL_MESSAGE : ENDED_ELSEWHERE_MESSAGE;
         this.onFailure?.({ recoverable: true, message: reason });
         if (!gone && this._fresh(snap)) this._applySnapshot(snap, { schedule: false });
         return;
@@ -1232,7 +1239,7 @@ export class TalkMapLocalLiveSession {
 
   // A poll that brought no usable snapshot. Brief gaps are normal; a long one is reported once.
   _pollMissed() {
-    if (this.state !== 'recording' || this.pollStaleWarned) return;
+    if (this.state !== 'recording' || this.stopPending || this.endedElsewhere || this.pollStaleWarned) return;
     if (Date.now() - (this.lastGoodPollAt || 0) < POLL_STALE_MS) return;
     this.pollStaleWarned = true;
     this.onFailure?.({ recoverable: true, message: POLL_STALE_MESSAGE });
@@ -1389,7 +1396,7 @@ export class TalkMapLocalLiveSession {
         headers: bridgeHeaders(this.token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ mode: this.mode, operationId }),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, signal: controller.signal, read: readAnyJson }));
-      this._noteRefusal(res);
+      this._noteRefusal(res, generation);
     } catch {
       res = null;
     } finally {
@@ -1424,6 +1431,8 @@ export class TalkMapLocalLiveSession {
     // Part numbers count recorded parts only.
     this.segmentNumber += 1;
     this.recordingSince = Date.now();
+    this.lastGoodPollAt = this.recordingSince; // the Mac just said it is recording
+    this.pollStaleWarned = false;
     this._emitStage(
       'recording',
       this.mode === 'meeting'
@@ -1447,7 +1456,7 @@ export class TalkMapLocalLiveSession {
         method: 'GET',
         headers: bridgeHeaders(this.token),
       }, { timeoutMs: REQUEST_TIMEOUT_MS, read: readJson }));
-      this._noteRefusal(res);
+      this._noteRefusal(res, generation);
     } catch {
       op = null;
     }
@@ -1656,6 +1665,7 @@ export class TalkMapLocalLiveSession {
     let publishArchive = null;
     try {
       if (!await this._stopBridge(generation)) return;
+      this._emitStage('finalizing', 'TalkMap stopped recording. Saving this part…');
       // A paused part is published at once (incomplete); if Stop was pressed meanwhile, the
       // complete archive waits for diarization so Cancel can still discard it.
       publishArchive = await this._fetchAndEmitSessionAudio(false, { publish: false });
