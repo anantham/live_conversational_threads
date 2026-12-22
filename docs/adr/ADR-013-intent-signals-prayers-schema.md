@@ -375,15 +375,28 @@ immutable evidence) and decides where the panel runs now.
 - Worker: `GET /api/cloud/owner` → `{owner: true|false}`, true only when `LCT_MEETINGS_OWNER` is
   configured and equals the verified identity (`provider:id`). No identifier is returned.
 - Site page `/intent-signals` (Sites builds only; linked from Settings for the owner only): a
-  non-owner sees a closed page and nothing is sent to the backend. The owner pastes the backend
-  token once; it is stored with the existing encrypted browser credential store, bound to the
+  non-owner sees a closed page and nothing is sent to the backend; a failed check says so and
+  offers a retry rather than posing as a refusal. Ownership is re-checked when the tab regains
+  focus and before every backend request; a lost check clears the token and all loaded signals.
+  The owner pastes the backend token for the visit; it is held **only in page memory**, never
+  stored (so another account in the same browser cannot inherit it), and sent only to the
   build-time backend origin `https://asus-strix-scar.tail4741ad.ts.net` (validated as an https
-  machine on the trusted tailnet, no path). It is never sent to the Worker (the provider check
-  refuses this slot). Each signal shows the quote, speaker, conversation and context on demand,
-  with **Keep** (ready) and **Let go** (abandoned) and an optional note.
+  machine on the trusted tailnet, no path; callers cannot choose another), with `credentials:
+  'omit'` and `redirect: 'error'`. Each signal shows the quote, speaker, conversation and context
+  on demand, with **Keep** (ready) and **Let go** (abandoned) and an optional note. Replies that do
+  not match the request (count, id, status, `human_reviewed`) are reported, never displayed.
+- Only the owner's own non-deleted sightings are returned; the denormalized `sighting_count`,
+  `last_sighted_at` and `salience` may include other conversations, so they are neither returned
+  nor used for ordering (newest first instead). A review locks the signal and its conversation
+  together and builds its reply before committing.
+
+**Review (2026-12-22).** OpenAI `gpt-6.3-astra` via the Codex CLI found two blockers in the
+first version (a client that accepted any origin; a persisted token any later account in the same
+browser could use) and ten other findings; all were fixed or are recorded here.
 
 **Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page
-shows. The data is protected by the backend token plus tailnet membership; the backend does not
+shows. It uses the Site's existing identity resolution (Google session cookie, or the hosting
+platform's `oai-authenticated-user-id` header, which the meetings owner gate already trusts). The data is protected by the backend token plus tailnet membership; the backend does not
 know the Site identity. Anyone holding the backend token on the tailnet could call the API
 directly, as with every other backend route today.
 

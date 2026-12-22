@@ -29,7 +29,7 @@ export default function SettingsLayout() {
   useEffect(() => {
     if (!sites) return undefined;
     let live = true;
-    readSiteOwner().then((value) => { if (live) setOwner(value); });
+    readSiteOwner().then((value) => { if (live) setOwner(value === "owner"); });
     return () => { live = false; };
   }, [sites]);
 

@@ -31,7 +31,7 @@ TOKEN = "owner-token-for-tests"
 def _signal(**overrides):
     values = dict(id=uuid.uuid4(), conversation_id=uuid.uuid4(), raw_text="Could we keep this question open?",
                   context_window="Earlier turn. Could we keep this question open? Later turn.", speaker_id="S1",
-                  source_utterance_ids=[uuid.uuid4()], status="active", emerged_at=None, sighting_count=1,
+                  source_utterance_ids=[uuid.uuid4()], status="active", emerged_at=None,
                   detection_confidence=0.8, human_reviewed=False, human_review_note=None, updated_at=None)
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -115,6 +115,7 @@ def _db_returning(row):
     db = MagicMock()
     db.execute = AsyncMock(side_effect=[result, sightings])
     db.commit = AsyncMock()
+    db.rollback = AsyncMock()
     return db
 
 
@@ -127,12 +128,30 @@ def test_review_changes_only_lifecycle_fields_and_commits(monkeypatch):
     assert (result.status, result.human_reviewed, result.human_review_note) == ("ready", True, "keep")
     assert (signal.raw_text, signal.context_window, list(signal.source_utterance_ids)) == before
     db.commit.assert_awaited_once()
-    assert "conversations.owner_id = 'usr_owner'" in _sql(db.execute.await_args_list[0].args[0])
+    sql = _sql(db.execute.await_args_list[0].args[0])
+    assert "conversations.owner_id = 'usr_owner'" in sql and "conversations.deleted_at IS NULL" in sql
+    assert "FOR UPDATE OF conversations, intent_signals" in sql
 
 
 def test_review_refuses_formalized_and_unknown_signals():
+    formalized = _signal(status="formalized")
+    db = _db_returning((formalized, None))
     with pytest.raises(api.ReviewConflict):
-        asyncio.run(api.review_signal(_db_returning((_signal(status="formalized"), None)), uuid.uuid4(),
-                                      api.Review(status="abandoned"), False))
+        asyncio.run(api.review_signal(db, uuid.uuid4(), api.Review(status="abandoned"), False))
+    assert formalized.status == "formalized" and not formalized.human_reviewed
+    db.commit.assert_not_awaited()
+    db = _db_returning(None)
     with pytest.raises(api.SignalNotFound):
-        asyncio.run(api.review_signal(_db_returning(None), uuid.uuid4(), api.Review(status="ready"), False))
+        asyncio.run(api.review_signal(db, uuid.uuid4(), api.Review(status="ready"), False))
+    db.commit.assert_not_awaited()
+
+
+def test_a_failure_while_building_the_reply_commits_nothing(monkeypatch):
+    signal = _signal()
+    db = _db_returning((signal, None))
+    found = MagicMock()
+    found.first.return_value = (signal, None)
+    db.execute = AsyncMock(side_effect=[found, RuntimeError("sightings read failed")])
+    with pytest.raises(RuntimeError):
+        asyncio.run(api.review_signal(db, signal.id, api.Review(status="ready"), False))
+    db.commit.assert_not_awaited()

@@ -1,12 +1,14 @@
 // Test intent: lct_app/tests/intent/intent-signals-review.md (ADR-013 amendment 2026-12-22).
 // The owner's browser reads and reviews intent signals directly from the owner's LCT backend on
-// the tailnet. The Site Worker never sees the token or the signals.
+// the tailnet. The Site Worker never sees the token or the signals, and the token is only ever
+// sent to the one build-time backend origin (no caller can choose another).
 import { LCT_BACKEND_ORIGIN } from './tailnetEndpoint.js';
 
 export const REVIEW_FILTERS = Object.freeze({
   open: 'active,accumulating,ready', ready: 'ready', abandoned: 'abandoned', all: 'all',
 });
 const STATUSES = new Set(['active', 'accumulating', 'ready', 'formalized', 'abandoned']);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_NOTE = 2000;
 const TIMEOUT_MS = 15000;
 
@@ -14,39 +16,57 @@ export class IntentSignalsError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-/** Whether the signed-in Site account is the owner. Anything but an explicit yes is a no. */
+/**
+ * Whether the signed-in Site account is the owner: 'owner', 'not-owner', or 'unknown' when the
+ * check itself failed (network, server error, unreadable reply). Only 'owner' opens the page.
+ */
 export async function readSiteOwner(fetchImpl = fetch) {
   try {
     const response = await fetchImpl('/api/cloud/owner', { credentials: 'same-origin', redirect: 'error',
       cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (!response.ok) return false;
-    return (await response.json())?.owner === true;
+    if (!response.ok) return 'unknown';
+    const owner = (await response.json())?.owner;
+    return owner === true ? 'owner' : owner === false ? 'not-owner' : 'unknown';
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 
 const text = (value) => typeof value === 'string';
+const optionalText = (value) => value == null || text(value);
 const ids = (value) => Array.isArray(value) && value.every(text);
 
 function validSignal(item) {
-  return item && typeof item === 'object' && text(item.id) && text(item.conversation_id) && text(item.raw_text)
-    && text(item.context_window) && text(item.speaker_id) && STATUSES.has(item.status) && ids(item.source_utterance_ids)
-    && Array.isArray(item.sightings);
+  return item && typeof item === 'object' && text(item.id) && UUID.test(item.id) && text(item.conversation_id)
+    && text(item.raw_text) && text(item.context_window) && text(item.speaker_id) && STATUSES.has(item.status)
+    && typeof item.human_reviewed === 'boolean' && optionalText(item.human_review_note)
+    && optionalText(item.conversation_name) && ids(item.source_utterance_ids)
+    && Array.isArray(item.sightings) && item.sightings.every((s) => s && text(s.conversation_id));
 }
 
-async function call(path, token, init, fetchImpl, origin) {
+// A timeout plus the caller's cancel, without AbortSignal.any (missing in older Safari).
+function requestSignal(signal) {
+  if (!signal) return AbortSignal.timeout(TIMEOUT_MS);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const stop = () => { clearTimeout(timer); controller.abort(); };
+  if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+  return controller.signal;
+}
+
+async function call(path, token, init, fetchImpl, signal) {
+  const origin = LCT_BACKEND_ORIGIN;
   if (!origin) throw new IntentSignalsError('unavailable', 'This Site build has no owner backend address.');
-  if (!text(token) || !token) throw new IntentSignalsError('token', 'Save the backend token to load intent signals.');
+  if (!text(token) || !token) throw new IntentSignalsError('token', 'Enter the backend token to load intent signals.');
   let response;
   try {
     response = await fetchImpl(`${origin}${path}`, { ...init, mode: 'cors', credentials: 'omit', redirect: 'error',
-      cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` } });
-  } catch {
-    throw new IntentSignalsError('unreachable', 'The owner backend could not be reached. It is only available on the tailnet.');
+      cache: 'no-store', signal: requestSignal(signal), headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` } });
+  } catch (cause) {
+    if (signal?.aborted) throw new IntentSignalsError('aborted', 'Superseded.');
+    throw new IntentSignalsError('unreachable', `The owner backend could not be reached (${cause?.name || 'network error'}). It is only available on the tailnet.`);
   }
-  if (response.status === 401) throw new IntentSignalsError('token', 'The backend refused this token. Save the current one.');
+  if (response.status === 401) throw new IntentSignalsError('token', 'The backend refused this token.');
   if (response.status === 503) throw new IntentSignalsError('unconfigured', 'Intent signal review is not configured on the backend.');
   if (response.status === 404) throw new IntentSignalsError('missing', 'That intent signal is no longer available.');
   if (response.status === 409) throw new IntentSignalsError('formalized', 'A formalized intent signal cannot be changed here.');
@@ -55,23 +75,27 @@ async function call(path, token, init, fetchImpl, origin) {
   catch { throw new IntentSignalsError('malformed', 'The backend returned an unreadable reply.'); }
 }
 
-export async function listIntentSignals({ token, filter = 'open', fetchImpl = fetch, origin = LCT_BACKEND_ORIGIN } = {}) {
+export async function listIntentSignals({ token, filter = 'open', fetchImpl = fetch, signal } = {}) {
   const status = REVIEW_FILTERS[filter];
   if (!status) throw new IntentSignalsError('filter', 'Unknown filter.');
-  const body = await call(`/api/intent-signals?status=${encodeURIComponent(status)}&limit=200`, token, { method: 'GET' }, fetchImpl, origin);
-  if (!body || !Array.isArray(body.items) || !body.items.every(validSignal)) {
+  const body = await call(`/api/intent-signals?status=${encodeURIComponent(status)}&limit=200`, token, { method: 'GET' }, fetchImpl, signal);
+  if (!body || !Array.isArray(body.items) || !Number.isInteger(body.count) || body.count !== body.items.length
+    || !body.items.every(validSignal)) {
     throw new IntentSignalsError('malformed', 'The backend returned intent signals in an unexpected shape.');
   }
   return body.items;
 }
 
-export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch, origin = LCT_BACKEND_ORIGIN } = {}) {
-  if (!['ready', 'abandoned'].includes(status)) throw new IntentSignalsError('status', 'Choose ready or abandoned.');
-  if (!text(id) || !/^[0-9a-f-]{36}$/i.test(id)) throw new IntentSignalsError('missing', 'That intent signal is no longer available.');
+export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch } = {}) {
+  if (!['ready', 'abandoned'].includes(status)) throw new IntentSignalsError('status', 'Choose keep or let go.');
+  if (!text(id) || !UUID.test(id)) throw new IntentSignalsError('missing', 'That intent signal is no longer available.');
   const trimmed = text(note) ? note.trim().slice(0, MAX_NOTE) : '';
   const body = await call(`/api/intent-signals/${id}`, token, { method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status, ...(trimmed ? { human_review_note: trimmed } : {}) }) }, fetchImpl, origin);
-  if (!validSignal(body)) throw new IntentSignalsError('malformed', 'The backend returned an unexpected review result.');
+    body: JSON.stringify({ status, ...(trimmed ? { human_review_note: trimmed } : {}) }) }, fetchImpl);
+  // The reply must be the review we asked for, applied; anything else is reported, never shown.
+  if (!validSignal(body) || body.id.toLowerCase() !== id.toLowerCase() || body.status !== status || body.human_reviewed !== true) {
+    throw new IntentSignalsError('malformed', 'The backend returned an unexpected review result. Reload to see the saved state.');
+  }
   return body;
 }

@@ -62,7 +62,6 @@ class Signal(BaseModel):
     source_utterance_ids: List[str] = Field(default_factory=list)
     status: str
     emerged_at: Optional[datetime] = None
-    sighting_count: int = 0
     detection_confidence: Optional[float] = None
     human_reviewed: bool = False
     human_review_note: Optional[str] = None
@@ -102,7 +101,11 @@ def parse_statuses(value: Optional[str]) -> Optional[List[str]]:
 
 def owned_conversations():
     """Ids of the owner's conversations that are not deleted."""
-    return select(Conversation.id).where(Conversation.owner_id == get_current_owner_id(), Conversation.deleted_at.is_(None))
+    return select(Conversation.id).where(*owner_predicates())
+
+
+def owner_predicates():
+    return (Conversation.owner_id == get_current_owner_id(), Conversation.deleted_at.is_(None))
 
 
 def _ids(values) -> List[str]:
@@ -110,11 +113,14 @@ def _ids(values) -> List[str]:
 
 
 def serialize(signal, name: Optional[str], sightings) -> Signal:
+    """Only the owner's own, non-deleted sightings are returned. The denormalized
+    `sighting_count`, `last_sighted_at` and `salience` can include sightings on
+    conversations the owner no longer has, so they are neither returned nor used to sort."""
     return Signal(
         id=str(signal.id), conversation_id=str(signal.conversation_id), conversation_name=name,
         raw_text=signal.raw_text, context_window=signal.context_window, speaker_id=signal.speaker_id,
         source_utterance_ids=_ids(signal.source_utterance_ids), status=signal.status, emerged_at=signal.emerged_at,
-        sighting_count=signal.sighting_count or 0, detection_confidence=signal.detection_confidence,
+        detection_confidence=signal.detection_confidence,
         human_reviewed=bool(signal.human_reviewed), human_review_note=signal.human_review_note,
         sightings=[Sighting(conversation_id=str(s.conversation_id), utterance_ids=_ids(s.utterance_ids),
                             context_note=s.context_note, sighted_at=s.sighted_at) for s in sightings],
@@ -138,7 +144,7 @@ def list_query(statuses: Optional[List[str]], limit: int):
     query = (select(IntentSignal, Conversation.conversation_name)
              .join(Conversation, Conversation.id == IntentSignal.conversation_id)
              .where(IntentSignal.conversation_id.in_(owned_conversations()))
-             .order_by(desc(IntentSignal.salience), desc(IntentSignal.last_sighted_at), desc(IntentSignal.emerged_at))
+             .order_by(desc(IntentSignal.emerged_at), IntentSignal.id)
              .limit(limit))
     return query if statuses is None else query.where(IntentSignal.status.in_(statuses))
 
@@ -151,14 +157,18 @@ async def list_signals(db: AsyncSession, statuses: Optional[List[str]], limit: i
 
 
 async def review_signal(db: AsyncSession, signal_id: uuid.UUID, review: Review, note_given: bool) -> Signal:
+    """Locks the signal and its conversation together, so a concurrent delete, owner
+    change or formalization either commits first (and is seen here) or waits for this."""
     row = (await db.execute(select(IntentSignal, Conversation.conversation_name)
                             .join(Conversation, Conversation.id == IntentSignal.conversation_id)
-                            .where(IntentSignal.id == signal_id, IntentSignal.conversation_id.in_(owned_conversations()))
-                            .with_for_update(of=IntentSignal))).first()
+                            .where(IntentSignal.id == signal_id, *owner_predicates())
+                            .with_for_update(of=(Conversation, IntentSignal)))).first()
     if row is None:
+        await db.rollback()
         raise SignalNotFound()
     signal, name = row
     if signal.status == "formalized":
+        await db.rollback()
         raise ReviewConflict("A formalized intent signal cannot be reclassified.")
     prior = signal.status
     signal.status = review.status
@@ -166,10 +176,13 @@ async def review_signal(db: AsyncSession, signal_id: uuid.UUID, review: Review, 
     signal.updated_at = datetime.now(timezone.utc)
     if note_given:
         signal.human_review_note = (review.human_review_note or "").strip() or None
-    await db.commit()
-    logger.info("[intent-signals] reviewed %s: %s -> %s", signal.id, prior, review.status)
+    # The reply is built before the commit: a failure after this point leaves nothing persisted
+    # that the caller was told failed.
     grouped = await _sightings(db, [signal.id])
-    return serialize(signal, name, grouped.get(signal.id, []))
+    reply = serialize(signal, name, grouped.get(signal.id, []))
+    await db.commit()
+    logger.info("[intent-signals] reviewed %s: %s -> %s", reply.id, prior, review.status)
+    return reply
 
 
 @router.get("", response_model=SignalList)
