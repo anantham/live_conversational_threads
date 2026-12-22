@@ -30,7 +30,7 @@ function fixture() {
     'sites/publicThreads.js', 'sites/publicThreadsPolicy.js',
     'sites/soniox.js', 'sites/sonioxPolicy.js', 'sites/serviceHealth.js', 'sites/personalProviderCheck.js',
     'sites/openRouter.js', 'sites/openRouterPolicy.js', 'sites/openRouterIO.js', 'sites/anthropic.js', 'sites/anthropicDiagnostics.js', 'sites/streamParser.js',
-    'sites/auth.js', 'sites/authPolicy.js',
+    'sites/auth.js', 'sites/authPolicy.js', 'sites/siteOwner.js',
     'sites/meetings.js', 'sites/meetingPolicy.js', 'sites/meetingGuests.js',
     'sites/hostedAttendee.js', 'sites/hostedTrial.js',
     'sites/replayAdmission.js', 'sites/replayProvider.js', 'sites/replayTrial.js',
