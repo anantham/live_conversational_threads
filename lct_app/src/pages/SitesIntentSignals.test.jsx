@@ -506,7 +506,7 @@ it("drops failure excerpts when the backend later refuses the token", async () =
   const keeps = () => [...host.querySelectorAll("li button")].filter((b) => b.textContent === "Keep");
   await act(async () => keeps()[0].click());
   await flush();
-  expect(host.textContent).toContain("“Could we keep this open?”");
+  expect(host.querySelector('ul[role="alert"]').textContent).toContain("Could we keep this open?");
   await act(async () => keeps().at(-1).click());
   await flush();
   expect(host.querySelector("#lct-backend-token")).not.toBeNull();
