@@ -94,7 +94,11 @@ export async function listIntentSignals({ token, filter = 'open', fetchImpl = fe
     || !body.items.every(validSignal)) {
     throw new IntentSignalsError('malformed', 'The backend returned intent signals in an unexpected shape.');
   }
-  return body.items.map(canonical);
+  const items = body.items.map(canonical);
+  if (new Set(items.map((item) => item.id)).size !== items.length) {
+    throw new IntentSignalsError('malformed', 'The backend returned the same intent signal twice.');
+  }
+  return items;
 }
 
 export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch, signal } = {}) {

@@ -70,6 +70,7 @@ export default function SitesIntentSignals() {
   const [busy, setBusy] = useState(() => new Set());
   const [refresh, setRefresh] = useState(0);
   const epoch = useRef({ id: 0, controller: new AbortController(), check: null });
+  const listGeneration = useRef(0); // bumped when a review result is applied: older reads are stale
   const pending = useRef(new Map()); // signal id -> "unsent" | "sent", for reviews of the current epoch
   const filterRef = useRef(filter);
   filterRef.current = filter;
@@ -160,6 +161,7 @@ export default function SitesIntentSignals() {
   useEffect(() => {
     if (access !== "owner" || !token) return undefined;
     const current = epoch.current;
+    const generation = listGeneration.current;
     const local = new AbortController();
     const abort = () => local.abort();
     current.controller.signal.addEventListener("abort", abort, { once: true });
@@ -168,11 +170,11 @@ export default function SitesIntentSignals() {
       if ((await authorize(true)) !== "owner" || epoch.current !== current || local.signal.aborted) return;
       try {
         const rows = await listIntentSignals({ token, filter, signal: local.signal });
-        if (epoch.current === current && !local.signal.aborted) { setSignals(rows); setListError(""); }
+        if (epoch.current === current && !local.signal.aborted && generation === listGeneration.current) { setSignals(rows); setListError(""); }
       } catch (cause) {
         if (epoch.current !== current) return;
         if (cause.code === "token") rejectToken(current, cause.message);
-        else if (!local.signal.aborted) setListError(cause.message);
+        else if (!local.signal.aborted && generation === listGeneration.current) setListError(cause.message);
       }
     })();
     return () => { local.abort(); current.controller.signal.removeEventListener("abort", abort); };
@@ -191,7 +193,9 @@ export default function SitesIntentSignals() {
       pending.current.set(signal.id, "sent");
       const updated = await reviewIntentSignal({ token, id: signal.id, status, note, signal: current.controller.signal });
       if (epoch.current !== current) return;
-      // Applied at once from the validated reply against the filter shown now, then re-read.
+      // Applied at once from the validated reply against the filter shown now, then re-read; any
+      // read started before this point is stale and will be ignored.
+      listGeneration.current += 1;
       // Rows are matched by the id that was submitted (the reply's id was checked against it).
       setSignals((rows) => rows && (inFilter(filterRef.current, updated.status)
         ? rows.map((row) => (row.id === signal.id ? updated : row)) : rows.filter((row) => row.id !== signal.id)));
@@ -204,6 +208,7 @@ export default function SitesIntentSignals() {
       setError(cause.message);
       // A vanished or formalized signal leaves the list at once; the list is then re-read.
       if (cause.code === "missing" || cause.code === "formalized") {
+        listGeneration.current += 1;
         setSignals((rows) => rows && rows.filter((row) => row.id !== signal.id));
         setRefresh((n) => n + 1);
       }

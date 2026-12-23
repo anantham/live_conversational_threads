@@ -57,6 +57,8 @@ describe('backend client', () => {
   it('sends the token only to the fixed backend origin, without cookies or redirects', async () => {
     const fetchImpl = vi.fn(async () => listed([signal()]));
     expect(await listIntentSignals({ token: 'tok', filter: 'open', fetchImpl })).toEqual([signal()]);
+    // Ids come back in one canonical form, whatever case the backend used.
+    expect((await listIntentSignals({ token: 'tok', fetchImpl: async () => json({ count: 1, items: [signal({ id: ID.toUpperCase() })] }) }))[0].id).toBe(ID);
     fetchImpl.mockImplementation(async () => json(signal({ status: 'ready', human_reviewed: true })));
     await reviewIntentSignal({ token: 'tok', id: ID, status: 'ready', fetchImpl });
     for (const [url, init] of fetchImpl.mock.calls) {
@@ -79,7 +81,8 @@ describe('backend client', () => {
   });
   it('refuses a malformed list instead of showing it as empty', async () => {
     for (const body of [{}, { count: 7, items: [] }, { items: [] }, { count: 1, items: [{ id: ID }] },
-      { count: 1, items: [signal({ status: 'invented' })] }, { count: 1, items: [signal({ human_reviewed: 'yes' })] }]) {
+      { count: 1, items: [signal({ status: 'invented' })] }, { count: 1, items: [signal({ human_reviewed: 'yes' })] },
+      { count: 2, items: [signal(), signal({ id: ID.toUpperCase() })] }]) {
       await expect(listIntentSignals({ token: 'tok', fetchImpl: async () => json(body) })).rejects.toMatchObject({ code: 'malformed' });
     }
   });

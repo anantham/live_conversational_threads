@@ -423,3 +423,45 @@ it("shows no earlier error to someone who is not the owner", async () => {
   await flush();
   expect(host.textContent).not.toContain("HTTP 500");
 });
+
+it("keeps a saved review when an older list read arrives right after it", async () => {
+  let reads = 0, releaseOld, releasePatch;
+  mockFetch(true, {
+    onPatch: (init) => new Promise((resolve) => { releasePatch = () => resolve(json({ ...signal, ...JSON.parse(init.body), human_reviewed: true })); }),
+    list: () => {
+      reads += 1;
+      if (reads === 1) return json({ count: 1, items: [signal] });
+      if (reads === 2) return new Promise((resolve) => { releaseOld = () => resolve(json({ count: 1, items: [signal] })); });
+      return json({}, 500);
+    } });
+  await render();
+  await enterToken();
+  await act(async () => button("Open").click()); // starts a read that will answer late
+  await flush();
+  await act(async () => button("Keep").click());
+  await flush();
+  // Both answers land before React re-renders: the review first, the older read just after.
+  await act(async () => {
+    releasePatch();
+    for (let k = 0; k < 20; k += 1) await Promise.resolve();
+    releaseOld();
+    for (let k = 0; k < 20; k += 1) await Promise.resolve();
+  });
+  await flush();
+  expect(host.textContent).toContain("kept");
+  expect(host.textContent).not.toContain("ready, not yet reviewed");
+});
+
+it("hides an earlier error while access cannot be confirmed", async () => {
+  mockFetch(true, { onPatch: () => json({}, 500) });
+  await render();
+  await enterToken();
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).toContain("HTTP 500");
+  owner = "garbled";
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(host.textContent).toContain("could not be checked");
+  expect(host.textContent).not.toContain("HTTP 500");
+});

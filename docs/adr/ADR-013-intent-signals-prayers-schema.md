@@ -417,7 +417,9 @@ Round 5: no blocker; two majors (content stayed up in an unfocused window; a rev
 pause vanished silently) and three minors. Round 6: two majors (a window made visible without
 focus could reopen; concurrent stopped reviews shared one message) and four minors. Round 7:
 one major (signal ids in two letter cases) and two minors; ids are now lower-cased at the client
-boundary and action errors are shown only to a verified owner. All were fixed with regression tests,
+boundary and action errors are shown only to a verified owner. Round 8: no blocker or major;
+three minors (a list read started before a review could overwrite its result; duplicate ids in
+two cases; tests that could not bite), fixed. All were fixed with regression tests,
 or are recorded here.
 
 **Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page
