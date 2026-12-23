@@ -48,9 +48,10 @@ async function enterToken(value = "owner-token") {
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); globalThis.IS_REACT_ACT_ENVIRONMENT = false; });
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); globalThis.IS_REACT_ACT_ENVIRONMENT = false; });
 
 it("stays closed to anyone but the owner and never contacts the backend", async () => {
   mockFetch(false);
@@ -283,7 +284,7 @@ it("locks the note while its review runs, and says so when a pause stops the rev
   await act(async () => window.dispatchEvent(new Event("focus")));
   await releaseChecks();
   expect(patches()).toEqual([]);
-  expect(host.textContent).toContain("paused before it was sent");
+  expect(host.textContent).toContain("paused before sending and not saved");
   expect(host.querySelector(`#note-${ID}`).value).toBe("worth it");
 });
 
@@ -323,13 +324,63 @@ it("ignores a token refusal that arrives after its epoch ended", async () => {
   expect(host.querySelector("#lct-backend-token")).toBeNull();
 });
 
-it("checks ownership afresh before every list read", async () => {
+it.each([[true, 1], [false, 0]])("reads the list only after a fresh owner check says yes (%s)", async (answer, reads) => {
   mockFetch(true);
   await render();
   await enterToken();
-  const ownerChecks = () => calls.filter((c) => c.url === "/api/cloud/owner").length;
-  const before = ownerChecks();
+  const before = backendCalls().length;
+  holdOwnerChecks(answer);
   await act(async () => button("Ready").click());
   await flush();
-  expect(ownerChecks()).toBe(before + 1);
+  expect(backendCalls().length).toBe(before); // waiting on the check
+  await releaseChecks();
+  expect(backendCalls().length).toBe(before + reads);
+});
+
+it("stays closed in a window that becomes visible without focus", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => window.dispatchEvent(new Event("blur")));
+  visibility("hidden"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  const before = calls.length;
+  visibility("visible"); await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  await flush();
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  expect(calls.length).toBe(before);
+  focus.mockReturnValue(true);
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(host.textContent).toContain("Could we keep this open?");
+});
+
+it("reports every review a pause stopped, unsent and unconfirmed alike", async () => {
+  const second = { ...signal, id: "22345678-1234-4123-8123-123456789abc", raw_text: "Another thread to keep." };
+  mockFetch(true, { list: () => json({ count: 2, items: [signal, second] }), onPatch: () => new Promise(() => {}) });
+  await render();
+  await enterToken();
+  const keeps = () => [...host.querySelectorAll("li button")].filter((b) => b.textContent === "Keep");
+  await act(async () => keeps()[0].click()); // its check passes and the PATCH is sent
+  await flush();
+  holdOwnerChecks(true);
+  await act(async () => keeps()[1].click()); // its check is still pending
+  await act(async () => window.dispatchEvent(new Event("blur")));
+  owner = true;
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await releaseChecks();
+  expect(patches()).toHaveLength(1);
+  expect(host.textContent).toContain("1 review was paused before sending and not saved");
+  expect(host.textContent).toContain("1 review was sent but not confirmed");
+});
+
+it("applies a reply whose id differs only in letter case to the right card", async () => {
+  let reads = 0;
+  mockFetch(true, { onPatch: (init) => json({ ...signal, ...JSON.parse(init.body), id: ID.toUpperCase(), human_reviewed: true }),
+    list: () => (reads++ === 0 ? json({ count: 1, items: [signal] }) : new Promise(() => {})) });
+  await render();
+  await enterToken();
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).toContain("kept");
 });

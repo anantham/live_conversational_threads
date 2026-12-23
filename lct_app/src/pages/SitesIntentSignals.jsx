@@ -15,6 +15,8 @@ import { REVIEW_FILTERS, listIntentSignals, readSiteOwner, reviewIntentSignal } 
 // is rendered only while the current epoch's check said "owner" and the tab is visible. Leaving the
 // page (pagehide) also drops the token and unsent notes. Each signal is an offering, never a demand.
 const FILTER_LABELS = { open: "Open", ready: "Ready", abandoned: "Let go", all: "All" };
+// Private content opens only in a visible window that has focus.
+const canOpen = () => document.visibilityState === "visible" && document.hasFocus();
 const inFilter = (filter, status) => REVIEW_FILTERS[filter] === "all" || REVIEW_FILTERS[filter].split(",").includes(status);
 
 function statusLabel(signal) {
@@ -68,11 +70,24 @@ export default function SitesIntentSignals() {
   const [busy, setBusy] = useState(() => new Set());
   const [refresh, setRefresh] = useState(0);
   const epoch = useRef({ id: 0, controller: new AbortController(), check: null });
+  const pending = useRef(new Map()); // signal id -> "unsent" | "sent", for reviews of the current epoch
   const filterRef = useRef(filter);
   filterRef.current = filter;
 
-  /** Ends the current epoch: every request of it is aborted and its results are ignored. */
-  const endEpoch = useCallback((next = "checking") => {
+  /**
+   * Ends the current epoch: every request of it is aborted and its results are ignored. Reviews
+   * it stops are reported here, at once, so no later continuation needs to touch state.
+   */
+  const endEpoch = useCallback((next = "checking", { report = true } = {}) => {
+    const stopped = [...pending.current.values()];
+    pending.current = new Map();
+    const unsent = stopped.filter((phase) => phase === "unsent").length;
+    const unconfirmed = stopped.length - unsent;
+    if (!report) setNotice("");
+    else if (stopped.length) setNotice([
+      unsent && `${unsent} review${unsent > 1 ? "s were" : " was"} paused before sending and not saved; choose Keep or Let go again.`,
+      unconfirmed && `${unconfirmed} review${unconfirmed > 1 ? "s were" : " was"} sent but not confirmed; check ${unconfirmed > 1 ? "those signals" : "that signal"} before trying again.`,
+    ].filter(Boolean).join(" "));
     epoch.current.controller.abort();
     epoch.current = { id: epoch.current.id + 1, controller: new AbortController(), check: null, settled: false };
     setSignals(null); setBusy(new Set()); setAccess(next);
@@ -90,11 +105,14 @@ export default function SitesIntentSignals() {
       const check = readSiteOwner(fetch, current.controller.signal).then((result) => {
         if (epoch.current !== current || current.check !== check) return null;
         current.settled = true;
-        if (result === "owner") { setAccess("owner"); return result; }
+        if (result === "owner") {
+          if (!canOpen()) return null; // a window without focus stays closed until focus returns
+          setAccess("owner"); return result;
+        }
         // Anything but "owner" ends the epoch. A confirmed "not owner" also drops the token and
         // unsent notes; an "unknown" keeps them unrendered for a successful retry.
-        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setNotice(""); }
-        endEpoch(result);
+        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); }
+        endEpoch(result, { report: result !== "not-owner" });
         return result;
       });
       current.check = check;
@@ -114,12 +132,12 @@ export default function SitesIntentSignals() {
 
   useEffect(() => {
     void authorize();
-    const onVisibility = () => { if (document.visibilityState === "hidden") endEpoch(); else startEpoch(); };
-    const onLeave = () => { endEpoch(); setToken(""); setDraft(""); setNotes(new Map()); setNotice(""); };
-    const onReturn = (event) => { if (event.persisted) startEpoch(); };
+    const onVisibility = () => { if (canOpen()) startEpoch(); else endEpoch(); };
+    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); };
+    const onReturn = (event) => { if (event.persisted && canOpen()) startEpoch(); };
     // Returning to a visible window (another window may have changed the Site account) re-checks.
     // Losing focus hides private content too (an account can change in another visible window).
-    const onFocus = () => { if (document.visibilityState === "visible") startEpoch(); };
+    const onFocus = () => { if (canOpen()) startEpoch(); };
     const onBlur = () => endEpoch();
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
@@ -167,25 +185,22 @@ export default function SitesIntentSignals() {
     const current = epoch.current;
     const note = notes.get(signal.id) || "";
     setBusy((ids) => new Set(ids).add(signal.id)); setError(""); setNotice("");
-    let sent = false;
-    // A pause (hide, blur, re-check) ends the epoch; the reader is told what happened, never left
-    // guessing, and nothing is replayed automatically.
-    const interrupted = () => setNotice(sent
-      ? "A review was interrupted after it was sent; the list below shows what was saved."
-      : "A review was paused before it was sent and was not saved. Choose Keep or Let go again.");
+    pending.current.set(signal.id, "unsent");
     try {
-      if ((await authorize(true)) !== "owner" || epoch.current !== current) { if (epoch.current !== current) interrupted(); return; }
-      sent = true;
+      if ((await authorize(true)) !== "owner" || epoch.current !== current) return;
+      pending.current.set(signal.id, "sent");
       const updated = await reviewIntentSignal({ token, id: signal.id, status, note, signal: current.controller.signal });
-      if (epoch.current !== current) { interrupted(); return; }
+      if (epoch.current !== current) return;
       // Applied at once from the validated reply against the filter shown now, then re-read.
+      // Rows are matched by the id that was submitted (the reply's id was checked against it).
       setSignals((rows) => rows && (inFilter(filterRef.current, updated.status)
-        ? rows.map((row) => (row.id === updated.id ? updated : row)) : rows.filter((row) => row.id !== updated.id)));
+        ? rows.map((row) => (row.id === signal.id ? updated : row)) : rows.filter((row) => row.id !== signal.id)));
       setNotes((all) => { if ((all.get(signal.id) || "") !== note) return all; const next = new Map(all); next.delete(signal.id); return next; });
       setRefresh((n) => n + 1);
     } catch (cause) {
-      if (epoch.current !== current || cause.code === "aborted") { interrupted(); return; }
-      if (cause.code === "token") { rejectToken(current, cause.message); return; }
+      // A stopped epoch already reported this review; its continuation changes nothing.
+      if (epoch.current !== current || cause.code === "aborted") return;
+      if (cause.code === "token") { pending.current.delete(signal.id); rejectToken(current, cause.message); return; }
       setError(cause.message);
       // A vanished or formalized signal leaves the list at once; the list is then re-read.
       if (cause.code === "missing" || cause.code === "formalized") {
@@ -193,7 +208,10 @@ export default function SitesIntentSignals() {
         setRefresh((n) => n + 1);
       }
     } finally {
-      if (epoch.current === current) setBusy((ids) => { const next = new Set(ids); next.delete(signal.id); return next; });
+      if (epoch.current === current) {
+        pending.current.delete(signal.id);
+        setBusy((ids) => { const next = new Set(ids); next.delete(signal.id); return next; });
+      }
     }
   };
 
@@ -204,7 +222,7 @@ export default function SitesIntentSignals() {
     setDraft(""); setError(""); setToken(value);
   };
 
-  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setNotice(""); startEpoch(); };
+  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); endEpoch("checking", { report: false }); void authorize(); };
   const setNote = (id, value) => setNotes((all) => new Map(all).set(id, value));
 
   let body;
