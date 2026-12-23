@@ -183,7 +183,7 @@ it.each([[404, "no longer available"], [409, "cannot be changed"]])("removes a s
   await act(async () => button("Keep").click());
   await flush();
   expect(reads).toBe(2); // the re-read has started and is still pending
-  expect(host.textContent).not.toContain("Could we keep this open?");
+  expect(host.querySelector("blockquote")).toBeNull(); // the card is gone; the failure names it
   expect(host.textContent).toContain(reason);
 });
 
@@ -464,4 +464,34 @@ it("hides an earlier error while access cannot be confirmed", async () => {
   await flush();
   expect(host.textContent).toContain("could not be checked");
   expect(host.textContent).not.toContain("HTTP 500");
+});
+
+it("keeps every concurrent review failure visible", async () => {
+  const second = { ...signal, id: "22345678-1234-4123-8123-123456789abc", raw_text: "Another thread to keep." };
+  mockFetch(true, { list: () => json({ count: 2, items: [signal, second] }), onPatch: () => json({}, 409) });
+  await render();
+  await enterToken();
+  const keeps = [...host.querySelectorAll("li button")].filter((b) => b.textContent === "Keep");
+  await act(async () => { keeps[0].click(); keeps[1].click(); });
+  await flush();
+  expect(host.textContent).toContain("“Could we keep this open?”: A formalized");
+  expect(host.textContent).toContain("“Another thread to keep.”: A formalized");
+});
+
+it("says a review could not be confirmed when its reply is lost, keeps the note and re-reads", async () => {
+  let reads = 0;
+  mockFetch(true, { onPatch: () => { throw new TypeError("network down"); }, list: () => { reads += 1; return json({ count: 1, items: [signal] }); } });
+  await render();
+  await enterToken();
+  const input = host.querySelector(`#note-${ID}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "keep this note");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).toContain("could not be confirmed");
+  expect(reads).toBe(2);
+  expect(patches()).toHaveLength(1);
+  expect(host.querySelector(`#note-${ID}`).value).toBe("keep this note");
 });

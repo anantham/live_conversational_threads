@@ -63,7 +63,8 @@ export default function SitesIntentSignals() {
   const [draft, setDraft] = useState("");
   const [filter, setFilter] = useState("open");
   const [signals, setSignals] = useState(null);
-  const [error, setError] = useState(""); // the latest action's or check's message
+  const [error, setError] = useState(""); // the token form's or a check's message
+  const [failures, setFailures] = useState(() => new Map()); // signal id -> why its review failed
   const [listError, setListError] = useState(""); // why the current list could not be read
   const [notice, setNotice] = useState(""); // a review interrupted by a pause, shown after re-checking
   const [notes, setNotes] = useState(() => new Map());
@@ -112,7 +113,7 @@ export default function SitesIntentSignals() {
         }
         // Anything but "owner" ends the epoch. A confirmed "not owner" also drops the token and
         // unsent notes; an "unknown" keeps them unrendered for a successful retry.
-        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setError(""); }
+        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); }
         endEpoch(result, { report: result !== "not-owner" });
         return result;
       });
@@ -134,7 +135,7 @@ export default function SitesIntentSignals() {
   useEffect(() => {
     void authorize();
     const onVisibility = () => { if (canOpen()) startEpoch(); else endEpoch(); };
-    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); setError(""); };
+    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); };
     const onReturn = (event) => { if (event.persisted && canOpen()) startEpoch(); };
     // Returning to a visible window (another window may have changed the Site account) re-checks.
     // Losing focus hides private content too (an account can change in another visible window).
@@ -186,7 +187,8 @@ export default function SitesIntentSignals() {
   const review = async (signal, status) => {
     const current = epoch.current;
     const note = notes.get(signal.id) || "";
-    setBusy((ids) => new Set(ids).add(signal.id)); setError(""); setNotice("");
+    setBusy((ids) => new Set(ids).add(signal.id)); setNotice("");
+    setFailures((all) => { if (!all.has(signal.id)) return all; const next = new Map(all); next.delete(signal.id); return next; });
     pending.current.set(signal.id, "unsent");
     try {
       if ((await authorize(true)) !== "owner" || epoch.current !== current) return;
@@ -205,7 +207,15 @@ export default function SitesIntentSignals() {
       // A stopped epoch already reported this review; its continuation changes nothing.
       if (epoch.current !== current || cause.code === "aborted") return;
       if (cause.code === "token") { pending.current.delete(signal.id); rejectToken(current, cause.message); return; }
-      setError(cause.message);
+      // Each failure is kept per signal, so concurrent failures never hide one another. When the
+      // request may have reached the backend (no reply, an unreadable reply, a server error) the
+      // outcome is unknown: say so, keep the note, re-read, and never retry automatically.
+      const unconfirmed = ["unreachable", "malformed", "failed"].includes(cause.code);
+      const quote = signal.raw_text.length > 60 ? `${signal.raw_text.slice(0, 57)}…` : signal.raw_text;
+      setFailures((all) => new Map(all).set(signal.id, unconfirmed
+        ? `Saving “${quote}” could not be confirmed (${cause.message}) Check it before trying again.`
+        : `“${quote}”: ${cause.message}`));
+      if (unconfirmed) { listGeneration.current += 1; setRefresh((n) => n + 1); }
       // A vanished or formalized signal leaves the list at once; the list is then re-read.
       if (cause.code === "missing" || cause.code === "formalized") {
         listGeneration.current += 1;
@@ -227,7 +237,7 @@ export default function SitesIntentSignals() {
     setDraft(""); setError(""); setToken(value);
   };
 
-  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setError(""); endEpoch("checking", { report: false }); void authorize(); };
+  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); endEpoch("checking", { report: false }); void authorize(); };
   const setNote = (id, value) => setNotes((all) => new Map(all).set(id, value));
 
   let body;
@@ -267,6 +277,8 @@ export default function SitesIntentSignals() {
     <div className="mx-auto max-w-3xl space-y-6">
       <PageHeader title="Intent signals" description="Half-formed intentions noticed in your conversations. Keep the ones worth returning to; let the rest go." />
       {access === "owner" && error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {access === "owner" && failures.size > 0 && <ul role="alert" className="space-y-1 text-sm text-red-700">
+        {[...failures].map(([id, message]) => <li key={id}>{message}</li>)}</ul>}
       {body}
     </div>
   </main>;
