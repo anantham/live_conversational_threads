@@ -106,12 +106,12 @@ export default function SitesIntentSignals() {
         if (epoch.current !== current || current.check !== check) return null;
         current.settled = true;
         if (result === "owner") {
-          if (!canOpen()) return null; // a window without focus stays closed until focus returns
+          if (!canOpen()) { endEpoch(); return null; } // no focus: closed until focus returns
           setAccess("owner"); return result;
         }
         // Anything but "owner" ends the epoch. A confirmed "not owner" also drops the token and
         // unsent notes; an "unknown" keeps them unrendered for a successful retry.
-        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); }
+        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setError(""); }
         endEpoch(result, { report: result !== "not-owner" });
         return result;
       });
@@ -133,7 +133,7 @@ export default function SitesIntentSignals() {
   useEffect(() => {
     void authorize();
     const onVisibility = () => { if (canOpen()) startEpoch(); else endEpoch(); };
-    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); };
+    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); setError(""); };
     const onReturn = (event) => { if (event.persisted && canOpen()) startEpoch(); };
     // Returning to a visible window (another window may have changed the Site account) re-checks.
     // Losing focus hides private content too (an account can change in another visible window).
@@ -222,7 +222,7 @@ export default function SitesIntentSignals() {
     setDraft(""); setError(""); setToken(value);
   };
 
-  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); endEpoch("checking", { report: false }); void authorize(); };
+  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setError(""); endEpoch("checking", { report: false }); void authorize(); };
   const setNote = (id, value) => setNotes((all) => new Map(all).set(id, value));
 
   let body;
@@ -261,7 +261,7 @@ export default function SitesIntentSignals() {
   return <main className="min-h-screen bg-[linear-gradient(180deg,#fdfdfb_0%,#f4f2ee_100%)] px-4 pb-24 pt-8 font-sans text-slate-800 sm:px-8">
     <div className="mx-auto max-w-3xl space-y-6">
       <PageHeader title="Intent signals" description="Half-formed intentions noticed in your conversations. Keep the ones worth returning to; let the rest go." />
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {access === "owner" && error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {body}
     </div>
   </main>;

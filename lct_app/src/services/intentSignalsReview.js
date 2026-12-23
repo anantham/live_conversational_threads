@@ -47,6 +47,9 @@ function validSignal(item) {
 
 // A timeout plus the caller's cancel, without AbortSignal.any (missing in older Safari). `done`
 // releases the timer and the listener on the caller's signal once the request has finished.
+// Signal ids are compared, keyed and stored in one form: lower-case.
+const canonical = (item) => ({ ...item, id: item.id.toLowerCase() });
+
 function requestSignal(parent) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -91,7 +94,7 @@ export async function listIntentSignals({ token, filter = 'open', fetchImpl = fe
     || !body.items.every(validSignal)) {
     throw new IntentSignalsError('malformed', 'The backend returned intent signals in an unexpected shape.');
   }
-  return body.items;
+  return body.items.map(canonical);
 }
 
 export async function reviewIntentSignal({ token, id, status, note, fetchImpl = fetch, signal } = {}) {
@@ -106,5 +109,5 @@ export async function reviewIntentSignal({ token, id, status, note, fetchImpl = 
     || (trimmed && body.human_review_note !== trimmed)) {
     throw new IntentSignalsError('malformed', 'The backend returned an unexpected review result. Reload to see the saved state.');
   }
-  return body;
+  return canonical(body);
 }

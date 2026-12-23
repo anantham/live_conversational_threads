@@ -374,13 +374,52 @@ it("reports every review a pause stopped, unsent and unconfirmed alike", async (
   expect(host.textContent).toContain("1 review was sent but not confirmed");
 });
 
-it("applies a reply whose id differs only in letter case to the right card", async () => {
-  let reads = 0;
+it("keeps one identity for a signal whose reply id differs only in letter case", async () => {
+  let reads = 0, releaseRead;
   mockFetch(true, { onPatch: (init) => json({ ...signal, ...JSON.parse(init.body), id: ID.toUpperCase(), human_reviewed: true }),
-    list: () => (reads++ === 0 ? json({ count: 1, items: [signal] }) : new Promise(() => {})) });
+    list: () => (reads++ === 0 ? json({ count: 1, items: [signal] })
+      : new Promise((resolve) => { releaseRead = () => resolve(json({ count: 1, items: [{ ...signal, status: "ready", human_reviewed: true }] })); })) });
   await render();
   await enterToken();
   await act(async () => button("Keep").click());
   await flush();
   expect(host.textContent).toContain("kept");
+  const input = host.querySelector(`#note-${ID}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "a later thought");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => releaseRead());
+  await flush();
+  expect(host.querySelector(`#note-${ID}`).value).toBe("a later thought");
+});
+
+it("reports a review whose owner check passes in a window that lost focus", async () => {
+  mockFetch(true);
+  await render();
+  await enterToken();
+  holdOwnerChecks(true);
+  await act(async () => button("Keep").click());
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await releaseChecks();
+  expect(host.textContent).not.toContain("Could we keep this open?");
+  focus.mockReturnValue(true);
+  owner = true;
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(patches()).toEqual([]);
+  expect(host.textContent).toContain("paused before sending and not saved");
+});
+
+it("shows no earlier error to someone who is not the owner", async () => {
+  mockFetch(true, { onPatch: () => json({}, 500) });
+  await render();
+  await enterToken();
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).toContain("HTTP 500");
+  owner = false;
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(host.textContent).not.toContain("HTTP 500");
 });

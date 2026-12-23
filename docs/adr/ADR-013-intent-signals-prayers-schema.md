@@ -415,7 +415,9 @@ session) and eight more, which led to the epoch rule above. Round 4: one blocker
 change in another visible window was not noticed: focus now re-checks) and seven smaller ones.
 Round 5: no blocker; two majors (content stayed up in an unfocused window; a review stopped by a
 pause vanished silently) and three minors. Round 6: two majors (a window made visible without
-focus could reopen; concurrent stopped reviews shared one message) and four minors. All were fixed with regression tests,
+focus could reopen; concurrent stopped reviews shared one message) and four minors. Round 7:
+one major (signal ids in two letter cases) and two minors; ids are now lower-cased at the client
+boundary and action errors are shown only to a verified owner. All were fixed with regression tests,
 or are recorded here.
 
 **Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page
