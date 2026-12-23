@@ -317,7 +317,10 @@ export function mergeDetail(source, base, results) {
       if (!parent) signals.push({ source: 'detail', kind: 'unfiled', node_id: copy.id, segment: segment.label });
     }
     for (const edge of result.bundle.edges || []) {
-      edges.push({ ...edge, id: prefix + edge.id, from_node_id: remap(edge.from_node_id), to_node_id: remap(edge.to_node_id) });
+      // Quotes move with their link (ADR-077); the final validator re-checks them against the merged map.
+      const evidence = Array.isArray(edge.evidence) ? edge.evidence.map(c => ({ ...c, node_id: remap(c.node_id),
+        utterance_id: toGlobal.get(c.utterance_id) ?? c.utterance_id })) : edge.evidence;
+      edges.push({ ...edge, id: prefix + edge.id, from_node_id: remap(edge.from_node_id), to_node_id: remap(edge.to_node_id), evidence });
     }
     for (const item of result.bundle.audit_signals || []) signals.push({ ...item, segment: segment.label });
     for (const note of result.boundaryNotes || []) {

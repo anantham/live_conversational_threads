@@ -75,6 +75,7 @@ before using this index as evidence of deployment.
 | [ADR-074](ADR-074-talkmap-bridge.md) | TalkMap as the M5 gateway for the Site | 2026-12-17 | Proposed in #344 |
 | [ADR-075](ADR-075-shared-library-export.md) | Explicit recording export to a shared M5 library | 2026-12-17 | Proposed in #344 |
 | [ADR-076](ADR-076-multilingual-inference.md) | M5 speech languages and map providers | 2026-12-17 | Proposed in #344 |
+| [ADR-077](ADR-077-two-way-evidence-links.md) | Two-way evidence links: quote-backed map links, transcript ↔ map navigation | 2026-12-22 | Accepted |
 
 ## Dated records
 

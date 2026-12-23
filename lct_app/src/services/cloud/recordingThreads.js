@@ -1,5 +1,6 @@
 import { createRecordingTranscript } from './recordingTranscript.js';
 import { validateThreadsArtifact } from '../threadsArtifact.js';
+import { retainQuoteSupportedLinks } from './linkEvidence.js';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_NODES = 2000;
@@ -175,6 +176,10 @@ function normalizedGraph(graph, utterances) {
       edge_schema: EDGE_SCHEMA, edges });
   } catch { throw invalid('edges', edgeRule(graph.edges, nodes)); }
 
+  // Shape first (above); then a link stays only where quotes from both endpoints support it (ADR-077).
+  const supported = retainQuoteSupportedLinks(graph.edges, edges, nodes, utterances);
+  edges = supported.edges;
+
   let conversationThreads;
   if (graph.conversation_threads != null) {
     if (!Array.isArray(graph.conversation_threads)) throw invalid('threads');
@@ -184,14 +189,14 @@ function normalizedGraph(graph, utterances) {
         utterances, edge_schema: EDGE_SCHEMA, edges, conversation_threads: conversationThreads });
     } catch { throw invalid('threads'); }
   }
-  return { nodes, edges, conversationThreads };
+  return { nodes, edges, conversationThreads, linkEvidence: supported.linkEvidence };
 }
 
 /** Package actual generated graph output with the recording's exact source. */
 export function createRecordingThreads({ recordingId, startedAt, finalTokens, complete, graph } = {}) {
   // Source validation precedes every read of generated output.
   const { document } = createRecordingTranscript({ recordingId, startedAt, finalTokens, complete });
-  const { nodes, edges, conversationThreads } = normalizedGraph(graph, document.utterances);
+  const { nodes, edges, conversationThreads, linkEvidence } = normalizedGraph(graph, document.utterances);
   // Placeholders for uncovered turns keep those turns visible but are not coverage by the model.
   const linked = new Set(nodes.filter((node) => !node.generated_gap).flatMap((node) => node.source_ref.utterance_ids));
   const covered = linked.size;
@@ -202,7 +207,7 @@ export function createRecordingThreads({ recordingId, startedAt, finalTokens, co
     executive_summary: graph.metadata?.executive_summary || '',
     recorded_at: document.recorded_at,
     transcription_complete: document.transcription_complete,
-    graph_data: nodes, edge_schema: { ...EDGE_SCHEMA }, edges,
+    graph_data: nodes, edge_schema: { ...EDGE_SCHEMA }, edges, link_evidence: linkEvidence,
     ...(conversationThreads == null ? {} : { conversation_threads: conversationThreads }),
     argument_topology: { status: 'not_run', version: 'unknown' },
     source_tokens: document.source_tokens,
@@ -218,5 +223,5 @@ export function createRecordingThreads({ recordingId, startedAt, finalTokens, co
   try { json = JSON.stringify(bundle); } catch { throw invalid('bundle_json'); }
   if (new TextEncoder().encode(json).byteLength > MAX_BYTES) throw invalid('bundle_size');
   const filename = `recording-${document.recording_id}.threads`;
-  return { bundle, json, filename, file: new File([json], filename, { type: 'application/json' }) };
+  return { bundle, json, filename, file: new File([json], filename, { type: 'application/json' }), linkEvidence };
 }

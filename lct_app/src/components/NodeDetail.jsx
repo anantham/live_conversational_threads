@@ -93,6 +93,13 @@ function normalizeContextualRelations(contextualRelation) {
     .map(([name, text]) => [String(name), String(text)]);
 }
 
+// ADR-077: a generated link carries the exact quotes that support it on both endpoints.
+const linkSupport = (edge) => {
+  const quotes = Array.isArray(edge.evidence) ? edge.evidence.filter((c) => c?.utterance_id && typeof c.quote === "string") : [];
+  return { quotes, supporting_utterance_ids: edge.supporting_utterance_ids
+    || [...new Set(quotes.map((c) => String(c.utterance_id)))] };
+};
+
 export default function NodeDetail({
   node,
   chunkDict,
@@ -285,14 +292,14 @@ export default function NodeDetail({
       related_node: displayName(edge.to_node_id),
       relation_text: edge.explanation || "",
       direction: "outgoing",
-      supporting_utterance_ids: edge.supporting_utterance_ids || [],
+      ...linkSupport(edge),
     }));
     const incoming = safeNode.explicit_edges_in.map((edge) => ({
       relation_type: edge.relation_type,
       related_node: displayName(edge.from_node_id),
       relation_text: edge.explanation || "",
       direction: "incoming",
-      supporting_utterance_ids: edge.supporting_utterance_ids || [],
+      ...linkSupport(edge),
     }));
     return [...incoming, ...outgoing];
   }, [contextNodes, safeNode]);
@@ -1040,6 +1047,13 @@ export default function NodeDetail({
                     ) : (
                       <span className="ml-1 text-amber-700">· no direct turn citation</span>
                     )}
+                    {rel.quotes?.length > 0 && <span className="mt-0.5 block space-y-0.5">
+                      {rel.quotes.map((c, k) => <button key={k} type="button" disabled={!onOpenPassage}
+                        onClick={() => onOpenPassage?.({ id: c.utterance_id })} title="Open the quoted line in the source"
+                        className="block text-left italic text-gray-500 hover:text-amber-800 disabled:hover:text-gray-500">
+                        &ldquo;{c.quote}&rdquo;
+                      </button>)}
+                    </span>}
                   </span>
                 </li>
               ))}
