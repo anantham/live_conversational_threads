@@ -24,14 +24,14 @@ function statusLabel(signal) {
   return { active: "new", accumulating: "returning", abandoned: "let go", formalized: "formalized" }[signal.status] || signal.status;
 }
 
-function SignalCard({ signal, busy, note, onNote, onReview }) {
+function SignalCard({ signal, busy, unsure, note, onNote, onReview }) {
   const kept = signal.status === "ready" && signal.human_reviewed;
   return <li className="rounded-lg border border-slate-200 bg-white p-4">
     <blockquote className="border-l-2 border-amber-500 pl-3 text-sm leading-6 text-slate-800">&ldquo;{signal.raw_text}&rdquo;</blockquote>
     <p className="mt-2 text-xs text-slate-500">
       {signal.speaker_id}{signal.conversation_name ? ` · ${signal.conversation_name}` : ""}
       {signal.sightings.length > 1 ? ` · raised in ${signal.sightings.length} conversations` : ""}
-      {" · "}<span className="text-slate-600">{statusLabel(signal)}</span>
+      {" · "}<span className="text-slate-600">{unsure ? "checking what was saved…" : statusLabel(signal)}</span>
     </p>
     <details className="mt-2 text-xs text-slate-600">
       <summary className="cursor-pointer text-slate-500 hover:text-slate-800">Context</summary>
@@ -54,7 +54,7 @@ SignalCard.propTypes = {
   signal: PropTypes.shape({ id: PropTypes.string.isRequired, raw_text: PropTypes.string.isRequired, context_window: PropTypes.string,
     speaker_id: PropTypes.string, conversation_name: PropTypes.string, sightings: PropTypes.array.isRequired,
     status: PropTypes.string.isRequired, human_reviewed: PropTypes.bool, human_review_note: PropTypes.string }).isRequired,
-  busy: PropTypes.bool, note: PropTypes.string.isRequired, onNote: PropTypes.func.isRequired, onReview: PropTypes.func.isRequired,
+  busy: PropTypes.bool, unsure: PropTypes.bool, note: PropTypes.string.isRequired, onNote: PropTypes.func.isRequired, onReview: PropTypes.func.isRequired,
 };
 
 export default function SitesIntentSignals() {
@@ -65,6 +65,7 @@ export default function SitesIntentSignals() {
   const [signals, setSignals] = useState(null);
   const [error, setError] = useState(""); // the token form's or a check's message
   const [failures, setFailures] = useState(() => new Map()); // signal id -> why its review failed
+  const [unsure, setUnsure] = useState(() => new Set()); // reviews of unknown outcome, until the next read
   const [listError, setListError] = useState(""); // why the current list could not be read
   const [notice, setNotice] = useState(""); // a review interrupted by a pause, shown after re-checking
   const [notes, setNotes] = useState(() => new Map());
@@ -113,7 +114,7 @@ export default function SitesIntentSignals() {
         }
         // Anything but "owner" ends the epoch. A confirmed "not owner" also drops the token and
         // unsent notes; an "unknown" keeps them unrendered for a successful retry.
-        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); }
+        if (result === "not-owner") { setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); setUnsure(new Set()); }
         endEpoch(result, { report: result !== "not-owner" });
         return result;
       });
@@ -128,14 +129,14 @@ export default function SitesIntentSignals() {
   // check is unaffected, so the token form appears only for a verified owner.
   const rejectToken = useCallback((from, message) => {
     if (from !== epoch.current) return; // a refusal from an ended epoch changes nothing
-    setToken(""); setError(message);
+    setToken(""); setError(message); setFailures(new Map()); setUnsure(new Set());
     startEpoch();
   }, [startEpoch]);
 
   useEffect(() => {
     void authorize();
     const onVisibility = () => { if (canOpen()) startEpoch(); else endEpoch(); };
-    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); };
+    const onLeave = () => { endEpoch("checking", { report: false }); setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); setUnsure(new Set()); };
     const onReturn = (event) => { if (event.persisted && canOpen()) startEpoch(); };
     // Returning to a visible window (another window may have changed the Site account) re-checks.
     // Losing focus hides private content too (an account can change in another visible window).
@@ -171,7 +172,7 @@ export default function SitesIntentSignals() {
       if ((await authorize(true)) !== "owner" || epoch.current !== current || local.signal.aborted) return;
       try {
         const rows = await listIntentSignals({ token, filter, signal: local.signal });
-        if (epoch.current === current && !local.signal.aborted && generation === listGeneration.current) { setSignals(rows); setListError(""); }
+        if (epoch.current === current && !local.signal.aborted && generation === listGeneration.current) { setSignals(rows); setListError(""); setUnsure(new Set()); }
       } catch (cause) {
         if (epoch.current !== current) return;
         if (cause.code === "token") rejectToken(current, cause.message);
@@ -215,7 +216,8 @@ export default function SitesIntentSignals() {
       setFailures((all) => new Map(all).set(signal.id, unconfirmed
         ? `Saving “${quote}” could not be confirmed (${cause.message}) Check it before trying again.`
         : `“${quote}”: ${cause.message}`));
-      if (unconfirmed) { listGeneration.current += 1; setRefresh((n) => n + 1); }
+      // Until the next read arrives the card is locked and says its state is being checked.
+      if (unconfirmed) { listGeneration.current += 1; setUnsure((ids) => new Set(ids).add(signal.id)); setRefresh((n) => n + 1); }
       // A vanished or formalized signal leaves the list at once; the list is then re-read.
       if (cause.code === "missing" || cause.code === "formalized") {
         listGeneration.current += 1;
@@ -237,7 +239,7 @@ export default function SitesIntentSignals() {
     setDraft(""); setError(""); setToken(value);
   };
 
-  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); endEpoch("checking", { report: false }); void authorize(); };
+  const forget = () => { setToken(""); setDraft(""); setNotes(new Map()); setError(""); setFailures(new Map()); setUnsure(new Set()); endEpoch("checking", { report: false }); void authorize(); };
   const setNote = (id, value) => setNotes((all) => new Map(all).set(id, value));
 
   let body;
@@ -268,7 +270,7 @@ export default function SitesIntentSignals() {
       <button type="button" onClick={() => { setListError(""); setRefresh((n) => n + 1); }} className="text-sm text-slate-700 underline underline-offset-4">Try again</button></div>}
     {signals === null && !listError && <p className="mt-4 text-sm text-slate-500">Loading…</p>}
     {signals && (signals.length
-      ? <ul className="mt-4 space-y-3">{signals.map((signal) => <SignalCard key={signal.id} signal={signal} busy={busy.has(signal.id)}
+      ? <ul className="mt-4 space-y-3">{signals.map((signal) => <SignalCard key={signal.id} signal={signal} busy={busy.has(signal.id) || unsure.has(signal.id)} unsure={unsure.has(signal.id)}
         note={notes.get(signal.id) || ""} onNote={setNote} onReview={review} />)}</ul>
       : <p className="mt-4 text-sm text-slate-500">No intent signals here.</p>)}
   </>;

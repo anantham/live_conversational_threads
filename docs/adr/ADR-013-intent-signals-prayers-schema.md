@@ -421,7 +421,9 @@ boundary and action errors are shown only to a verified owner. Round 8: no block
 three minors (a list read started before a review could overwrite its result; duplicate ids in
 two cases; tests that could not bite), fixed. Round 9: no blocker or major; two minors (concurrent
 review failures hid each other; a lost reply looked like an ordinary failure). Failures are now
-kept per signal, and a review whose outcome is unknown says so, keeps the note and re-reads. All were fixed with regression tests,
+kept per signal, and a review whose outcome is unknown says so, keeps the note and re-reads.
+Round 10: two minors (failure excerpts outlived a token refusal; an unknown-outcome card stayed
+actionable); failures now clear with the token and such a card is locked until the re-read. All were fixed with regression tests,
 or are recorded here.
 
 **Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page

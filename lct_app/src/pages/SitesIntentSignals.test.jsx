@@ -495,3 +495,37 @@ it("says a review could not be confirmed when its reply is lost, keeps the note 
   expect(patches()).toHaveLength(1);
   expect(host.querySelector(`#note-${ID}`).value).toBe("keep this note");
 });
+
+it("drops failure excerpts when the backend later refuses the token", async () => {
+  const second = { ...signal, id: "22345678-1234-4123-8123-123456789abc", raw_text: "Another thread to keep." };
+  let patchCount = 0;
+  mockFetch(true, { onPatch: () => (patchCount++ === 0 ? json({}, 409) : json({}, 401)),
+    list: () => json({ count: 2, items: [signal, second] }) });
+  await render();
+  await enterToken();
+  const keeps = () => [...host.querySelectorAll("li button")].filter((b) => b.textContent === "Keep");
+  await act(async () => keeps()[0].click());
+  await flush();
+  expect(host.textContent).toContain("“Could we keep this open?”");
+  await act(async () => keeps().at(-1).click());
+  await flush();
+  expect(host.querySelector("#lct-backend-token")).not.toBeNull();
+  expect(host.textContent).not.toContain("Could we keep this open?");
+});
+
+it("locks a card whose review outcome is unknown until the list is read again", async () => {
+  let reads = 0, releaseRead;
+  mockFetch(true, { onPatch: () => { throw new TypeError("network down"); },
+    list: () => (reads++ === 0 ? json({ count: 1, items: [signal] })
+      : new Promise((resolve) => { releaseRead = () => resolve(json({ count: 1, items: [{ ...signal, human_reviewed: true }] })); })) });
+  await render();
+  await enterToken();
+  await act(async () => button("Keep").click());
+  await flush();
+  expect(host.textContent).toContain("checking what was saved");
+  expect([...host.querySelectorAll("li button")].every((b) => b.disabled)).toBe(true);
+  await act(async () => releaseRead());
+  await flush();
+  expect(host.textContent).toContain("kept");
+  expect(button("Let go") && [...host.querySelectorAll("li button")].some((b) => !b.disabled)).toBe(true);
+});
