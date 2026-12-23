@@ -7,6 +7,7 @@ import { handleOpenRouter } from './openRouter.js';
 import { handlePersonalProviderCheck } from './personalProviderCheck.js';
 import { handleServiceHealth } from './serviceHealth.js';
 import { handleAuth } from './auth.js';
+import { handleSiteOwner } from './siteOwner.js';
 import { handleMeetings } from './meetings.js';
 import { handleHostedTrial } from './hostedTrial.js';
 import { handleReplayTrial } from './replayTrial.js';
@@ -50,6 +51,8 @@ export default {
     }
     const auth = await handleAuth(request, env);
     if (auth) return auth;
+    const siteOwner = await handleSiteOwner(request, env);
+    if (siteOwner) return siteOwner;
     const replayTrial = await handleReplayTrial(request, env);
     if (replayTrial) return replayTrial;
     const hostedTrial = await handleHostedTrial(request, env);

@@ -18,6 +18,7 @@ import Browse from "../pages/Browse";
 import PrivateFiles from "../pages/PrivateFiles";
 import PublicThreads from "../pages/PublicThreads";
 import SitesPrivacy from "../pages/SitesPrivacy";
+import SitesIntentSignals from "../pages/SitesIntentSignals";
 import Import from "../pages/Import";
 import Analytics from "../pages/Analytics";
 import EditHistory from "../pages/EditHistory";
@@ -50,6 +51,7 @@ export default function AppRoutes() {
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/private-files" element={<PrivateFiles />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/public" element={<PublicThreads />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/privacy" element={<SitesPrivacy />} />}
+      {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/intent-signals" element={<SitesIntentSignals />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/public/:publicId" element={<ThreadsViewer />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/import-audio" element={<SitesAudioImport />} />}
       {import.meta.env.VITE_SITES_MODE === "true" && <Route path="/import-transcript" element={<SitesTranscriptImport />} />}

@@ -344,6 +344,102 @@ re-entry phrasing (generated or templated).
 
 ---
 
+## Amendment — 2026-12-22: owner-only review panel on the Site
+
+**Owner decision 5A (2026-12-22):** rebuild the intent-signals review panel on the Site; the
+data already lives in `intent_signals` / `intent_signal_sightings` (PostgreSQL on the owner's
+LCT backend). Owner-only access. The September 2026 branch `feat/cost-tracking-wire-up`
+(`7141e469`) built a per-conversation review API and tray on the old self-hosted page; it was
+never merged. This amendment keeps its intent (owner-scoped read, two human lifecycle actions,
+immutable evidence) and decides where the panel runs now.
+
+**Positions considered.**
+1. *Copy the rows into the Site's D1 and serve them from the Worker.* Rejected: it would move
+   verbatim private quotes and context windows to Cloudflare, a new disclosure the owner has not
+   approved, and it needs a sync job that does not exist.
+2. *The Worker proxies to the backend.* Rejected: the backend is reachable only on the tailnet
+   (`tailscale serve`, no Funnel); exposing it publicly is an infrastructure change.
+3. **Chosen — the owner's browser reads the backend directly over the tailnet**, the same
+   pattern as the TalkMap bridge (ADR-074) and the M5 speech endpoint. The Worker serves only the
+   page and a yes/no owner check; it never sees the token or the signals.
+
+**Decision.**
+- Backend: `GET /api/intent-signals?status=…&limit=…` lists signals of the configured owner's
+  non-deleted conversations (default statuses active, accumulating, ready; `all` lifts the
+  filter; unknown statuses are refused with 422). `PATCH /api/intent-signals/{id}` sets
+  `status` to `ready` or `abandoned`, `human_reviewed = true` and an optional note, then commits;
+  formalized signals are refused (409); others are 404. `raw_text`, `context_window` and source
+  anchors never change. Every route requires the backend bearer token in the handler
+  (`AUTH_TOKEN`, else `ADMIN_AUTH_TOKEN`) and refuses with 503 when none is configured; the
+  prefix is also listed in `ADMIN_PATH_PREFIXES`.
+- Worker: `GET /api/cloud/owner` → `{owner: true|false}`, true only when `LCT_MEETINGS_OWNER` is
+  configured and equals the verified identity (`provider:id`). No identifier is returned.
+- Site page `/intent-signals` (Sites builds only; linked from Settings for the owner only): a
+  non-owner sees a closed page and nothing is sent to the backend; a failed check says so and
+  offers a retry rather than posing as a refusal. Ownership is re-checked when the tab regains
+  focus and before every backend request; a lost check clears the token and all loaded signals.
+  The owner pastes the backend token for the visit; it is held **only in page memory**, never
+  stored (so another account in the same browser cannot inherit it), and sent only to the
+  build-time backend origin `https://asus-strix-scar.tail4741ad.ts.net` (validated as an https
+  machine on the trusted tailnet, no path; callers cannot choose another), with `credentials:
+  'omit'` and `redirect: 'error'`. Each signal shows the quote, speaker, conversation and context
+  on demand, with **Keep** (ready) and **Let go** (abandoned) and an optional note. Replies that do
+  not match the request (count, id, status, `human_reviewed`) are reported, never displayed.
+- Only the owner's own non-deleted sightings are returned; the denormalized `sighting_count`,
+  `last_sighted_at` and `salience` may include other conversations, so they are neither returned
+  nor used for ordering (newest first instead). A review locks the signal and its conversation
+  together and builds its reply before committing.
+
+- Page lifecycle: one rule, an *epoch*. Private content opens only in a visible window with focus.
+  Hiding the tab, losing or regaining window focus, leaving the page
+  (`pagehide`, including the back-forward cache), forgetting the token, a rejected token or any
+  owner check that does not say "owner" ends the epoch: every request of it is aborted (owner checks included) and loaded signals are dropped;
+  nothing from an ended epoch may change state or send a request. A new epoch starts with one
+  shared owner check, and every list read and review runs a fresh one first. Leaving the page or a
+  confirmed "not owner" also drops the token and unsent notes; a failed check keeps them unrendered
+  for a successful retry. A saved review is applied at once from its validated reply and the current
+  filter is then re-read; a vanished or formalized signal leaves the list at once. A failed
+  identity check in the Worker answers 503, shown as "could not be checked", never "not owner".
+  Every review a pause stops is reported when the epoch ends, counted as unsent (not saved) or
+  sent but unconfirmed (check before retrying); nothing is replayed automatically. A review that asked to save a note succeeds only
+  if the reply carries that note.
+- A review rolls back explicitly on any failure before its commit. Failures are logged by error
+  class only: database and validation errors can carry quotes or notes.
+
+**Review (2026-12-22).** OpenAI `gpt-6.3-astra` via the Codex CLI. Round 1: two blockers (a
+client that accepted any origin; a persisted token any later account in the same browser could
+use) and ten more findings. Round 2: two blockers in the page lifecycle (a review could still be
+sent after forgetting the token; content stayed visible during re-checks) and five more. Round 3:
+two blockers (a check started before hiding could reopen content; the back-forward cache kept the
+session) and eight more, which led to the epoch rule above. Round 4: one blocker (an account
+change in another visible window was not noticed: focus now re-checks) and seven smaller ones.
+Round 5: no blocker; two majors (content stayed up in an unfocused window; a review stopped by a
+pause vanished silently) and three minors. Round 6: two majors (a window made visible without
+focus could reopen; concurrent stopped reviews shared one message) and four minors. Round 7:
+one major (signal ids in two letter cases) and two minors; ids are now lower-cased at the client
+boundary and action errors are shown only to a verified owner. Round 8: no blocker or major;
+three minors (a list read started before a review could overwrite its result; duplicate ids in
+two cases; tests that could not bite), fixed. Round 9: no blocker or major; two minors (concurrent
+review failures hid each other; a lost reply looked like an ordinary failure). Failures are now
+kept per signal, and a review whose outcome is unknown says so, keeps the note and re-reads.
+Round 10: two minors (failure excerpts outlived a token refusal; an unknown-outcome card stayed
+actionable); failures now clear with the token and such a card is locked until the re-read. All were fixed with regression tests,
+or are recorded here.
+
+**Enforcement boundary (stated plainly).** The Worker's owner check only decides what the page
+shows. It uses the Site's existing identity resolution (Google session cookie, or the hosting
+platform's `oai-authenticated-user-id` header, which the meetings owner gate already trusts). The data is protected by the backend token plus tailnet membership; the backend does not
+know the Site identity. Anyone holding the backend token on the tailnet could call the API
+directly, as with every other backend route today.
+
+**Activation (not done by merging).** (1) Deploy the backend change on the Asus and restart.
+(2) Add the Site origin `https://threads.adityaarpitha.com` to `CORS_ALLOW_ORIGINS` on the
+backend, or the browser will refuse the reply. (3) Publish the Site. (4) Signals exist only if
+`INTENT_SIGNAL_DETECTION_ENABLED=true` has been running; otherwise the panel is correctly empty.
+
+**Still out of scope:** formalization, merging duplicates, lull cards, and links from a signal to
+its conversation map on the Site (the backend's conversation ids do not match Site map ids).
+
 ## Related
 
 - `docs/VISION.md` — mission and four-layer architecture
