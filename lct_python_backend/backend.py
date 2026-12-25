@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from lct_python_backend.db import db
+from lct_python_backend.log_redaction import install_query_token_redaction
 from lct_python_backend.middleware import configure_p0_security
 from lct_python_backend.services.env_helpers import env_str, env_str_or_none
 
@@ -77,6 +78,9 @@ lct_package_logger.addHandler(console_handler)
 # Also capture uvicorn logs
 logging.getLogger("uvicorn").addHandler(file_handler)
 logging.getLogger("uvicorn.access").addHandler(file_handler)
+
+# The audio route carries AUDIO_DOWNLOAD_TOKEN in its query string; keep it out of every log.
+install_query_token_redaction(file_handler, console_handler)
 
 logger.info("=" * 60)
 logger.info("LCT Backend Starting - Logging initialized")
