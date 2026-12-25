@@ -661,6 +661,7 @@ server["/health"] = withCORS { request in
 server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let reqStart = Date()
     let requestID = loggableRequestID(request.headers["x-request-id"])
+    UsageNote.current?.model = modelName
     let load = requestLoad.begin()
     defer { requestLoad.end() }
 
@@ -860,6 +861,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         return jsonResponse(415, "Unsupported Media Type", ["error": "the upload is not audio this server can decode"])
     }
     let audioSeconds = Double(audio.length) / audio.processingFormat.sampleRate
+    UsageNote.current?.audioSeconds = audioSeconds
     guard audioSeconds <= Double(maxAudioSeconds) else {
         log("transcribe: refused \(uploadName): \(Int(audioSeconds)) s of audio, over the \(maxAudioSeconds) s limit")
         return jsonResponse(413, "Content Too Large",
@@ -1115,6 +1117,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                 body["_text_timed_pieces"] = NSNull()
             }
         }
+        UsageNote.current?.model = transcript.model
         let asr = (try? asrTiming.get()?.get()).map { " asr=\(seconds($0.seconds))s asr_behind=\($0.othersRunning)" } ?? " asr=- asr_behind=-"
         log("transcribe: ok req=\(requestID) prep=\(seconds(prepared.timeIntervalSince(reqStart)))s\(asr) chars=\(cleanText.count) segs=\(segments.count) elapsed=\(String(format: "%.2f", elapsed))s speakers=\(diarResult?.segments.count ?? 0) text=\(transcript.engine)")
         return jsonResponse(200, "OK", body)
@@ -1198,6 +1201,7 @@ func reply(_ response: HttpResponse, on socket: BoundedSocket, requestUnread: Bo
 
 func serve(_ socket: BoundedSocket) {
     defer { socket.close() }
+    let started = Date()
     let request: HttpRequest
     do {
         request = try HttpParser().readHttpRequest(socket)
@@ -1216,13 +1220,27 @@ func serve(_ socket: BoundedSocket) {
             jsonResponse(413, "Content Too Large",
                          ["error": "the upload is larger than this server accepts", "max_upload_bytes": maxUploadBytes])
         }
-        reply(refusal(request), on: socket, requestUnread: true)
+        let response = refusal(request)
+        reply(response, on: socket, requestUnread: true)
+        usageLog.record(started: started, callerIP: try? socket.peername(), headers: request.headers,
+                        method: request.method, path: request.path, status: response.statusCode, note: nil)
         return
     }
     let (params, handler) = server.dispatch(request)
     request.address = try? socket.peername()
     request.params = params
-    reply(handler(request), on: socket, requestUnread: false)
+    // One per-caller usage line per request except the health probe (UsageLog.swift).
+    let route = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
+    guard route != "/health" else {
+        reply(handler(request), on: socket, requestUnread: false)
+        return
+    }
+    let note = UsageNote.begin()
+    defer { UsageNote.end() }
+    let response = handler(request)
+    reply(response, on: socket, requestUnread: false)
+    usageLog.record(started: started, callerIP: request.address, headers: request.headers,
+                    method: request.method, path: request.path, status: response.statusCode, note: note)
 }
 
 /// Call `body` (bind or connect) with `address`:`port` as a socket address.

@@ -104,8 +104,17 @@ A process whose footprint is above the threshold at startup logs an ERROR and ne
 under a supervisor that restarts on exit; started by hand, a recycle simply stops it.
 
 Install `windowing.py`, `stitching.py`, `long_audio.py`, `memory_counters.py`, `idle_recycle.py`,
-`upload_guard.py` and `voice_interop.py` beside `server.py`; the server imports them.
+`upload_guard.py`, `usage_log.py` and `voice_interop.py` beside `server.py`; the server imports them.
 `golden/golden.py` compares two server builds on synthetic long recordings.
+
+## Per-caller usage log
+
+Every request except `GET /health` adds one JSON line to
+`~/Library/Logs/m5-usage/mlx-stt.jsonl` (`usage_log.py`): UTC time, caller IP, the caller's
+`X-Client` header (or `unknown`), route, model, status, duration and audio seconds. No
+bodies, file names or transcripts. 20 MiB, then 3 rotated copies. `M5_USAGE_LOG=off` turns it
+off and `M5_USAGE_LOG_DIR` moves it (the tests point it at a temporary directory, `conftest.py`).
+TemporalCoordination's daily M5 usage summary reads it; callers should send `X-Client: <name>`.
 
 ## Scope
 

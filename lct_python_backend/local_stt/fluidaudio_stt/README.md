@@ -184,6 +184,13 @@ across slices. Standard and Short turns share 16 tracking slots. A tracker is fo
 never taken away to make room: with all 16 in use, a new `session_id` is
 diarized untracked and the reply says `_session_tracked: false`.
 
+Per request, one usage line (no audio, no text, no upload name) goes to
+`~/Library/Logs/m5-usage/fluidaudio-stt.jsonl` (`UsageLog.swift`, same format as mlx-stt's
+`usage_log.py`): UTC time, caller IP, `X-Client` header or `unknown`, route, model, status,
+duration, audio seconds; `X-Forwarded-For` only from loopback (Tailscale Serve). `GET /health`
+is not logged. 20 MiB, then 3 rotated copies; `M5_USAGE_LOG=off` turns it off.
+`scripts/check_usage_log.py` checks it against a scratch copy.
+
 ## Who can use it
 
 **Anyone who can reach the port.** There is no authentication and no
