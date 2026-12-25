@@ -29,6 +29,43 @@ final class UsageNote {
     static var current: UsageNote? { Thread.current.threadDictionary[key] as? UsageNote }
 }
 
+/// One line of the log. Absent values are written as null, as mlx-stt's usage_log.py does.
+struct UsageRecord: Encodable {
+    let ts: String
+    let service: String
+    let caller_ip: String?
+    let forwarded_for: String?
+    let client: String
+    let method: String
+    let route: String
+    let model: String?
+    let status: Int
+    let duration_ms: Int
+    let audio_seconds: Double?
+    let request_id: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ts, service, caller_ip, forwarded_for, client, method, route, model, status, duration_ms,
+             audio_seconds, request_id
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ts, forKey: .ts)
+        try c.encode(service, forKey: .service)
+        try c.encode(caller_ip, forKey: .caller_ip)
+        try c.encode(forwarded_for, forKey: .forwarded_for)
+        try c.encode(client, forKey: .client)
+        try c.encode(method, forKey: .method)
+        try c.encode(route, forKey: .route)
+        try c.encode(model, forKey: .model)
+        try c.encode(status, forKey: .status)
+        try c.encode(duration_ms, forKey: .duration_ms)
+        try c.encode(audio_seconds, forKey: .audio_seconds)
+        try c.encode(request_id, forKey: .request_id)
+    }
+}
+
 final class UsageLog: @unchecked Sendable {
     static let backupCount = 3
     let service: String
@@ -69,26 +106,20 @@ final class UsageLog: @unchecked Sendable {
             : nil
         let requestID = loggableRequestID(headers["x-request-id"])
         let routeOnly = String((route.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "").prefix(128))
-        let line: [String: Any] = [
-            "ts": formatter.string(from: started),
-            "service": service,
-            "caller_ip": callerIP ?? NSNull(),
-            "forwarded_for": forwarded ?? NSNull(),
-            "client": UsageLog.clientName(headers["x-client"]),
-            "method": method,
-            "route": routeOnly,
-            "model": note?.model ?? NSNull(),
-            "status": status,
-            "duration_ms": Int((Date().timeIntervalSince(started) * 1000).rounded()),
-            "audio_seconds": note?.audioSeconds.map { ($0 * 100).rounded() / 100 } ?? NSNull(),
-            "request_id": requestID == "-" ? NSNull() : requestID,
-        ]
+        let line = UsageRecord(
+            ts: formatter.string(from: started), service: service, caller_ip: callerIP, forwarded_for: forwarded,
+            client: UsageLog.clientName(headers["x-client"]), method: method, route: routeOnly, model: note?.model,
+            status: status, duration_ms: Int((Date().timeIntervalSince(started) * 1000).rounded()),
+            audio_seconds: note?.audioSeconds.map { ($0 * 100).rounded() / 100 },
+            request_id: requestID == "-" ? nil : requestID)
         write(line)
     }
 
-    func write(_ line: [String: Any]) {
+    func write(_ line: UsageRecord) {
         guard let path else { return }
-        guard var data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard var data = try? encoder.encode(line) else {
             log("usage: could not encode a usage record")
             return
         }

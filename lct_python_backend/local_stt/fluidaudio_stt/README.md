@@ -331,6 +331,9 @@ kill "$(cat /tmp/fa-stt.pid)"
 
 ## Checking a build
 
+Export `M5_USAGE_LOG=off` (or a scratch `M5_USAGE_LOG_DIR`) first: the scratch servers the checks start
+inherit it, and without it they add lines to the live `~/Library/Logs/m5-usage/fluidaudio-stt.jsonl`.
+
 There is no Swift test target (the server is one `main.swift` executable), so
 the regression check is `check_upload_safety.py`, run against a **second copy**
 on loopback. It uploads only synthetic audio and refuses port 5096.

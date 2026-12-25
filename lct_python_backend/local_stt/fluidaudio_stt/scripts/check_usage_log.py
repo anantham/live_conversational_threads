@@ -93,13 +93,15 @@ def main():
                               ("request_id", "chk-1"), ("service", "fluidaudio-stt"), ("model", "parakeet-tdt-0.6b-v3")):
                 if real.get(key) != want:
                     failures.append(f"real line {key}={real.get(key)!r}, want {want!r}")
-            if not real.get("audio_seconds") or abs(real["audio_seconds"] - 1.5) > 0.05:
+            if real.get("audio_seconds") != 1.5:
                 failures.append(f"audio_seconds {real.get('audio_seconds')}")
             if not isinstance(real.get("duration_ms"), int) or not str(real.get("ts", "")).endswith("Z"):
                 failures.append(f"duration/ts malformed: {real}")
         if not unknown or unknown.get("forwarded_for") != "100.64.0.7" or status3 != 200:
             failures.append(f"forwarded/unknown line: http {status3}, {unknown}")
         raw = usage.read_text()
+        if "\\/" in raw:
+            failures.append("slashes are escaped in the usage log")
         text = json.loads(body2).get("text", "") if status2 == 200 else ""
         if "private-upload-name" in raw or (text and text in raw):
             failures.append("body content reached the usage log")
