@@ -9,7 +9,8 @@ Test intent:
   3. A saturated 503 is recorded as a 503 (the summary counts sheds per caller).
   4. X-Forwarded-For is recorded only for loopback peers (Tailscale Serve), never
      taken from a remote caller.
-  5. The file is size-capped: it rotates and keeps a bounded number of copies.
+  5. Each line carries the process footprint before and after the request (phys_footprint, MB).
+  6. The file is size-capped: it rotates and keeps a bounded number of copies.
 
 Run: ~/Library/Application\\ Support/mlx-stt/.venv/bin/python -m pytest test_usage_log.py -q
 """
@@ -81,6 +82,9 @@ async def test_one_transcription_is_one_line_with_the_caller_and_no_content(usag
     assert isinstance(line["duration_ms"], int) and line["duration_ms"] >= 0
     assert line["request_id"] == "req-42"
     assert line["ts"].endswith("Z") and line["forwarded_for"] is None
+    own = usage_log.footprint_bytes([os.getpid()]) / (1024 * 1024)
+    for key in ("footprint_mb_before", "footprint_mb_after"):
+        assert isinstance(line[key], int) and 0 < line[key] <= own * 1.1, (key, line[key], own)
     raw = LOG.read_text()
     assert "private-name" not in raw and "secret words" not in raw
 

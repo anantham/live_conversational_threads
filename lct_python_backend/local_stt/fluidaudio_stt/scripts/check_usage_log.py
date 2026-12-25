@@ -5,6 +5,7 @@ Test intent:
 - Every request except GET /health writes exactly one JSON line to
   $M5_USAGE_LOG_DIR/fluidaudio-stt.jsonl with the caller IP, its X-Client name (or
   "unknown"), route, status, duration, model and, once decoded, the audio length.
+- Each line carries the process footprint (MB) before and after the request.
 - Refusals are counted too (a request with no file is a 400 line).
 - X-Forwarded-For is recorded for loopback peers (Tailscale Serve), first hop only.
 - Nothing from the body reaches the line: not the upload name, not the transcript.
@@ -95,6 +96,9 @@ def main():
                     failures.append(f"real line {key}={real.get(key)!r}, want {want!r}")
             if real.get("audio_seconds") != 1.5:
                 failures.append(f"audio_seconds {real.get('audio_seconds')}")
+            for key in ("footprint_mb_before", "footprint_mb_after"):
+                if not isinstance(real.get(key), int) or not 1 <= real[key] < 20000:
+                    failures.append(f"{key}={real.get(key)!r} is not a plausible footprint in MB")
             if not isinstance(real.get("duration_ms"), int) or not str(real.get("ts", "")).endswith("Z"):
                 failures.append(f"duration/ts malformed: {real}")
         if not unknown or unknown.get("forwarded_for") != "100.64.0.7" or status3 != 200:

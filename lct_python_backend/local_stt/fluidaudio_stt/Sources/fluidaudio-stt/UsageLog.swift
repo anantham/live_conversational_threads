@@ -12,11 +12,26 @@ import Foundation
 // M5_USAGE_LOG=off turns it off, M5_USAGE_LOG_DIR moves it, M5_USAGE_LOG_MAX_BYTES caps it
 // (default 20 MiB, then 3 rotated copies). A write failure is logged and never fails a request.
 
+/// This process's physical footprint (TASK_VM_INFO phys_footprint: what Activity Monitor calls
+/// "Memory", swapped/compressed pages and GPU buffers included), or nil if it cannot be read.
+func currentFootprintBytes() -> UInt64? {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return result == KERN_SUCCESS ? info.phys_footprint : nil
+}
+
 /// What a route handler knows that the connection loop does not. One per request, on the serving
 /// thread: route handlers here run synchronously on the thread that `serve` calls them from.
 final class UsageNote {
     var model: String?
     var audioSeconds: Double?
+    /// This process's phys_footprint when the request was dispatched (bytes).
+    var footprintBefore: UInt64? = currentFootprintBytes()
 
     private static let key = "m5usage.note"
     static func begin() -> UsageNote {
@@ -43,10 +58,12 @@ struct UsageRecord: Encodable {
     let duration_ms: Int
     let audio_seconds: Double?
     let request_id: String?
+    let footprint_mb_before: Int?
+    let footprint_mb_after: Int?
 
     enum CodingKeys: String, CodingKey {
         case ts, service, caller_ip, forwarded_for, client, method, route, model, status, duration_ms,
-             audio_seconds, request_id
+             audio_seconds, request_id, footprint_mb_before, footprint_mb_after
     }
 
     func encode(to encoder: Encoder) throws {
@@ -63,6 +80,8 @@ struct UsageRecord: Encodable {
         try c.encode(duration_ms, forKey: .duration_ms)
         try c.encode(audio_seconds, forKey: .audio_seconds)
         try c.encode(request_id, forKey: .request_id)
+        try c.encode(footprint_mb_before, forKey: .footprint_mb_before)
+        try c.encode(footprint_mb_after, forKey: .footprint_mb_after)
     }
 }
 
@@ -111,7 +130,9 @@ final class UsageLog: @unchecked Sendable {
             client: UsageLog.clientName(headers["x-client"]), method: method, route: routeOnly, model: note?.model,
             status: status, duration_ms: Int((Date().timeIntervalSince(started) * 1000).rounded()),
             audio_seconds: note?.audioSeconds.map { ($0 * 100).rounded() / 100 },
-            request_id: requestID == "-" ? nil : requestID)
+            request_id: requestID == "-" ? nil : requestID,
+            footprint_mb_before: note?.footprintBefore.map { Int($0 / 1_048_576) },
+            footprint_mb_after: currentFootprintBytes().map { Int($0 / 1_048_576) })
         write(line)
     }
 
