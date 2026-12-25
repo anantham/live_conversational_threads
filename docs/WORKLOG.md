@@ -1,3 +1,11 @@
+## 2026-12-25 · mlx-stt refuses a busy transcription before reading the upload
+
+Medium risk (service throughput, no auth/privacy change; self-review + tests). `local_stt/server.py`:
+`EarlySaturationGate` (innermost ASGI middleware) answers POST `/v1/audio/transcriptions` with the
+same 503 + Retry-After when the slot is taken, without calling `receive`; the endpoint keeps its check
+for a slot taken mid-upload (shared `_saturated_response`). `Expect: 100-continue` clients never send
+the body; others still upload (uvicorn discards it, nothing is spooled or parsed), so an httpx client
+like the Asus sees no shorter wait. Tests: `local_stt/test_early_saturation.py` (2 fail on the old code).
 ## 2026-12-22 · Intent signals review panel on the Site (owner decision 5A)
 
 High risk (owner-scoped data access and auth) → independent review required before merge.

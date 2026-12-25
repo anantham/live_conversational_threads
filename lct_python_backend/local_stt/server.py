@@ -170,7 +170,67 @@ def _configure_runtime_logging() -> None:
     error_logger.propagate = True
     error_logger.disabled = False
 
+def _saturated_response() -> JSONResponse:
+    """503 + Retry-After: healthy but at capacity (see the client contract above)."""
+    _state["saturated_rejections"] += 1
+    log.warning(
+        "STT saturated: inflight=%d max=%d; rejecting with retry_after=%ds",
+        _inflight["n"],
+        MAX_CONCURRENCY,
+        RETRY_AFTER_S,
+    )
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": str(RETRY_AFTER_S)},
+        content={
+            "error": "Local STT is at processing capacity; retry later.",
+            "code": "local_stt_saturated",
+            "inflight": _inflight["n"],
+            "max_concurrency": MAX_CONCURRENCY,
+            "retry_after_seconds": RETRY_AFTER_S,
+        },
+    )
+
+
+TRANSCRIBE_PATH = "/v1/audio/transcriptions"
+
+
+class EarlySaturationGate:
+    """Refuse a transcription with 503 before its body is read when every slot is taken.
+
+    Before this gate the refusal came from the endpoint, which FastAPI calls only after
+    it has received and parsed the whole multipart upload (up to 102 s of upload,
+    2026-12, for an answer that was known when the headers arrived). Here the app never
+    calls ``receive``, so:
+
+    - a client that sent ``Expect: 100-continue`` gets the 503 instead of
+      ``100 Continue`` and sends no body at all (uvicorn sends 100 only on the first
+      ``receive``);
+    - for any other client the server neither spools nor parses the body; uvicorn
+      discards the bytes as they arrive and keeps the connection usable. A client that
+      writes its whole body before reading (httpx, requests) still reads the 503 only
+      after its upload ends.
+
+    The endpoint keeps its own check for a request that passes here and finds the slot
+    taken when its upload ends.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] == "http" and scope.get("method") == "POST"
+                and scope.get("path") == TRANSCRIBE_PATH and _slots.locked()):
+            usage_log.note(model=DEFAULT_MODEL)
+            await _saturated_response()(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="LCT Local STT (mlx-whisper)")
+# Innermost (the first added): its 503 still passes CORS, the upload guard, the access
+# log and the usage log on its way out.
+app.add_middleware(EarlySaturationGate)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if CORS_ORIGINS == "*" else [o.strip() for o in CORS_ORIGINS.split(",") if o.strip()],
@@ -800,25 +860,11 @@ async def transcribe(
     # Do not create an unbounded wait queue. In the single event loop there is
     # no suspension point between this check and the immediate semaphore
     # acquire, so an available slot cannot be stolen between the two operations.
+    # EarlySaturationGate already refused a request that arrived while the slot was
+    # taken; this check catches one whose upload began while the slot was free and
+    # finished after another request took it.
     if _slots.locked():
-        _state["saturated_rejections"] += 1
-        log.warning(
-            "STT saturated: inflight=%d max=%d; rejecting with retry_after=%ds",
-            _inflight["n"],
-            MAX_CONCURRENCY,
-            RETRY_AFTER_S,
-        )
-        return JSONResponse(
-            status_code=503,
-            headers={"Retry-After": str(RETRY_AFTER_S)},
-            content={
-                "error": "Local STT is at processing capacity; retry later.",
-                "code": "local_stt_saturated",
-                "inflight": _inflight["n"],
-                "max_concurrency": MAX_CONCURRENCY,
-                "retry_after_seconds": RETRY_AFTER_S,
-            },
-        )
+        return _saturated_response()
 
     await _slots.acquire()
     _inflight["n"] += 1
