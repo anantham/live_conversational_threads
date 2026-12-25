@@ -35,6 +35,9 @@ from .stt_response_parsers import (
 
 logger = logging.getLogger("lct_backend")
 
+# X-Client value for the M5 speech services' usage log (no secrets, no user data).
+USAGE_CLIENT_NAME = "lct-backend"
+
 # Default OFF: these traces echo transcript/LLM content (AGENTS.md #9 —
 # diagnostic logging is opt-in). Set TRACE_API_CALLS=1 to enable.
 TRACE_API_CALLS = env_bool("TRACE_API_CALLS", default=False)
@@ -168,6 +171,9 @@ async def transcribe_backend_http_candidate(
     assert_audio_egress_allowed(http_url, purpose="backend HTTP audio STT")
     response = await client.post(
         http_url,
+        # Names this caller in the M5 speech services' per-caller usage log
+        # (local_stt/usage_log.py); without it the M5 can count it only by IP.
+        headers={"X-Client": USAGE_CLIENT_NAME},
         data=form_data,
         files={"file": ("chunk.wav", wav_payload, "audio/wav")},
     )

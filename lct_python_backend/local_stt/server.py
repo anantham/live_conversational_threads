@@ -59,6 +59,7 @@ import numpy as np
 import long_audio
 import memory_counters
 import stitching
+import usage_log
 import windowing
 from idle_recycle import IdleRecycler
 from upload_guard import UploadDeadlineMiddleware
@@ -208,6 +209,8 @@ class RequestAccounting:
 
 
 app.add_middleware(RequestAccounting)
+# Outermost: one per-caller usage line per request (usage_log.py; no bodies, no file names).
+app.add_middleware(usage_log.UsageMiddleware, usage=usage_log.UsageLog("mlx-stt"))
 
 
 async def _access_log(request: Request, inner, receive, send):
@@ -733,6 +736,7 @@ def _diarize(pipe, audio: "_UploadAudio", rid: str = ""):
 
 @app.post("/internal/voice/ecapa")
 async def encode_voice_windows(request: Request):
+    usage_log.note(model="speechbrain/spkrec-ecapa-voxceleb")
     return await encode_scoped_voice(request, _get_ecapa)
 
 
@@ -791,6 +795,7 @@ async def transcribe(
     want_embeddings = _truthy(include_embeddings)
     want_diarize = _truthy(diarize) or want_embeddings          # embeddings need speaker turns
     want_words = _truthy(word_timestamps) or "word" in (timestamp_granularities or "").lower()
+    usage_log.note(model=DEFAULT_MODEL)
 
     # Do not create an unbounded wait queue. In the single event loop there is
     # no suspension point between this check and the immediate semaphore
@@ -895,6 +900,8 @@ async def transcribe(
             else None
         )
         serialized_vad = _serialize_vad_analysis(vad_analysis)
+        if isinstance(vad_analysis, dict):
+            usage_log.note(audio_seconds=vad_analysis.get("total_s"))
         if vad_analysis is not None and _vad_speech_seconds(vad_analysis) < VAD_MIN_SPEECH_S:
             _state["ready"] = True
             log.info("VAD gate: no speech in file=%s -> empty result (transcription skipped)", file.filename)
@@ -924,6 +931,7 @@ async def transcribe(
         def _transcribe_all() -> dict:
             # One thread for every window: MLX aborts when another thread reads its arrays.
             samples = audio.s16()
+            usage_log.note(audio_seconds=len(samples) / SAMPLE_RATE)
             regions = vad_analysis.get("regions") if isinstance(vad_analysis, dict) else None
             plan = long_audio.plan_whisper_windows(samples, regions, WINDOW_SECONDS,
                                                    WHISPER_CUT_TOLERANCE_SECONDS, WINDOW_TAIL_SECONDS)
