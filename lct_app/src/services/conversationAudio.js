@@ -6,8 +6,9 @@ import { apiFetch, API_BASE_URL } from "./apiClient";
  *
  * `GET /api/conversations/{id}/audio` cannot use the bearer header (it is loaded by <audio>
  * tags and plain links), so when the backend sets AUDIO_DOWNLOAD_TOKEN it requires that token
- * as a query parameter. The browser never holds that token itself: the bearer-authenticated
- * `/audio/status` call returns a `download_url` that already carries it. A bare
+ * as a query parameter. Nothing in the bundle carries that token: the bearer-authenticated
+ * `/audio/status` call returns a `download_url` that already includes it, so a signed-in page
+ * receives it at run time (as ViewConversation's player already does). A bare
  * `/api/conversations/{id}/audio` link therefore 401s once the token is set.
  */
 export async function conversationAudioUrl(conversationId, { fetcher = apiFetch } = {}) {

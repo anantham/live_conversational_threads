@@ -12,7 +12,10 @@ from __future__ import annotations
 import logging
 import re
 
-_QUERY_TOKEN = re.compile(r"(?i)([?&]token=)[^&\s\"'#]+")
+# The parameter name may arrive percent-encoded (`%74oken=` decodes to `token=` for FastAPI while
+# the access log keeps the raw query), so each letter may be written either way.
+_NAME = "".join(f"(?:{c}|%{ord(c):02x}|%{ord(c.upper()):02x})" for c in "token")
+_QUERY_TOKEN = re.compile(rf"(?i)([?&]{_NAME}=)[^&\s\"#]+")
 REDACTED = "[REDACTED]"
 
 

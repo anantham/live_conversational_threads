@@ -111,6 +111,13 @@ def test_backend_handlers_redact_propagated_records(tmp_path):
     assert text.count("[REDACTED]") == 2
 
 
+@pytest.mark.parametrize("raw", [
+    f"/a/audio?%74oken={SECRET}", f"/a/audio?x=1&T%4FKEN={SECRET}", f"/a/audio?token={SECRET}'tail",
+])
+def test_encoded_names_and_odd_characters_are_redacted(raw):
+    assert SECRET not in redact_query_tokens(raw)
+
+
 @pytest.mark.parametrize("text", ["/api/share/abc/audio?expires=1&sig=abc", "no tokens here", "/x?tokenish=1"])
 def test_redaction_leaves_other_text_alone(text):
     assert redact_query_tokens(text) == text
