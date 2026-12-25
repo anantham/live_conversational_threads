@@ -80,4 +80,29 @@ describe("Browse Sites access", () => {
     expect(container.textContent).toContain("Server history");
     expect(listSaved).toHaveBeenCalledTimes(1);
   });
+
+  it("downloads audio through the tokenized URL from the authenticated status call", async () => {
+    // A bare /api/conversations/{id}/audio link 401s once AUDIO_DOWNLOAD_TOKEN is set; the
+    // token comes only from the bearer-authenticated status response.
+    vi.stubEnv("VITE_SITES_MODE", "false");
+    listSaved.mockResolvedValue({ json: async () => ({ items: [
+      { file_id: "conv-1", file_name: "Call", created_at: "2026-12-01T00:00:00Z", no_of_nodes: 1 },
+    ] }) });
+    apiFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ download_url: "/api/conversations/conv-1/audio?token=t0k" }) });
+    const assign = vi.fn();
+    const realLocation = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...realLocation, assign } });
+    try {
+      await renderBrowse();
+      const audio = [...container.querySelectorAll("button")].find((b) => b.textContent.trim() === "Audio");
+      expect(audio).toBeTruthy();
+      expect(container.querySelector('a[href*="/audio"]')).toBeNull();
+      await act(async () => audio.click());
+      expect(apiFetch).toHaveBeenCalledWith("/api/conversations/conv-1/audio/status", expect.anything());
+      expect(assign).toHaveBeenCalledWith("https://owner.example/api/conversations/conv-1/audio?token=t0k");
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: realLocation });
+    }
+  });
 });

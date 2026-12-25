@@ -8,7 +8,8 @@ import ConnectedLocalFolder from "../components/browse/ConnectedLocalFolder.jsx"
 import IndrasNetAudioLibrary from "../components/browse/IndrasNetAudioLibrary";
 import PrivateFiles from "./PrivateFiles";
 import PublicThreads from "./PublicThreads";
-import { apiFetch, API_BASE_URL } from "../services/apiClient";
+import { apiFetch } from "../services/apiClient";
+import { conversationAudioUrl } from "../services/conversationAudio";
 import { useDataProvider } from "../services/dataProvider";
 import { useThreadsFileDrop } from "../hooks/useThreadsFileDrop";
 import {
@@ -156,6 +157,22 @@ export default function Browse() {
   // Export one conversation as a self-contained .threads artifact (ADR-036) —
   // same endpoint ViewConversation uses; download the file, then open it at
   // /view (static, server-free) to iterate views on the raw underneath.
+  // The audio route needs the download token the backend hands out on the bearer-authenticated
+  // status call; a bare link to it fails once AUDIO_DOWNLOAD_TOKEN is set.
+  const downloadAudio = async (conv) => {
+    try {
+      const url = await conversationAudioUrl(conv.file_id);
+      if (!url) {
+        alert("No stored recording for this conversation.");
+        return;
+      }
+      window.location.assign(url);
+    } catch (err) {
+      console.error("[Browse] audio download failed:", err);
+      alert(`Audio download failed: ${err.message}`);
+    }
+  };
+
   const exportThreads = async (conv) => {
     if (exporting) return;
     setExporting(conv.file_id);
@@ -606,14 +623,17 @@ export default function Browse() {
                   </button>
 
                   {/* Download Audio */}
-                  <a
-                    href={`${API_BASE_URL}/api/conversations/${conv.file_id}/audio`}
+                  <button
+                    type="button"
                     className="inline-flex min-h-11 shrink-0 items-center px-3 py-1 text-xs text-blue-500 opacity-100 transition hover:text-blue-600 sm:min-h-0 sm:px-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void downloadAudio(conv);
+                    }}
                     title="Download Audio"
                   >
                     Audio
-                  </a>
+                  </button>
 
                   {/* Delete */}
                   <button

@@ -101,6 +101,7 @@ from lct_python_backend.services.thread_observability_service import (
 )
 from lct_python_backend.services.transcript.transcript_processing import TranscriptProcessor
 from lct_python_backend.services.env_helpers import env_bool
+from lct_python_backend.log_redaction import redact_query_tokens
 
 logger = logging.getLogger("lct_backend")
 
@@ -2498,8 +2499,8 @@ class WsSessionContext:
                             f"/api/conversations/{self.state.conversation_id}/audio"
                         )
                 logger.info("[WS][AUDIO] session=%s conversation=%s sending audio_ready to client download_url=%s",
-                          self.state.session_id, self.state.conversation_id, 
-                          audio_ready_payload.get("download_url"))
+                          self.state.session_id, self.state.conversation_id,
+                          redact_query_tokens(str(audio_ready_payload.get("download_url") or "")))
                 await _safe_send_json(self.websocket, audio_ready_payload)
                 self._record_observability_event(
                     event_type="audio_ready",
