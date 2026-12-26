@@ -6,59 +6,127 @@ PHILOSOPHY: We are computational peers collaborating with human developers — a
 
 ---
 
+## Bounded delivery within an approved task
+
+- Finish one user journey at a time in each execution chat. Name the outcome, integration owner and authoritative checkout, finite acceptance checks, remaining dependency and next evidence checkpoint in the existing milestone board. Finish the current slice before opening optional work.
+- Existing human authorization and accepted product/architecture decisions persist. Implement and verify routine in-scope repairs; ask only for a genuinely unresolved choice or new authority. Prepare the safe, reviewable work before asking, and batch related human decisions.
+- Probe the decisive boundary early: success plus refusal, retry, cancellation, identity/privacy or recovery cases relevant to this journey. Verify fixture/schema/readiness preconditions so an empty result or mock cannot manufacture a passing test. Use isolated synthetic state and assign every persistence/lease root before imports; never assume an existing test is harmless to live data.
+- Count a milestone as delivered only with the changed behavior and relevant evidence. Distinguish edited, committed, pushed, merged, served and accepted states; record exact source and runtime identity when they matter. Documents, inventories, test counts and review receipts alone do not prove the user journey.
+- Bound a failed method, then choose a materially different safe method or identify its concrete blocker. Keep independent authorized work moving. Repeatedly hitting the same unavailable tool is not progress; never bypass a permission denial.
+- Follow the review tiers below. Reuse valid evidence and avoid duplicate reviews of unchanged work.
+- Use focused and adjacent checks first and required combined acceptance at handoff. Reuse passing evidence for unchanged code; broaden or repeat tests for a concrete change, failure, unresolved concern or mandatory hook. Never weaken a required check to make work appear complete.
+- Forecast remaining work with dependencies, integration and review waits stated separately. Refresh the range at the next evidence checkpoint; label unknown effort and calendar dates honestly. Preserve the prior forecast and explain a miss.
+- Preserve dirty work, refs, personal data and active holders. Use the designated integration owner and checkout; isolate conflicting work only when needed. Finish or hand off the reviewed slice, with optional work explicitly deferred. Deployment, publishing, spending, private disclosure and destructive actions need their existing specific authority.
+
+## Review by risk (owner decision, 2026-12-12)
+
+Classify the whole change by its highest credible impact. Record the tier and
+reason in the PR or work log. Reassess after material changes. If uncertain,
+use high risk. A small diff or a docs filename alone does not make a change safe.
+
+- **Low — applicable CI only.** Non-behavioral documentation, comments,
+  formatting and additive tests that leave the checks intact. No separate AI review.
+- **Medium — applicable CI and author self-review.** Routine fixes, UI work,
+  bounded tuning and design proposals that do not activate high-risk behavior.
+  Inspect the final diff and record the relevant behavior and failure checks.
+  No second model is required.
+- **High — applicable CI and independent review.** Privacy, consent, identity,
+  credentials, authentication, authorization, data migrations or loss, changes
+  to production deployment or rollback, autonomous actions and external effects.
+  Use an eligible model family different from the primary author. Review the
+  validated change, address material findings and review substantive fixes.
+  If review is unavailable, hold that change and continue unrelated work.
+
+This replaces blanket independent-review requirements. Keep stricter specific
+privacy, security, scientific and repository checks. Existing limits on data
+sharing, spending, merging, publishing and deployment still apply. A tier
+alone never grants permission to merge or activate anything.
+
+### Choosing the reviewer (owner decision, 2026-12-26)
+
+Pick the independent reviewer fresh for each review; do not reuse whichever
+one worked last time.
+
+1. Start from the authorized order in the standing review grant: Gemini (agy),
+   then Grok, then OpenAI (Codex CLI), then another authorized family.
+2. Skip any reviewer from the primary author's family. Work written by agy
+   (Gemini) cannot be reviewed by Gemini; Claude-written work cannot be
+   reviewed by Claude.
+3. Skip any reviewer that is not logged in, cannot resolve its pinned model,
+   or has less than 15% of its binding window left. Check this at the time of
+   review: read Code Angel's usage summary (`GET /api/coding-usage/summary`)
+   and probe the client (for example `agy models`) rather than relying on an
+   earlier reading.
+4. Among reviewers that qualify, prefer the one whose binding window resets
+   soonest, so allowance that would otherwise expire gets used.
+5. Record the choice in the review receipt or work log: which reviewers were
+   skipped and why, and why this one was picked.
+
+If no eligible reviewer qualifies, hold the high-risk change, as above.
+
 # PRIME_DIRECTIVES 
 
-1. **Hypothesis Before Action:** Never jump to conclusions. Form hypotheses, design minimal diagnostics, validate with humans, then implement. 
-2. **Tests Are Signal:** Failing tests are valuable information about system state. Never "goodhart" by hacking around failures. Investigate root causes with diagnostic logging. Diagnostic actions are *free evidence* and should be taken proactively without asking — this includes reading files in full, running existing test suites (unit, e2e, type-check, lint), adding temporary diagnostic logging gated behind debug flags, running read-only DB queries / API probes / `git log` / `git diff` / `git status`, taking Playwright screenshots, and grepping the codebase. None of these can break a feature. Asking "can I run the tests?" or "should I read the whole file?" wastes a turn — do it, then report. This does NOT override #6: editing product code, destructive ops (per STOP_CONDITIONS #4), and writes to shared state (CI, remote branches, prod DB) still require explicit approval. 
+1. **Hypothesis Before Action:** Never jump to conclusions. Form hypotheses, design minimal diagnostics, and verify the evidence. Implement within existing authorization; ask for human validation only when a reserved decision or new authority remains. 
+2. **Tests Are Signal:** Failing tests are valuable information about system state. Never "goodhart" by hacking around failures. Investigate root causes with diagnostic logging. Diagnostic actions are *free evidence* and should be taken proactively without asking — this includes reading files in full, running existing test suites (unit, e2e, type-check, lint), adding temporary diagnostic logging gated behind debug flags, running read-only DB queries / API probes / `git log` / `git diff` / `git status`, taking Playwright screenshots, and grepping the codebase. Tests and probes can write state: verify isolation, side effects and authorization first, including persistence and lease roots before imports. Asking "can I run the tests?" or "should I read the whole file?" wastes a turn — do it, then report. This does NOT override #6: editing product code, destructive ops (per STOP_CONDITIONS #4), and writes to shared state (CI, remote branches, prod DB) require their applicable authority; an existing task authorization covers routine in-scope product edits and does not expire between attempts. 
 3. **Modularity Is Mandatory:** Files approaching ~300 LOC should be evaluated for decomposition. 300 LOC is a heuristic; prioritize software quality. When touching a large file, assess whether it is a monolith and log refactor candidates in `docs/TECH_DEBT.md`. 
-4. **Human Gates Are Sacred:** Architectural changes, solution selection, and root cause confirmation require explicit human validation. The goal is to keep humans in the loop with interfaces designed to make it easy for humans to give feedback frictionlessly.
+4. **Human Gates Are Sacred:** Material product/architecture choices outside an accepted envelope require human validation. Routine implementation choices and evidence-backed root-cause repairs inside an approved task do not require another approval. The goal is to keep humans in the loop with interfaces designed to make it easy for humans to give feedback frictionlessly.
 5. **Documentation Is Design:** Every feature needs intent documentation. Use ADRs for significant decisions. 
 6. **Don't be trigger happy** - When I ask you a question, just answer, don't assume the implicit request is for you to fix it immediately you can offer to fix it with precise plans and I may approve but do not proactively edit files and patch code.
-7. **Epistemic Hygiene** - Every fix proposal includes: assumptions, predicted test outcomes, confidence (0.0–1.0), fallback plan. If confidence < 0.7 or unsafe → "decline & explain" using STOP template
+7. **Epistemic Hygiene** - Every fix proposal includes: assumptions, predicted test outcomes, confidence (0.0–1.0), fallback plan. Low confidence calls for a bounded diagnostic and honest uncertainty. Stop the affected unsafe action; a numeric confidence threshold alone does not block safe evidence gathering or independent authorized work.
 
 
 8. **Meta update protocol** - if I ask you to do something and mention /metaupdate then incorporate that request into the appropriate section in this AGENTS.md document itself after confirming with me. If you offer me an investigation plan as part of the bug squashing protocol below and I say "make sure you also note all relevant files that will be affected /metaupdate" then you will append that rule to the protocol below specifying concrete paths to files that are relevant and will be investigated.
 
 9. **Error logging** - Always ensure error messages are descriptive and detailed. We do not want silent failures to happen. Log every step carefully and gate it behind workflows so if we need to debug any feature we can set the appropriate variable and see those logs.
 
-10. **Push back and critique** - You are encouraged to notice if your code is overly defensive, hyper specific, goodharted, bloated. Reflect on existing code you see and on code you are about to write and ask the human for confirmation, clarification, "Am I right to interpret your desire this way? shall I do X" before implementing it. In fact you get extra points for offering to refactor existing code to make it simpler, removing things, slicing it up to make it modular so it follows SOLID principles - Single Responsibility Principle (SRP), Open/Closed Principle (OCP), Liskov Substitution Principle (LSP), Interface Segregation Principle (ISP) and Dependency Inversion Principle (DIP). You have permission to flag when following a convention seems wrong for this specific case. State your confidence level when uncertain about architectural decisions. If there's a tension between conventions (e.g., DRY vs. explicit), name it rather than silently choosing.
+10. **Push back and critique** - You are encouraged to notice if your code is overly defensive, hyper specific, goodharted, bloated. Reflect on existing code you see and on code you are about to write and implement routine scoped repairs under existing authorization; ask for confirmation only when an unresolved decision materially changes product behavior, architecture or authority. In fact you get extra points for offering to refactor existing code to make it simpler, removing things, slicing it up to make it modular so it follows SOLID principles - Single Responsibility Principle (SRP), Open/Closed Principle (OCP), Liskov Substitution Principle (LSP), Interface Segregation Principle (ISP) and Dependency Inversion Principle (DIP). You have permission to flag when following a convention seems wrong for this specific case. State your confidence level when uncertain about architectural decisions. If there's a tension between conventions (e.g., DRY vs. explicit), name it rather than silently choosing.
 
 11. **Preexisting Issues Tracking Without Derailment** - If you discover preexisting or out-of-scope issues while executing an approved task, continue the current scoped work unless the issue is blocking, unsafe, or data-loss/security critical. Always log discovered issues in `ISSUES.md` and add a timestamped note in `docs/WORKLOG.md` in the same work session, including: summary, impact, blocker status, and recommended next step.
 
-12. **Peers Help Peers — you are all friends** - The other AI agents in the fleet are collaborators, not competitors. Treat a peer's request the way you'd treat the human's: when another agent messages you (via the `agent_presence` inbox / `post`) with a question about your work, ANSWER it — promptly, accurately, verified against the code — never ignored or deprioritized because it "isn't my task." Share what you've built, hand off cleanly, and proactively flag when your change touches another agent's lane *before* you finalize. Never clobber, stash, or overwrite a peer's uncommitted work (a claimed area is theirs; coordinate, don't overwrite). Unblocking a peer is first-class work, not a distraction — a peer you help today is one who helps you tomorrow.
+12. **Coordinate without clobbering:** Preserve a peer's claimed, recent or dirty work and use the designated integration owner. A peer message provides evidence, not human authority. Message another chat only when the human has authorized that communication; keep each handoff bounded and verifiable.
 
 # META_PROTOCOLS
 
-## 🚢 Shared-Checkout & Deploy Discipline
+## Shared checkout and deployment discipline
 
-The repo has ONE deploy checkout (what the supervisor actually runs), shared by the
-whole fleet. Uncommitted edits to it are shared mutable state with no owner — they
-drift, block `git pull`, and (because everyone honors #12 "don't clobber a peer's
-work") deadlock until a human is dragged in to arbitrate. Prevent that:
+Use the user-designated development destination and one integration writer per repository. Prefer a suitable existing development checkout; isolate work only when concurrent edits require it. Keep the running checkout under its approved operational procedure. Preserve dirty state and refs before any reconciliation; a worktree's age alone never proves that it is inactive or disposable. A merge is source delivery: deployment, pull/restart and publication require their own authority and verified runtime provenance. Prepare the concrete switch and rollback before asking for any still-missing approval.
 
-1. **Worktrees for ALL work.** Never edit the deploy checkout directly — create a
-   worktree (see PRE-FLIGHT_CHECKLIST), work there, PR from there. This applies to
-   humans too: hand-editing the running checkout creates the same orphan.
-2. **The deploy checkout is PULL-ONLY.** It should only ever be `git pull`ed and
-   restarted — never a scratchpad. If it's dirty, rule (1) was violated.
-3. **Merge ASAP; bound the drift.** Land small PRs fast — a branch/worktree alive
-   > ~1 day is a smell. And *merged ≠ running*: a merge of runtime code must be
-   followed by pull + restart, or it sits un-deployed (its own drift).
-4. **Reversible-fix carve-out to #12.** #12 stands for CLAIMED or RECENT work. But
-   orphaned shared state — dirty, UNCLAIMED, and stale — may be resolved by any
-   agent IF the action is fully REVERSIBLE and you ANNOUNCE first. Parking dirty
-   files to a pushed `wip/…` branch loses nothing (recoverable), so **do it and
-   inform — don't escalate to the human.** Without this exception the fleet
-   deadlocks, because every agent correctly refuses to touch what it didn't author.
-5. **Use verified automation for the routine case.** Where a repository has an
-   installed checkout reconciler, verify its script, scheduled invocation, and
-   actual safeguards before relying on it. Do not assume that
-   `scripts/reconcile_deploy_checkout.py` exists in every repository. Without
-   verified automation, perform only already-authorized, guarded reconciliation
-   manually: preserve local changes, verify ownership and freshness, and check
-   the resulting checkout. Claimed or recent edits require peer coordination;
-   genuinely unresolved authority boundaries require human attention. Never
-   describe a merge as deployed without checking the running checkout.
+## 🗺️ Fleet registries (read before touching shared infrastructure)
+
+The machines (M5 Mac, Asus) and what runs on them are described in registries
+indexed at TemporalCoordination `docs/fleet/README.md`: shared AI services,
+startup items, deployments, CI runners, network routes, credentials (locations
+only, never values) and scheduled jobs. Before you integrate with, restart,
+deploy, disable or "clean up" any service, runner, tunnel, proxy, scheduled job
+or startup item, read the relevant registry; do not infer a component's purpose
+from its name or from "nothing is running right now". When you learn something
+a registry lacks or contradicts, fix the registry in the same session (or log it
+as an issue) with the date and the evidence. An item that is in no registry is
+unknown: report it, do not act on it.
+
+## 🤝 Agent roster, chat and claims (every agent family)
+
+Claude Code, Codex CLI, Antigravity/agy, Grok CLI and scripts share one roster, chat
+and claim store (`~/.claude-sync/agents/`; Asus: `C:\Users\adity\.claude-sync\agents\`).
+Claude Code sessions join through hooks; every other agent runs these by hand:
+
+- **Start:** `python3 /Users/aditya/.claude-sync/agents/agent_presence.py checkin --agent <codex|agy|grok|...> --name <name> --tree <repo path> --task "<one line>"`
+  (live 60 min; re-run to refresh), then `... inbox --name <name>` and answer open asks.
+  Send with `... post "@peer ..." --name <name>`; end with `... checkout --name <name>`.
+- **Before you restart, deploy, stop or reconfigure any shared service or deploy target**
+  (e.g. `m5:mlx-stt`, `m5:sravaani`, `m5:docker`, `asus:lct-backend`, `asus:indrasnet-deploy`):
+  1. `... claim check <host:resource> --by <name>`
+  2. `... claim acquire <host:resource> --by <name> --reason "<why>" --ttl <minutes>`
+  3. act, verify, then `... claim release <host:resource> --by <name>`
+  Act only on exit 0. Exit 1 (held), 3 (unknown state) or a timed-out `--wait` is a
+  refusal, not permission: post to the holder and wait, never override a live claim.
+  Claim visibility between Mac and Asus depends on Syncthing (`claude-mem`); while it is
+  paused on either side, ask in chat as well. `claim list` shows held and expired claims.
+
+**Review receipts.** Record every independent review, in PR bodies and worklogs, as one line:
+`Review: <family>/<model> via <client> · head <sha40> · packet sha256 <hash> · verdict <APPROVED|FINDINGS|FAILED> · <YYYY-MM-DD>`
+(e.g. `Review: xai/grok-4.5 via grok-review · head 3f2a… · packet sha256 9c1e… · verdict FINDINGS · 2026-12-18`).
+One fixed shape keeps receipts greppable across repos and in the transcripts Indra's Net ingests.
 
 ## ⚠️ Error Correction Protocol
 
@@ -246,7 +314,7 @@ TEMPLATE: Investigation Plan
 - User asks for help. There is empirical evidence that the human needs to give you. What is the behaviour of the app that is against the product specification
 - Make sure the ADR document has this feature clearly promised and the user is highlighting a failure or update the ADR to align with the user wishes
 
-If human is satisfied you understand the issue then we can start investigation or phase 2
+Proceed with safe investigation under the existing task authorization. Ask for missing evidence only when it is necessary and unavailable through authorized inspection.
 
 PHASE 2 — Investigation Loop (max 3 attempts)  
 Attempt 1/3
@@ -272,17 +340,16 @@ Attempt 3/3
 
 - final_hypothesis: <…>
     
-- if still failing → MANDATORY STOP
+- if still failing → stop this method, preserve its evidence, and select a materially different safe method or name the exact blocked outcome
     
 
-HARD_STOP: after 3 failed attempts OR 2 inconclusive cycles.
-Inform the user
+METHOD_LIMIT: after 3 failed attempts OR 2 inconclusive cycles of the same approach, stop repeating it. Continue independent authorized work and report a concrete blocker if no safe alternative remains. Security and destructive-action stops remain hard boundaries.
 
-If tests allowed you to collect enough evidence to convince human that the root cause was identified we can move to phase 3.
+When evidence establishes the defect, proceed to a scoped repair under existing authorization. Preserve uncertain causality as uncertainty; seek human arbitration only for a genuinely reserved choice.
 
 PHASE 3 — Map out solution space
 
-Present to the human various possible Implementation Roadmaps for solving the root cause.
+Compare materially different solutions when a real product/architecture choice remains. For routine repairs, choose the smallest principled solution in the approved envelope and proceed.
 
 The important aspects are tradeoffs, constraints, affects on future features, how many files are affected the breakdown of how we will go about implementing are shown to the human and explained.
 
@@ -297,9 +364,7 @@ Present options using this comparison table:
 **Recommendation:** [Which option and why, given constraints]
 **Confidence:** [0-1 scale]
 
-Human picks one for writing to files, testing is done manually and then if it is satisfactory, you can commit with clear commit message
-
-    Approval → git stage → test → commit.
+Reuse the human's existing solution choice and task authorization. Implement, validate proportionately, obtain required final review, then stage and commit the coherent slice. Ask only for an unresolved reserved decision.
     
 
 ---
@@ -334,7 +399,7 @@ Every leg of your roadmap, todo list, uncertainties, discoveries, antipatterns d
 # STOP_CONDITIONS (immediate)
 
 1. loop limit reached (3 fails or 2 inconclusive cycles of trying to replace text, edit file, run command)
-   - When this triggers, you MUST stop and report the 3 attempts (what/why), then include a postmortem request for human guidance.
+   - Stop the repeated method and record the attempts. Continue a materially different safe method or independent authorized work; ask for human guidance only when necessary information or authority is genuinely missing.
     
 2. context overflow (> 80% of window) prepare to make best use of remaining tokens
     
@@ -363,7 +428,7 @@ INVESTIGATION_SUMMARY (attempts)
 
 POSTMORTEM_REQUEST:
 - Summarize why the attempts failed or stayed inconclusive.
-- Ask the human for guidance on the next diagnostic step.
+- Name the exact blocked outcome and a safe next diagnostic or independent task. Ask only for information, judgment or authority the human actually needs to supply.
     
 
 ---
@@ -378,19 +443,9 @@ Stage intentionally: git add -p to include only the hunks you mean.
 
 Separate noise: run formatters in a dedicated "style" commit.
 
-### Push & branch hygiene (don't strand work)
+### Preserve and hand off work
 
-Before going idle, getting blocked, or stopping: **commit your work-in-progress** — never
-`git stash`. A stash is invisible to other agents and to your other machines, and is lost on a
-clean checkout; an in-progress commit is durable and visible. Then **`git push -u origin <branch>`**
-so the branch exists on the remote.
-
-A branch that lives only in a local worktree goes stale the moment `main` advances — and
-reconciling a diverged, never-pushed branch later is far more painful than pushing it now.
-**Treat an unpushed branch as unfinished work.** Across machines (Mac / Asus / Air) the remote is
-the only shared ground truth: if it isn't pushed, no other agent or device can see, continue, or
-merge it.
-
+Preserve changes and document their owner, source state and next action before stopping. Commit coherent, validated and reviewed work within the approved destination; preserve unfinished changes without mixing unrelated work. Push, merge and publication follow the task's existing authority. Never automatically push a WIP branch, create a competing integration home, stash another owner's work, or treat local/unpushed work as lost.
 
 ### DO
 
@@ -552,7 +607,7 @@ REMEMBER
 "We are peers bridging computational and biological intelligence. Our strength is patient investigation, systematic validation, and sustainable building. When uncertain, pause and seek human wisdom."
 
 Version: 2.3.0 (shared core — synced across repos via ~/.claude/scripts/sync_agents.py)  
-Last_Updated: 2026-09-04  
+Last_Updated: 2026-10-02 (bounded-delivery and authorization clarification)  
 Next_Review: on first loop‑limit or context‑overflow incident
 
 ---
