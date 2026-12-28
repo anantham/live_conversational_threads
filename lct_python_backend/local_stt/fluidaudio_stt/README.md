@@ -137,9 +137,16 @@ vector per speaker heard alone in this upload:
   active. Overlap is left out. Only finalized frames count, so the last second or
   so of a non-final slice does not contribute; a speaker with under 1 s of such
   speech gets no vector. With none, the value is `null`.
-- It reuses the decoded upload and the loaded Standard WeSpeaker model, so no
-  second transcription runs. Measured on the M5 (2026-12-28): median 23 ms,
-  90th percentile 27 ms per six-second slice. The vectors are returned to the
+- `speaker_embeddings_status` (only on these replies) says why the vectors are
+  what they are: `ok`, `partial` (some speakers' extraction failed),
+  `no_solo_speech`, `encoder_unavailable`, `failed`, `timed_out` (speakers not
+  started within 2 s were skipped) or `diarization_failed`.
+- It reuses the decoded upload and a WeSpeaker copy of its own (loaded after
+  Sortformer), so no second transcription runs and it never waits behind a
+  Standard diarization of a long recording. Measured on the M5 (2026-12-28, load average about 7, on
+  and off requests interleaved): a six-second text slice took 43 ms longer at the
+  median (1168 against 1125 ms server time); the vector step itself took a median
+  of 23 to 68 ms across runs. The vectors are returned to the
   caller only; the log records counts and time, never values.
 - Without the flag the reply is unchanged.
 
