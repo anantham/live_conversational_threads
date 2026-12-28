@@ -721,8 +721,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     }
     // Speaker-only requests may ask for voice vectors only with exactly one `sortformer` profile field;
     // every other combination is refused here as before, with the same body.
-    let asksSortformerOnly = parts.filter { $0.name == "diarization_profile" }.map { String(decoding: $0.body, as: UTF8.self) }
-        == [LiveDiarizationProfile.sortformer.rawValue]
+    let profileFields = parts.filter { $0.name == "diarization_profile" }
+    let asksSortformerOnly = diarizationOnly && includeEmbeddings && profileFields.count == 1
+        && profileFields[0].body.elementsEqual(LiveDiarizationProfile.sortformer.rawValue.utf8)
     if diarizationOnly, !(diarizeRequested && liveSlice && sessionId != nil && !includeTokenTimings
                          && (!includeEmbeddings || asksSortformerOnly) && !includeVoiceSamples) {
         return jsonResponse(400, "Bad Request", [
@@ -733,7 +734,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     guard diarizationOnly || service != nil else {
         return jsonResponse(503, "Service Unavailable", ["error": "models still loading"])
     }
-    let requestedProfiles = parts.filter { $0.name == "diarization_profile" }
+    let requestedProfiles = profileFields
     let profile: LiveDiarizationProfile
     if requestedProfiles.isEmpty {
         profile = .standard
@@ -928,9 +929,11 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                         let status: String
                         if clips.isEmpty {
                             status = "no_solo_speech"
-                        } else if sortformerVoiceHolder.service != nil, !SortformerVoiceEncoder.admit() {
-                            status = "busy"
                         } else if let encoder = sortformerVoiceHolder.service {
+                          // The holder is read once: admission and release always pair on this branch.
+                          if !SortformerVoiceEncoder.admit() {
+                            status = "busy"
+                          } else {
                             defer { SortformerVoiceEncoder.release() }
                             let outcome = await encoder.embed(
                                 clips, deadline: ContinuousClock.now + .milliseconds(Int(sortformerVoiceDeadlineSeconds * 1000)))
@@ -940,6 +943,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                             status = outcome.expired ? "timed_out"
                                 : outcome.failures == 0 ? "ok"
                                 : voices.isEmpty ? "failed" : "partial"
+                          }
                         } else {
                             status = "encoder_unavailable"
                         }

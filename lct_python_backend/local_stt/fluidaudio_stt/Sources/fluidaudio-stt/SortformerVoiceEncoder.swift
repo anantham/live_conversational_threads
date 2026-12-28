@@ -22,7 +22,9 @@ actor SortformerVoiceEncoder {
     }
 
     nonisolated static func release() {
-        admission.lock(); admitted -= 1; admission.unlock()
+        admission.lock(); defer { admission.unlock() }
+        precondition(admitted > 0, "Sortformer voice admission released without being taken")
+        admitted -= 1
     }
 
     struct Outcome {
@@ -41,7 +43,8 @@ actor SortformerVoiceEncoder {
 
     /// One vector per clip. Clips not started by `deadline` are skipped and reported as `expired`. A model
     /// call already running is not interrupted (each took tens of milliseconds on the M5); with two
-    /// requests admitted at most, the wait is bounded by about two requests' worth of such calls. A clip whose extraction
+    /// requests admitted at most, queued work is bounded, but a call that stalls is not: it holds its
+    /// request (and that request's audio) until it returns. A clip whose extraction
     /// fails, or whose vector has the wrong size or a non-finite value, counts as a failure.
     func embed(_ clips: [String: [Float]], deadline: ContinuousClock.Instant) -> Outcome {
         var outcome = Outcome()
