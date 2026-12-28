@@ -9,13 +9,16 @@ func soloSpeakerRanges(
     predictions: [Float], firstStoredFrame: Int, frameStart: Int, frameEnd: Int,
     samples: Int, speakerCount: Int, samplesPerFrame: Int
 ) -> [String: [Range<Int>]] {
+    guard speakerCount > 0, samplesPerFrame > 0 else { return [:] }
     let storedEnd = firstStoredFrame + predictions.count / speakerCount
     let lower = max(frameStart, firstStoredFrame)
     let upper = min(frameEnd, storedEnd)
-    guard speakerCount > 0, samplesPerFrame > 0, lower < upper else { return [:] }
+    guard lower < upper else { return [:] }
     var ranges: [String: [Range<Int>]] = [:]
     for frame in lower..<upper {
         let base = (frame - firstStoredFrame) * speakerCount
+        let frameScores = predictions[base..<(base + speakerCount)]
+        guard frameScores.allSatisfy(\.isFinite) else { continue }  // an unknown score is not "below 0.5"
         let active = (0..<speakerCount).filter { predictions[base + $0] >= 0.5 }
         guard active.count == 1 else { continue }
         let start = (frame - frameStart) * samplesPerFrame

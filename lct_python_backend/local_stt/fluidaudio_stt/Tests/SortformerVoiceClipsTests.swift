@@ -24,6 +24,15 @@ enum SortformerVoiceClipsTests {
                                        frameEnd: 20, samples: 26, speakerCount: 2, samplesPerFrame: 4)
         precondition(ranges == ["0": [0..<8, 20..<24], "1": [16..<20, 24..<26]], "\(ranges)")
         // The upload's first frames are no longer stored: only the stored ones count.
+        // frameEnd limits: only frames 12 and 13 belong to this upload.
+        precondition(soloSpeakerRanges(predictions: p.flatMap { $0 }, firstStoredFrame: 10, frameStart: 12,
+                                       frameEnd: 14, samples: 26, speakerCount: 2, samplesPerFrame: 4) == ["0": [0..<8]])
+        // A frame with a non-finite score is skipped, even when one speaker is clearly active.
+        var bad = p; bad[2] = [0.9, .nan]
+        precondition(soloSpeakerRanges(predictions: bad.flatMap { $0 }, firstStoredFrame: 10, frameStart: 12,
+                                       frameEnd: 14, samples: 26, speakerCount: 2, samplesPerFrame: 4) == ["0": [4..<8]])
+        precondition(soloSpeakerRanges(predictions: [1], firstStoredFrame: 0, frameStart: 0, frameEnd: 1,
+                                       samples: 4, speakerCount: 0, samplesPerFrame: 4).isEmpty)
         let late = soloSpeakerRanges(predictions: Array(p.flatMap { $0 }.dropFirst(6)), firstStoredFrame: 13,
                                      frameStart: 12, frameEnd: 20, samples: 26, speakerCount: 2, samplesPerFrame: 4)
         precondition(late == ["0": [4..<8, 20..<24], "1": [16..<20, 24..<26]], "\(late)")

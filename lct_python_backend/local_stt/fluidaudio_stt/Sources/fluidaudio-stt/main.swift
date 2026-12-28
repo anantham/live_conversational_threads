@@ -928,8 +928,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
                         let status: String
                         if clips.isEmpty {
                             status = "no_solo_speech"
+                        } else if sortformerVoiceHolder.service != nil, !SortformerVoiceEncoder.admit() {
+                            status = "busy"
                         } else if let encoder = sortformerVoiceHolder.service {
-                            let outcome = await encoder.embed(clips, deadline: started.addingTimeInterval(sortformerVoiceDeadlineSeconds))
+                            defer { SortformerVoiceEncoder.release() }
+                            let outcome = await encoder.embed(
+                                clips, deadline: ContinuousClock.now + .milliseconds(Int(sortformerVoiceDeadlineSeconds * 1000)))
                             for (speaker, vector) in outcome.vectors {
                                 voices[speaker] = (vector, Double(clips[speaker]!.count) / Double(SortformerLiveDiarizer.sampleRate))
                             }
@@ -1167,8 +1171,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "_text_model": transcript.model,
             "_text_fallback": textFallback.map { $0 as Any } ?? NSNull(),
         ]
-        // Present only on Sortformer replies that asked for vectors: ok, partial, no_solo_speech (no speaker
-        // had 1 s alone in the finalized frames), encoder_unavailable, failed, timed_out or diarization_failed.
+        // Present only on successful Sortformer replies that asked for vectors: ok, partial, no_solo_speech
+        // (no speaker had 1 s alone in the finalized frames), busy, encoder_unavailable, failed, timed_out or
+        // diarization_failed. A speaker-only request whose diarization failed still gets the plain HTTP 500.
         if case .success(let status)? = sortformerVoiceStatus.get() {
             body["speaker_embeddings_status"] = status
         }

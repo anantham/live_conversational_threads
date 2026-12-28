@@ -7,6 +7,24 @@ import Foundation
 /// a long recording (those hold `DiarizerService` for as long as they run). Vectors are returned to the
 /// caller only: nothing here logs or keeps them.
 actor SortformerVoiceEncoder {
+    /// Requests admitted at once (running or queued). A request past this gets `busy` at once and keeps
+    /// no audio, so a stalled extraction cannot build an unbounded queue of clips behind it.
+    static let admissionLimit = 2
+    private static let admission = NSLock()
+    nonisolated(unsafe) private static var admitted = 0
+
+    /// Take an admission slot before awaiting `embed`; give it back with `release()` when done.
+    nonisolated static func admit() -> Bool {
+        admission.lock(); defer { admission.unlock() }
+        guard admitted < admissionLimit else { return false }
+        admitted += 1
+        return true
+    }
+
+    nonisolated static func release() {
+        admission.lock(); admitted -= 1; admission.unlock()
+    }
+
     struct Outcome {
         var vectors: [String: [Float]] = [:]
         var failures = 0
@@ -21,13 +39,14 @@ actor SortformerVoiceEncoder {
         self.manager = manager
     }
 
-    /// One vector per clip. Clips not started by `deadline` are skipped and reported as `expired` (a model
-    /// call already running is not interrupted; each takes tens of milliseconds). A clip whose extraction
+    /// One vector per clip. Clips not started by `deadline` are skipped and reported as `expired`. A model
+    /// call already running is not interrupted (each took tens of milliseconds on the M5); with two
+    /// requests admitted at most, the wait is bounded by about two requests' worth of such calls. A clip whose extraction
     /// fails, or whose vector has the wrong size or a non-finite value, counts as a failure.
-    func embed(_ clips: [String: [Float]], deadline: Date) -> Outcome {
+    func embed(_ clips: [String: [Float]], deadline: ContinuousClock.Instant) -> Outcome {
         var outcome = Outcome()
         for (speaker, clip) in clips.sorted(by: { $0.key < $1.key }) {
-            guard Date() < deadline else {
+            guard ContinuousClock.now < deadline else {
                 outcome.expired = true
                 break
             }

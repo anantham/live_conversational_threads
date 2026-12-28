@@ -139,8 +139,13 @@ vector per speaker heard alone in this upload:
   speech gets no vector. With none, the value is `null`.
 - `speaker_embeddings_status` (only on these replies) says why the vectors are
   what they are: `ok`, `partial` (some speakers' extraction failed),
-  `no_solo_speech`, `encoder_unavailable`, `failed`, `timed_out` (speakers not
-  started within 2 s were skipped) or `diarization_failed`.
+  `no_solo_speech`, `busy` (two requests were already being encoded),
+  `encoder_unavailable`, `failed`, `timed_out` (speakers not started within 2 s
+  were skipped) or `diarization_failed`. It is on HTTP 200 replies only: a
+  speaker-only request whose diarization fails still gets the usual 500.
+  The encoder is a second copy of the WeSpeaker models (about 32 MB more
+  resident memory, measured), loaded from the cache the Standard diarizer
+  filled at startup.
 - It reuses the decoded upload and a WeSpeaker copy of its own (loaded after
   Sortformer), so no second transcription runs and it never waits behind a
   Standard diarization of a long recording. Measured on the M5 (2026-12-28, load average about 7, on
