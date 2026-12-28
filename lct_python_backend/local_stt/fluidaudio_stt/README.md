@@ -120,7 +120,28 @@ the original slice index, duration and relative speaker intervals.
 An empty list means no slice finished yet. A response may repeat recently
 completed slices, so clients should apply each completed source index
 once. A gap starts a new tracker epoch. Timestamped overlap is preserved.
-The profile rejects embedding and voice sample export.
+The profile rejects voice sample export.
+
+With `include_embeddings=true` (also on a `diarization_only` request; Standard
+and Short turns still refuse that combination) the reply carries one voice
+vector per speaker heard alone in this upload:
+
+```json
+"speaker_embeddings": {"model_id": "wespeaker-256", "dimensions": 256,
+  "speakers": {"0": [0.12, "... 256 values"]}, "solo_seconds": {"0": 4.64}}
+```
+
+- Keys are the Sortformer speaker labels used in `_diarization_completed_slices`.
+- The vector is FluidAudio's WeSpeaker output (raw, not normalised) for up to
+  10 s of the frames in this upload where Sortformer finds exactly that speaker
+  active. Overlap is left out. Only finalized frames count, so the last second or
+  so of a non-final slice does not contribute; a speaker with under 1 s of such
+  speech gets no vector. With none, the value is `null`.
+- It reuses the decoded upload and the loaded Standard WeSpeaker model, so no
+  second transcription runs. Measured on the M5 (2026-12-28): median 23 ms,
+  90th percentile 27 ms per six-second slice. The vectors are returned to the
+  caller only; the log records counts and time, never values.
+- Without the flag the reply is unchanged.
 
 Run `scripts/check_sortformer_live.py` with a reviewed six-second PCM16
 fixture and a disposable loopback endpoint. Use `--unavailable` with an

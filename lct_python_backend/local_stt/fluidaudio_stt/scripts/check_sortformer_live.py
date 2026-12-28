@@ -6,9 +6,12 @@ its original timestamps, and a final retry settles the tail exactly once.
 Check model refusal, gap recovery, and independence of ASR and voice export.
 Refuse browser and proxied Sortformer requests while preserving ordinary transcription.
 Check exact sub-300 ms speaker-only tails and repeated final receipts.
+With include_embeddings, each reply carries one 256-value WeSpeaker vector per speaker heard alone in that
+upload, keyed by the Sortformer labels; the activity and text are the same as without the flag.
 """
 
 import argparse
+import math
 from io import BytesIO
 import json
 from urllib.request import Request
@@ -37,7 +40,7 @@ def check(endpoint, wav, unavailable):
         return
 
     for invalid in (sort(0)[:-1], sort(-1), sort(0) + [("diarization_slice_index", "1")],
-                    sort(0) + [("include_voice_samples", "true")], sort(0) + [("include_embeddings", "true")]):
+                    sort(0) + [("include_voice_samples", "true")]):
         assert post(endpoint, wav, invalid)[0] == 400
 
     # A stream may repeat earlier activity. Check the boundary on reads and writes.
@@ -103,8 +106,28 @@ def check(endpoint, wav, unavailable):
         status, again = post(endpoint, partial, sort(1, final=True) + only)
         assert status == 200 and completed(again) == activity
     print("Speaker-only finalization preserved the exact short tail and the retry receipt.")
+
+    voices = [("include_embeddings", "true")]
+    for extra in ([], only):
+        fields[2] = ("session_id", str(uuid4()))
+        plain_id = str(uuid4())
+        for index, final in ((0, False), (1, True)):
+            status, response = post(endpoint, wav, sort(index, final) + extra + voices)
+            plain_fields = [(k, plain_id if k == "session_id" else v) for k, v in sort(index, final) + extra]
+            _, plain = post(endpoint, wav, plain_fields)
+            assert status == 200 and plain["speaker_embeddings"] is None
+            bundle = response["speaker_embeddings"]
+            assert bundle["model_id"] == "wespeaker-256" and bundle["dimensions"] == 256
+            assert bundle["speakers"] and set(bundle["speakers"]) == set(bundle["solo_seconds"])
+            assert set(bundle["speakers"]) <= {"0", "1", "2", "3"}
+            for speaker, vector in bundle["speakers"].items():
+                assert len(vector) == 256 and all(math.isfinite(x) for x in vector) and any(vector)
+                assert 1.0 <= bundle["solo_seconds"][speaker] <= 6.0
+            same = {k for k in response if k not in ("speaker_embeddings", "_elapsed_seconds", "_session_tracking_epoch")}
+            assert all(response[k] == plain[k] for k in same), [k for k in same if response[k] != plain[k]]
+    print("Voice vectors came with Sortformer activity, text and speaker-only replies, and changed nothing else.")
     print("Sortformer sealed earlier slices and the tail, kept retries stable, and recovered from a gap.")
-    print("Parakeet text matched throughout. Five malformed requests and a stale slice were refused.")
+    print("Parakeet text matched throughout. Four malformed requests and a stale slice were refused.")
 
 
 def main():

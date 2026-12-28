@@ -476,6 +476,17 @@ actor DiarizerService {
         }
         return Output(result: result, embeddings: candidates.mapValues(\.embedding), voiceSamples: voiceSamples, epoch: epoch)
     }
+
+    /// One WeSpeaker vector per clip, from the loaded Standard models (Sortformer has no voice encoder).
+    /// Runs on this actor, so it queues behind Standard diarization rather than sharing the models with it.
+    /// A clip that fails, or gives a vector of the wrong size or with non-finite values, is left out.
+    func embedVoices(_ clips: [String: [Float]]) -> [String: [Float]] {
+        clips.compactMapValues { clip in
+            guard let vector = try? standardDiarizer.extractSpeakerEmbedding(from: clip),
+                  vector.count == SpeakerManager.embeddingSize, vector.allSatisfy(\.isFinite) else { return nil }
+            return vector
+        }
+    }
 }
 
 // MARK: - Service holders
@@ -714,10 +725,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         }
         diarizationOnly = value
     }
+    // Speaker-only requests may ask for voice vectors on the Sortformer profile only (checked below).
+    let speakerOnlyRefusal = "diarization_only requires tracked live diarization without text timing or voice export"
     if diarizationOnly, !(diarizeRequested && liveSlice && sessionId != nil && !includeTokenTimings
-                         && !includeEmbeddings && !includeVoiceSamples) {
+                         && !includeVoiceSamples) {
         return jsonResponse(400, "Bad Request", [
-            "error": "diarization_only requires tracked live diarization without text timing or voice export",
+            "error": speakerOnlyRefusal,
         ])
     }
     let service = diarizationOnly ? nil : holder.service
@@ -735,6 +748,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             return jsonResponse(400, "Bad Request", ["error": "unsupported diarization profile"])
         }
         profile = requested
+    }
+    if diarizationOnly, includeEmbeddings, profile != .sortformer {
+        return jsonResponse(400, "Bad Request", ["error": speakerOnlyRefusal])
     }
     if profile == .shortTurns {
         guard diarizeRequested, liveSlice, sessionId != nil, !includeVoiceSamples else {
@@ -763,11 +779,11 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     if profile == .sortformer {
         let indices = parts.filter { $0.name == "diarization_slice_index" }
         let finals = parts.filter { $0.name == "diarization_final" }
-        guard diarizeRequested, liveSlice, let sessionId, !includeVoiceSamples, !includeEmbeddings,
+        guard diarizeRequested, liveSlice, let sessionId, !includeVoiceSamples,
               indices.count == 1, let index = Int(String(decoding: indices[0].body, as: UTF8.self)),
               (0...14_399).contains(index), finals.count == 1,
               let final = Bool(String(decoding: finals[0].body, as: UTF8.self)) else {
-            return jsonResponse(400, "Bad Request", ["error": "Sortformer requires indexed live audio, a final flag and no embedding export"])
+            return jsonResponse(400, "Bad Request", ["error": "Sortformer requires indexed live audio, a final flag and no voice samples"])
         }
         guard sortformerHolder.service != nil else {
             return jsonResponse(503, "Service Unavailable", ["error": "Sortformer model is unavailable"])
@@ -775,7 +791,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         guard enrollment.isEmpty || index == 0 else {
             return jsonResponse(400, "Bad Request", ["error": "Sortformer enrollment belongs on the first slice"])
         }
-        sortformerRequest = .init(session: sessionId, index: index, final: final, enrollment: enrollment)
+        sortformerRequest = .init(session: sessionId, index: index, final: final, enrollment: enrollment,
+                                  findSoloSpeech: includeEmbeddings)
     } else {
         sortformerRequest = nil
         if diarizationOnly, diarizerHolder.service == nil {
@@ -877,6 +894,9 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let asrTiming = ResultBox<(seconds: Double, othersRunning: Int)>()
     let diarBox = ResultBox<DiarizerService.Output?>()
     let sortformerBox = ResultBox<SortformerLiveDiarizer.Response>()
+    // Sortformer speaker label -> (WeSpeaker vector, seconds of solo speech it came from). Set only
+    // when `include_embeddings` asked for it. Returned to the caller and never logged or kept.
+    let sortformerVoices = ResultBox<[String: (vector: [Float], soloSeconds: Double)]>()
     let sem = DispatchSemaphore(value: 0)
     let sem2 = DispatchSemaphore(value: 0)
 
@@ -899,7 +919,26 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             defer { sem2.signal() }
             if let samples = extractAudioSamples(from: tmpURL) {
                 do {
-                    sortformerBox.set(.success(try await sortformer.diarize(samples: samples, request: sortformerRequest)))
+                    let response = try await sortformer.diarize(samples: samples, request: sortformerRequest)
+                    sortformerBox.set(.success(response))
+                    if sortformerRequest.findSoloSpeech {
+                        let started = Date()
+                        let clips = sortformerVoiceClips(audio: samples, ranges: response.soloSpeech,
+                                                         minimumSamples: SortformerLiveDiarizer.sampleRate,
+                                                         maximumSamples: 10 * SortformerLiveDiarizer.sampleRate)
+                        var voices: [String: (vector: [Float], soloSeconds: Double)] = [:]
+                        if !clips.isEmpty, let encoder = diarizerHolder.service {
+                            for (speaker, vector) in await encoder.embedVoices(clips) {
+                                voices[speaker] = (vector, Double(clips[speaker]!.count) / Double(SortformerLiveDiarizer.sampleRate))
+                            }
+                        } else if !clips.isEmpty {
+                            log("transcribe: Sortformer voice vectors asked for, but the WeSpeaker models are not loaded")
+                        }
+                        // Counts and timing only: the vectors themselves are never logged.
+                        log("transcribe: Sortformer voices req=\(requestID) speakers=\(response.soloSpeech.count) "
+                            + "clips=\(clips.count) vectors=\(voices.count) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                        sortformerVoices.set(.success(voices))
+                    }
                 } catch {
                     log("transcribe: Sortformer failed: \(error.localizedDescription)")
                 }
@@ -1039,8 +1078,19 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         // vectors. "wespeaker-256" is this server's own label (256 values from FluidAudio's wespeaker_v2);
         // it does not name a model version, and Package.swift accepts any FluidAudio from 0.15.4 up.
         // `include_embeddings` does nothing without `diarize=true` (the Python server turns diarization on).
+        // Sortformer replies add `dimensions` and `solo_seconds`. Their vectors are WeSpeaker's raw output
+        // (not normalised) for this upload's solo speech, up to 10 s of it, keyed by the Sortformer speaker labels used in
+        // `_diarization_completed_slices`. A speaker with under 1 s of solo speech in the finalized part of
+        // this slice has no vector; with none, the value is null as before.
         let embeddingsValue: Any
-        if let emb = speakerEmbMap, !emb.isEmpty {
+        if case .success(let voices)? = sortformerVoices.get(), !voices.isEmpty {
+            embeddingsValue = [
+                "model_id": "wespeaker-256",
+                "dimensions": SpeakerManager.embeddingSize,
+                "speakers": voices.mapValues { $0.vector.map { Double($0) } },
+                "solo_seconds": voices.mapValues(\.soloSeconds),
+            ] as [String: Any]
+        } else if let emb = speakerEmbMap, !emb.isEmpty {
             embeddingsValue = [
                 "model_id": "wespeaker-256",
                 "speakers": emb.mapValues { $0.map { Double($0) } },

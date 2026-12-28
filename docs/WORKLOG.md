@@ -1,3 +1,16 @@
+## 2026-12-28 · FluidAudio :5096 returns voice vectors with live Sortformer slices
+
+High risk (biometric voice vectors; production speech service) → independent review before merge.
+Owner-approved 2026-12-28: TalkMap's live slices all use Sortformer, which refused `include_embeddings`.
+Running source confirmed first: `:5096` runs PR #354 head 919d8e74, whose `fluidaudio_stt/` equals main.
+`SortformerLiveDiarizer.swift`: optional per-speaker solo-sample ranges of the current upload (finalized
+frames, exactly one speaker active). `SortformerVoiceClips.swift`: clips ≥1 s, ≤10 s. `main.swift`:
+Sortformer (and Sortformer speaker-only) accept the flag; `DiarizerService.embedVoices` runs WeSpeaker on
+the same decoded samples; reply `speaker_embeddings` = `{model_id, dimensions, speakers, solo_seconds}`.
+Standard/Short-turn speaker-only still refuse it with the same body. Checks: Swift clip test (3 mutations
+killed), `check_sortformer_live.py` (new vector section), `check_upload_safety.py` 42/42, `check_live_text.py`
+all passed; flag-off replies equal the old build's as parsed JSON (except elapsed/epoch) for Sortformer text,
+Sortformer speaker-only, Standard and plain requests. Added 23 ms median (p90 27) per six-second slice.
 ## 2026-12-25 · mlx-stt refuses a busy transcription before reading the upload
 
 Medium risk (service throughput, no auth/privacy change; self-review + tests). `local_stt/server.py`:

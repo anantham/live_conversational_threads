@@ -28,3 +28,9 @@ swiftc -O -I "$release_dir" \
     "$package_dir/Tests/QualificationTests.swift" \
     -o "$output_dir/test-qualification"
 "$output_dir/test-qualification"
+
+swiftc -O \
+    "$package_dir/Sources/fluidaudio-stt/SortformerVoiceClips.swift" \
+    "$package_dir/Tests/SortformerVoiceClipsTests.swift" \
+    -o "$output_dir/test-sortformer-voice-clips"
+"$output_dir/test-sortformer-voice-clips"

@@ -17,6 +17,8 @@ actor SortformerLiveDiarizer {
         let index: Int
         let final: Bool
         let enrollment: [Data]
+        /// Return `soloSpeech` for this upload's own audio (asked by `include_embeddings`).
+        var findSoloSpeech = false
     }
 
     struct Span {
@@ -41,6 +43,10 @@ actor SortformerLiveDiarizer {
         let epoch: String
         let completed: [CompletedSlice]
         let enrolledSlots: [String: Int]
+        /// Per speaker label, the sample ranges of this upload where that speaker alone is active.
+        /// Only finalized frames count, so the last second or so of a non-final slice is left out.
+        /// Empty unless the request set `findSoloSpeech`.
+        let soloSpeech: [String: [Range<Int>]]
     }
 
     private struct Stream {
@@ -155,7 +161,8 @@ actor SortformerLiveDiarizer {
             stream.lastUsed = .now
             streams[request.session] = stream
             return Response(epoch: stream.epoch, completed: completedSlices(in: stream, lastSamples: samples.count),
-                            enrolledSlots: stream.enrolledSlots)
+                            enrolledSlots: stream.enrolledSlots,
+                            soloSpeech: request.findSoloSpeech ? soloSpeech(in: stream, samples: samples.count) : [:])
         } catch {
             streams.removeValue(forKey: request.session)
             throw error
@@ -189,6 +196,36 @@ actor SortformerLiveDiarizer {
                 predictions: predictions, range: range, firstStoredFrame: firstStoredFrame, samples: samples
             ))
         }
+    }
+
+    /// The frames of the latest slice (the audio of this request) where exactly one speaker is active,
+    /// as sample ranges into that audio, merged where adjacent. Overlap is left out so a vector built
+    /// from these ranges holds one voice.
+    private func soloSpeech(in stream: Stream, samples: Int) -> [String: [Range<Int>]] {
+        let timeline = stream.diarizer.timeline
+        let frames = timeline.numFinalizedFrames
+        let predictions = timeline.finalizedPredictions
+        let firstStoredFrame = frames - predictions.count / Self.speakerCount
+        let framesPerSlice = Self.sliceSamples / Self.samplesPerFrame
+        let frameStart = (stream.lastIndex - stream.firstIndex) * framesPerSlice
+        let frameEnd = min(frames, frameStart + (samples + Self.samplesPerFrame - 1) / Self.samplesPerFrame)
+        guard frameStart >= firstStoredFrame, frameStart < frameEnd else { return [:] }
+        var ranges: [String: [Range<Int>]] = [:]
+        for frame in frameStart..<frameEnd {
+            let base = (frame - firstStoredFrame) * Self.speakerCount
+            let active = (0..<Self.speakerCount).filter { predictions[base + $0] >= 0.5 }
+            guard active.count == 1 else { continue }
+            let lower = (frame - frameStart) * Self.samplesPerFrame
+            let range = lower..<min(samples, lower + Self.samplesPerFrame)
+            guard !range.isEmpty else { continue }
+            let speaker = String(active[0])
+            if let last = ranges[speaker]?.last, last.upperBound == range.lowerBound {
+                ranges[speaker]![ranges[speaker]!.count - 1] = last.lowerBound..<range.upperBound
+            } else {
+                ranges[speaker, default: []].append(range)
+            }
+        }
+        return ranges
     }
 
     private func intervals(predictions: [Float], range: Range<Int>, firstStoredFrame: Int, samples: Int) -> [Span] {
