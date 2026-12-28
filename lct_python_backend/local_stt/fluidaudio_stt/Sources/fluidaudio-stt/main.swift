@@ -476,6 +476,7 @@ actor DiarizerService {
         }
         return Output(result: result, embeddings: candidates.mapValues(\.embedding), voiceSamples: voiceSamples, epoch: epoch)
     }
+
 }
 
 // MARK: - Service holders
@@ -492,6 +493,10 @@ final class ServiceHolder<Service: Sendable>: @unchecked Sendable {
 let holder = ServiceHolder<TranscriptionService>()
 let diarizerHolder = ServiceHolder<DiarizerService>()
 let sortformerHolder = ServiceHolder<SortformerLiveDiarizer>()
+let sortformerVoiceHolder = ServiceHolder<SortformerVoiceEncoder>()
+/// A Sortformer voice-vector request skips speakers not started within this many seconds of the
+/// diarization finishing, and says `timed_out`, rather than hold up the slice.
+let sortformerVoiceDeadlineSeconds = 2.0
 
 // MARK: - Sync/async bridge helper
 
@@ -714,8 +719,13 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         }
         diarizationOnly = value
     }
+    // Speaker-only requests may ask for voice vectors only with exactly one `sortformer` profile field;
+    // every other combination is refused here as before, with the same body.
+    let profileFields = parts.filter { $0.name == "diarization_profile" }
+    let asksSortformerOnly = diarizationOnly && includeEmbeddings && profileFields.count == 1
+        && profileFields[0].body.elementsEqual(LiveDiarizationProfile.sortformer.rawValue.utf8)
     if diarizationOnly, !(diarizeRequested && liveSlice && sessionId != nil && !includeTokenTimings
-                         && !includeEmbeddings && !includeVoiceSamples) {
+                         && (!includeEmbeddings || asksSortformerOnly) && !includeVoiceSamples) {
         return jsonResponse(400, "Bad Request", [
             "error": "diarization_only requires tracked live diarization without text timing or voice export",
         ])
@@ -724,7 +734,7 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     guard diarizationOnly || service != nil else {
         return jsonResponse(503, "Service Unavailable", ["error": "models still loading"])
     }
-    let requestedProfiles = parts.filter { $0.name == "diarization_profile" }
+    let requestedProfiles = profileFields
     let profile: LiveDiarizationProfile
     if requestedProfiles.isEmpty {
         profile = .standard
@@ -763,11 +773,14 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     if profile == .sortformer {
         let indices = parts.filter { $0.name == "diarization_slice_index" }
         let finals = parts.filter { $0.name == "diarization_final" }
-        guard diarizeRequested, liveSlice, let sessionId, !includeVoiceSamples, !includeEmbeddings,
+        guard diarizeRequested, liveSlice, let sessionId, !includeVoiceSamples,
               indices.count == 1, let index = Int(String(decoding: indices[0].body, as: UTF8.self)),
               (0...14_399).contains(index), finals.count == 1,
               let final = Bool(String(decoding: finals[0].body, as: UTF8.self)) else {
-            return jsonResponse(400, "Bad Request", ["error": "Sortformer requires indexed live audio, a final flag and no embedding export"])
+            // The same body as before for requests without `include_embeddings`, which Sortformer now accepts.
+            return jsonResponse(400, "Bad Request", ["error": includeEmbeddings
+                ? "Sortformer requires indexed live audio, a final flag and no voice samples"
+                : "Sortformer requires indexed live audio, a final flag and no embedding export"])
         }
         guard sortformerHolder.service != nil else {
             return jsonResponse(503, "Service Unavailable", ["error": "Sortformer model is unavailable"])
@@ -775,7 +788,8 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         guard enrollment.isEmpty || index == 0 else {
             return jsonResponse(400, "Bad Request", ["error": "Sortformer enrollment belongs on the first slice"])
         }
-        sortformerRequest = .init(session: sessionId, index: index, final: final, enrollment: enrollment)
+        sortformerRequest = .init(session: sessionId, index: index, final: final, enrollment: enrollment,
+                                  findSoloSpeech: includeEmbeddings)
     } else {
         sortformerRequest = nil
         if diarizationOnly, diarizerHolder.service == nil {
@@ -877,6 +891,11 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
     let asrTiming = ResultBox<(seconds: Double, othersRunning: Int)>()
     let diarBox = ResultBox<DiarizerService.Output?>()
     let sortformerBox = ResultBox<SortformerLiveDiarizer.Response>()
+    // Sortformer speaker label -> (WeSpeaker vector, seconds of solo speech it came from). Set only
+    // when `include_embeddings` asked for it. Returned to the caller and never logged or kept.
+    let sortformerVoices = ResultBox<[String: (vector: [Float], soloSeconds: Double)]>()
+    // Why a Sortformer reply that asked for vectors has the ones it has; see `speaker_embeddings_status`.
+    let sortformerVoiceStatus = ResultBox<String>()
     let sem = DispatchSemaphore(value: 0)
     let sem2 = DispatchSemaphore(value: 0)
 
@@ -899,10 +918,48 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             defer { sem2.signal() }
             if let samples = extractAudioSamples(from: tmpURL) {
                 do {
-                    sortformerBox.set(.success(try await sortformer.diarize(samples: samples, request: sortformerRequest)))
+                    let response = try await sortformer.diarize(samples: samples, request: sortformerRequest)
+                    sortformerBox.set(.success(response))
+                    if sortformerRequest.findSoloSpeech {
+                        let started = Date()
+                        let clips = sortformerVoiceClips(audio: samples, ranges: response.soloSpeech,
+                                                         minimumSamples: SortformerLiveDiarizer.sampleRate,
+                                                         maximumSamples: 10 * SortformerLiveDiarizer.sampleRate)
+                        var voices: [String: (vector: [Float], soloSeconds: Double)] = [:]
+                        let status: String
+                        if clips.isEmpty {
+                            status = "no_solo_speech"
+                        } else if let encoder = sortformerVoiceHolder.service {
+                          // The holder is read once: admission and release always pair on this branch.
+                          if !SortformerVoiceEncoder.admit() {
+                            status = "busy"
+                          } else {
+                            defer { SortformerVoiceEncoder.release() }
+                            let outcome = await encoder.embed(
+                                clips, deadline: ContinuousClock.now + .milliseconds(Int(sortformerVoiceDeadlineSeconds * 1000)))
+                            for (speaker, vector) in outcome.vectors {
+                                voices[speaker] = (vector, Double(clips[speaker]!.count) / Double(SortformerLiveDiarizer.sampleRate))
+                            }
+                            status = outcome.expired ? "timed_out"
+                                : outcome.failures == 0 ? "ok"
+                                : voices.isEmpty ? "failed" : "partial"
+                          }
+                        } else {
+                            status = "encoder_unavailable"
+                        }
+                        // Counts, status and timing only: the vectors themselves are never logged.
+                        log("transcribe: Sortformer voices req=\(requestID) speakers=\(response.soloSpeech.count) "
+                            + "clips=\(clips.count) vectors=\(voices.count) status=\(status) "
+                            + "in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                        sortformerVoices.set(.success(voices))
+                        sortformerVoiceStatus.set(.success(status))
+                    }
                 } catch {
                     log("transcribe: Sortformer failed: \(error.localizedDescription)")
+                    if sortformerRequest.findSoloSpeech { sortformerVoiceStatus.set(.success("diarization_failed")) }
                 }
+            } else if sortformerRequest.findSoloSpeech {
+                sortformerVoiceStatus.set(.success("diarization_failed"))
             }
         }
     } else if diarizeRequested, let diarService = diarizerHolder.service {
@@ -1039,8 +1096,19 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
         // vectors. "wespeaker-256" is this server's own label (256 values from FluidAudio's wespeaker_v2);
         // it does not name a model version, and Package.swift accepts any FluidAudio from 0.15.4 up.
         // `include_embeddings` does nothing without `diarize=true` (the Python server turns diarization on).
+        // Sortformer replies add `dimensions` and `solo_seconds`. Their vectors are WeSpeaker's raw output
+        // (not normalised) for this upload's solo speech, up to 10 s of it, keyed by the Sortformer speaker labels used in
+        // `_diarization_completed_slices`. A speaker with under 1 s of solo speech in the finalized part of
+        // this slice has no vector; with none, the value is null as before.
         let embeddingsValue: Any
-        if let emb = speakerEmbMap, !emb.isEmpty {
+        if case .success(let voices)? = sortformerVoices.get(), !voices.isEmpty {
+            embeddingsValue = [
+                "model_id": "wespeaker-256",
+                "dimensions": SpeakerManager.embeddingSize,
+                "speakers": voices.mapValues { $0.vector.map { Double($0) } },
+                "solo_seconds": voices.mapValues(\.soloSeconds),
+            ] as [String: Any]
+        } else if let emb = speakerEmbMap, !emb.isEmpty {
             embeddingsValue = [
                 "model_id": "wespeaker-256",
                 "speakers": emb.mapValues { $0.map { Double($0) } },
@@ -1107,6 +1175,12 @@ server.POST["/v1/audio/transcriptions"] = withCORS { request in
             "_text_model": transcript.model,
             "_text_fallback": textFallback.map { $0 as Any } ?? NSNull(),
         ]
+        // Present only on successful Sortformer replies that asked for vectors: ok, partial, no_solo_speech
+        // (no speaker had 1 s alone in the finalized frames), busy, encoder_unavailable, failed, timed_out or
+        // diarization_failed. A speaker-only request whose diarization failed still gets the plain HTTP 500.
+        if case .success(let status)? = sortformerVoiceStatus.get() {
+            body["speaker_embeddings_status"] = status
+        }
         if includeTokenTimings {
             let pieces = transcript.pieces
             if pieces.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end >= $0.start }) {
@@ -1357,6 +1431,15 @@ if let path = environment["FLUIDAUDIO_STT_SORTFORMER_BUNDLE"], !path.isEmpty {
             let sortformer = try SortformerLiveDiarizer(bundle: URL(fileURLWithPath: path, isDirectory: true))
             sortformerHolder.service = sortformer
             log("Sortformer 2.1 ready")
+            // Its own WeSpeaker copy for `include_embeddings`; Sortformer works without it.
+            Task {
+                do {
+                    sortformerVoiceHolder.service = SortformerVoiceEncoder(models: try await DiarizerModels.download())
+                    log("Sortformer voice encoder ready (wespeaker)")
+                } catch {
+                    log("Sortformer voice encoder unavailable: \(error) — Sortformer replies carry no voice vectors")
+                }
+            }
             while true {
                 try await Task.sleep(for: .seconds(60))
                 await sortformer.forgetIdleSessions()

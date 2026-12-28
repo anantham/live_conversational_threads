@@ -17,6 +17,8 @@ actor SortformerLiveDiarizer {
         let index: Int
         let final: Bool
         let enrollment: [Data]
+        /// Return `soloSpeech` for this upload's own audio (asked by `include_embeddings`).
+        var findSoloSpeech = false
     }
 
     struct Span {
@@ -41,6 +43,10 @@ actor SortformerLiveDiarizer {
         let epoch: String
         let completed: [CompletedSlice]
         let enrolledSlots: [String: Int]
+        /// Per speaker label, the sample ranges of this upload where that speaker alone is active.
+        /// Only finalized frames count, so the last second or so of a non-final slice is left out.
+        /// Empty unless the request set `findSoloSpeech`.
+        let soloSpeech: [String: [Range<Int>]]
     }
 
     private struct Stream {
@@ -155,7 +161,8 @@ actor SortformerLiveDiarizer {
             stream.lastUsed = .now
             streams[request.session] = stream
             return Response(epoch: stream.epoch, completed: completedSlices(in: stream, lastSamples: samples.count),
-                            enrolledSlots: stream.enrolledSlots)
+                            enrolledSlots: stream.enrolledSlots,
+                            soloSpeech: request.findSoloSpeech ? soloSpeech(in: stream, samples: samples.count) : [:])
         } catch {
             streams.removeValue(forKey: request.session)
             throw error
@@ -189,6 +196,19 @@ actor SortformerLiveDiarizer {
                 predictions: predictions, range: range, firstStoredFrame: firstStoredFrame, samples: samples
             ))
         }
+    }
+
+    /// The latest slice's (this request's audio) solo-speaker sample ranges over finalized frames.
+    private func soloSpeech(in stream: Stream, samples: Int) -> [String: [Range<Int>]] {
+        let timeline = stream.diarizer.timeline
+        let predictions = timeline.finalizedPredictions
+        let frameStart = (stream.lastIndex - stream.firstIndex) * (Self.sliceSamples / Self.samplesPerFrame)
+        return soloSpeakerRanges(
+            predictions: predictions,
+            firstStoredFrame: timeline.numFinalizedFrames - predictions.count / Self.speakerCount,
+            frameStart: frameStart,
+            frameEnd: frameStart + (samples + Self.samplesPerFrame - 1) / Self.samplesPerFrame,
+            samples: samples, speakerCount: Self.speakerCount, samplesPerFrame: Self.samplesPerFrame)
     }
 
     private func intervals(predictions: [Float], range: Range<Int>, firstStoredFrame: Int, samples: Int) -> [Span] {
